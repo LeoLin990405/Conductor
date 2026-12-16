@@ -233,6 +233,19 @@ test('worker activate wires panel RPCs, status bar updates, and minimal project.
         }
         if (method === 'workspace.open') return { opened: true }
         if (method === 'workspace.rename') return { name: params.name }
+        if (method === 'workspace.create') return { workspaceId: 'ws-new', terminalId: 'term-new' }
+        if (method === 'commands.run') return { ran: true }
+        if (method === 'terminal.list') return { terminals: [{ id: 't-1', title: 'zsh' }] }
+        if (method === 'terminal.focus') return { focused: true }
+        if (method === 'terminal.create') return { terminalId: 't-2' }
+        if (method === 'automation.list') {
+          return { automations: [{ id: 'a-1', name: 'Nightly Check', agent: 'claude', prompt: 'run tests', projectId: 'p-app', schedule: '0 9 * * *', enabled: true, nextRunAt: Date.now() + 3600_000 }] }
+        }
+        if (method === 'automation.update') return { ok: true }
+        if (method === 'agent.listSessions') {
+          return { sessions: [{ sessionId: 's-1', agent: 'claude', title: 'Fix bug', workspaceId: 'ws-1', hostId: 'local', branch: 'main', updatedAt: Date.now(), messageCount: 12, totalTokens: 45000, running: false }] }
+        }
+        if (method === 'agent.resume') return { started: true }
         if (method === 'notifications.show') return { delivered: true }
         return {}
       }
@@ -275,6 +288,31 @@ test('worker activate wires panel RPCs, status bar updates, and minimal project.
     const cycleRes = await commands.get('views.cycleFocus')()
     assert.equal(cycleRes.viewId, 'all')
     assert.equal(projects[2].hidden, false)
+
+    // v2.0 full sidebar replacement RPCs
+    const cmdOk = await handlers.get('views.runCommand')({ action: 'sidebar.left.toggle' })
+    assert.equal(cmdOk.ok, true)
+    const cmdBad = await handlers.get('views.runCommand')({ action: 'evil.action' })
+    assert.equal(cmdBad.ok, false)
+
+    const wsCreate = await handlers.get('views.createWorkspace')({ projectId: 'p-app', name: 'feat/demo', agent: 'claude' })
+    assert.equal(wsCreate.ok, true)
+    assert.equal(wsCreate.workspaceId, 'ws-new')
+
+    const terms = await handlers.get('views.listTerminals')({ workspaceId: 'ws-1' })
+    assert.equal(terms.ok, true)
+    assert.equal(terms.terminals.length, 1)
+
+    const autos = await handlers.get('views.listAutomations')()
+    assert.equal(autos.ok, true)
+    assert.equal(autos.automations[0].projectName, 'my-app')
+
+    const sessions = await handlers.get('views.listSessions')({ limit: 10 })
+    assert.equal(sessions.ok, true)
+    assert.equal(sessions.sessions[0].sessionId, 's-1')
+
+    const resume = await handlers.get('views.resumeSession')({ workspaceId: 'ws-1', agent: 'claude', sessionId: 's-1' })
+    assert.equal(resume.ok, true)
   } finally {
     if (lifecycle) await lifecycle.deactivate()
     fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -286,10 +324,12 @@ test('orca-plugin.json manifest is valid v2 with required capabilities', () => {
   const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
   assert.equal(m.manifestVersion, 2)
   assert.equal(m.id, 'workspace-views')
+  assert.equal(m.version, '2.0.0')
   assert.equal(m.execution, 'trusted-worker')
   const capKinds = m.capabilities.map((c) => c.kind)
-  assert.ok(capKinds.includes('workspace:read'))
-  assert.ok(capKinds.includes('workspace:write'))
+  for (const required of ['workspace:read', 'workspace:write', 'workspace:create', 'terminal:send', 'agent:read', 'agent:launch', 'history:read', 'automation:read', 'automation:write']) {
+    assert.ok(capKinds.includes(required), `missing capability ${required}`)
+  }
   assert.equal(m.contributes.panels.length, 1)
   assert.equal(m.contributes.statusBarItems.length, 1)
 

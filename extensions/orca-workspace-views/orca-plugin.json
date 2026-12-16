@@ -2,9 +2,9 @@
   "manifestVersion": 2,
   "execution": "trusted-worker",
   "id": "workspace-views",
-  "name": "Workspace Views (Sidebar Focus & Groups)",
-  "version": "1.0.0",
-  "description": "Organize large Orca project lists with one-click native left-sidebar Focus Views (via project.setHidden without interrupting running agents), collapsible color-coded project groups, live agent & git-dirty filters, worktree quick-jump/rename, and auto-tidy.",
+  "name": "Workspace Views (Sidebar Replacement & Focus Groups)",
+  "version": "2.0.0",
+  "description": "Full right-side workspace navigator replacing Orca's flat left sidebar: one-click Focus Views (via project.setHidden without interrupting agents), collapsible color-coded project groups, create worktree/repo, terminal quick-focus, built-in Tasks/Board/History shortcuts, Automations control, and Agent Session resume.",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.300"
@@ -15,7 +15,7 @@
     "panels": [
       {
         "id": "views",
-        "title": "项目视图",
+        "title": "项目导航",
         "icon": "folder",
         "entry": "panel/index.html",
         "ui": "html",
@@ -25,19 +25,23 @@
     "commands": [
       {
         "id": "views.cycleFocus",
-        "title": "Workspace Views: 切换左侧栏项目场景"
+        "title": "Workspace Views: 切换项目场景视图"
       },
       {
         "id": "views.showActiveOnly",
-        "title": "Workspace Views: 左侧栏仅看运行中 / 活跃项目"
+        "title": "Workspace Views: 仅看运行中 / 活跃项目"
       },
       {
         "id": "views.showAll",
-        "title": "Workspace Views: 左侧栏恢复显示全部项目"
+        "title": "Workspace Views: 恢复显示全部项目"
       },
       {
         "id": "views.autoTidy",
         "title": "Workspace Views: 自动收起闲置项目"
+      },
+      {
+        "id": "views.toggleLeftSidebar",
+        "title": "Workspace Views: 折叠 / 展开原生左侧栏"
       },
       {
         "id": "views.refresh",
@@ -70,6 +74,9 @@
       },
       {
         "on": "workspace.removed"
+      },
+      {
+        "on": "agent.status.changed"
       }
     ],
     "settings": [
@@ -116,6 +123,27 @@
     },
     {
       "kind": "workspace:write"
+    },
+    {
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "history:read"
+    },
+    {
+      "kind": "automation:read"
+    },
+    {
+      "kind": "automation:write"
     },
     {
       "kind": "storage:own"

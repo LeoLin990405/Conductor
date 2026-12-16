@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
 import { promisify } from 'node:util'
 import {
   BUILTIN_VIEWS,
@@ -10,6 +11,7 @@ import {
   computeSidebarVisibilityPlan,
   deleteGroup,
   deriveProjectBadge,
+  expandHomePath,
   formatHostLabel,
   isRemoteHost,
   loadViewsConfig,
@@ -27,6 +29,15 @@ const execFileAsync = promisify(execFile)
 
 const REFRESH_INTERVAL_MS = 20_000
 const DEBOUNCE_EVENT_MS = 350
+
+export const ALLOWED_HOST_ACTIONS = new Set([
+  'worktree.history.back',
+  'worktree.history.forward',
+  'sidebar.left.toggle',
+  'sidebar.sleepingWorkspaces.toggle',
+  'workspace.openBoard',
+  'view.tasks'
+])
 
 function normalizeListResult(raw, key) {
   if (!raw) return []
@@ -65,7 +76,6 @@ export function buildWorkspaceIndex(projects, workspaces) {
       key = byProjectName.get(`${host}::${String(ws.project).trim().toLowerCase()}`) || null
     }
     if (!key && ws.path) {
-      // Fallback: match folder workspace directly by path
       const wsPath = String(ws.path).replace(/\/+$/, '')
       const direct = `${host}::${wsPath}`
       if (projects.some((p) => buildProjectKey(p) === direct)) key = direct
@@ -111,7 +121,6 @@ export function buildViewSnapshot({
         lastActivityAt: null
       }
     }))
-    // Sort workspaces: working/permission first, then unread, then most recent activity
     wsList.sort((a, b) => {
       const rank = (w) => {
         if (w.status?.state === 'permission') return 0
@@ -151,7 +160,6 @@ export function buildViewSnapshot({
     }
   })
 
-  // Sort projects: pinned first, running agents next, then visible before hidden, then alphabetical
   enrichedProjects.sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
     if (a.activity.hasRunningAgent !== b.activity.hasRunningAgent) {
@@ -267,7 +275,7 @@ export default async function activate(orca) {
         ? 'accent'
         : 'neutral'
     const tooltip = [
-      `当前左侧栏场景: ${label}`,
+      `当前场景: ${label}`,
       `已显示 ${snap.stats.visible} 个 / 共 ${snap.stats.nonArchived} 个项目（隐藏 ${snap.stats.hidden}）`,
       snap.stats.runningAgents > 0 ? `运行中 Agent: ${snap.stats.runningAgents}` : '当前无运行中 Agent',
       '点击循环切换场景（⌘⌥V）· 仅切换视图，不中断后台会话'
@@ -332,7 +340,6 @@ export default async function activate(orca) {
   async function applyVisibilityChanges(changes) {
     let applied = 0
     const errors = []
-    // Run in small parallel batches of 4 to stay responsive without flooding IPC
     for (let i = 0; i < changes.length; i += 4) {
       const batch = changes.slice(i, i + 4)
       await Promise.all(
@@ -380,11 +387,11 @@ export default async function activate(orca) {
       const protectMsg = plan.protectedCount > 0 ? `（已保护 ${plan.protectedCount} 个运行中项目）` : ''
       try {
         await orca.host.call('notifications.show', {
-          title: `左侧栏已切至「${label}」`,
+          title: `已切至场景「${label}」`,
           body: `显示 ${fresh.stats.visible} 个项目，变更 ${applied} 项${protectMsg}`
         })
       } catch {
-        // Ignore notification failures
+        // Ignore
       }
     }
 
@@ -424,7 +431,7 @@ export default async function activate(orca) {
     if (notify) {
       try {
         await orca.host.call('notifications.show', {
-          title: '左侧栏闲置整理完成',
+          title: '闲置项目整理完成',
           body: applied > 0
             ? `已收起 ${applied} 个超过 ${days} 天未活跃且无改动的项目`
             : `没有需要收起的闲置项目（阈值 ${days} 天）`
@@ -437,7 +444,7 @@ export default async function activate(orca) {
     return { ok: errors.length === 0, applied, errors, idleDays: days, snapshot: fresh }
   }
 
-  // --- Panel RPC Handlers ---
+  // --- Core Project & View RPC Handlers ---
   orca.panels.handle('views.getSnapshot', async (input) => {
     const snap = await refreshAndBroadcast({ forceGit: Boolean(input?.forceGit) })
     return { ok: true, snapshot: snap }
@@ -457,6 +464,65 @@ export default async function activate(orca) {
       })
       const snap = await refreshAndBroadcast({ forceGit: false })
       return { ok: true, snapshot: snap }
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) }
+    }
+  })
+
+  // --- Navigation & Built-in Orca Actions ---
+  orca.panels.handle('views.runCommand', async (input) => {
+    const action = String(input?.action || '').trim()
+    if (!ALLOWED_HOST_ACTIONS.has(action)) {
+      return { ok: false, error: `不支持的操作: ${action}` }
+    }
+    try {
+      await orca.host.call('commands.run', { action })
+      return { ok: true, action }
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) }
+    }
+  })
+
+  // --- Repo & Worktree Lifecycle (Full Left-Sidebar Replacement) ---
+  orca.panels.handle('views.addRepo', async (input) => {
+    const rawPath = String(input?.repoPath || '').trim()
+    if (!rawPath) return { ok: false, error: '请输入项目目录路径' }
+    const resolved = expandHomePath(rawPath)
+    if (!fs.existsSync(resolved)) {
+      return { ok: false, error: `目录不存在: ${resolved}` }
+    }
+    try {
+      await execFileAsync('orca', ['repo', 'add', resolved, '--json'], { timeout: 10_000 })
+      const groupId = String(input?.groupId || '').trim()
+      if (groupId && groupId !== '__ungrouped__') {
+        const settings = await readSettings()
+        const { config } = loadViewsConfig(settings.configPath)
+        const key = buildProjectKey({ hostId: 'local', path: resolved })
+        saveViewsConfig(assignProjectToGroup(config, key, groupId), settings.configPath)
+      }
+      const snap = await refreshAndBroadcast({ forceGit: true })
+      return { ok: true, path: resolved, snapshot: snap }
+    } catch (err) {
+      return { ok: false, error: String(err?.stderr || err?.message || err).trim() }
+    }
+  })
+
+  orca.panels.handle('views.createWorkspace', async (input) => {
+    const projectId = String(input?.projectId || '').trim()
+    if (!projectId) return { ok: false, error: '缺少 projectId' }
+    const params = {
+      projectId,
+      ...(input?.hostId ? { hostId: String(input.hostId) } : {}),
+      ...(input?.name?.trim() ? { name: input.name.trim() } : {}),
+      ...(input?.baseBranch?.trim() ? { baseBranch: input.baseBranch.trim() } : {}),
+      ...(input?.agent?.trim() ? { agent: input.agent.trim() } : {}),
+      ...(input?.prompt?.trim() ? { prompt: input.prompt.trim() } : {}),
+      open: input?.open !== false
+    }
+    try {
+      const res = await orca.host.call('workspace.create', params)
+      const snap = await refreshAndBroadcast({ forceGit: false })
+      return { ok: true, workspaceId: res?.workspaceId || null, terminalId: res?.terminalId || null, snapshot: snap }
     } catch (err) {
       return { ok: false, error: String(err?.message || err) }
     }
@@ -484,6 +550,20 @@ export default async function activate(orca) {
     }
   })
 
+  orca.panels.handle('views.removeWorkspace', async (input) => {
+    const workspaceId = String(input?.workspaceId || '').trim()
+    if (!workspaceId) return { ok: false, error: '缺少 workspaceId' }
+    try {
+      await execFileAsync('orca', ['worktree', 'rm', '--worktree', `identity:${workspaceId}`, '--json'], {
+        timeout: 15_000
+      })
+      const snap = await refreshAndBroadcast({ forceGit: false })
+      return { ok: true, snapshot: snap }
+    } catch (err) {
+      return { ok: false, error: String(err?.stderr || err?.message || err).trim() }
+    }
+  })
+
   orca.panels.handle('views.setWorktreeUnread', async (input) => {
     const workspaceId = String(input?.workspaceId || '').trim()
     if (!workspaceId) return { ok: false, error: '缺少 workspaceId' }
@@ -499,6 +579,108 @@ export default async function activate(orca) {
     }
   })
 
+  // --- Terminal Quick-Focus & Launch ---
+  orca.panels.handle('views.listTerminals', async (input) => {
+    const workspaceId = String(input?.workspaceId || '').trim()
+    if (!workspaceId) return { ok: false, terminals: [], error: '缺少 workspaceId' }
+    try {
+      const res = await orca.host.call('terminal.list', { workspaceId })
+      return { ok: true, terminals: normalizeListResult(res, 'terminals') }
+    } catch (err) {
+      return { ok: false, terminals: [], error: String(err?.message || err) }
+    }
+  })
+
+  orca.panels.handle('views.focusTerminal', async (input) => {
+    const terminalId = String(input?.terminalId || '').trim()
+    if (!terminalId) return { ok: false, error: '缺少 terminalId' }
+    try {
+      const res = await orca.host.call('terminal.focus', { terminalId })
+      return { ok: true, focused: Boolean(res?.focused) }
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) }
+    }
+  })
+
+  orca.panels.handle('views.createTerminal', async (input) => {
+    const workspaceId = String(input?.workspaceId || '').trim()
+    if (!workspaceId) return { ok: false, error: '缺少 workspaceId' }
+    try {
+      const res = await orca.host.call('terminal.create', {
+        workspaceId,
+        ...(input?.title?.trim() ? { title: input.title.trim() } : {})
+      })
+      if (res?.terminalId) {
+        await orca.host.call('terminal.focus', { terminalId: res.terminalId }).catch(() => {})
+      }
+      return { ok: true, terminalId: res?.terminalId || null }
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) }
+    }
+  })
+
+  // --- Automations Tab ---
+  orca.panels.handle('views.listAutomations', async () => {
+    try {
+      const [autoRes, projRes] = await Promise.all([
+        orca.host.call('automation.list'),
+        orca.host.call('project.list').catch(() => ({ projects: [] }))
+      ])
+      const projMap = new Map(normalizeListResult(projRes, 'projects').map((p) => [p.id, p.name]))
+      const automations = normalizeListResult(autoRes, 'automations').map((a) => ({
+        ...a,
+        projectName: a.projectId ? (projMap.get(a.projectId) || a.projectId) : null
+      }))
+      return { ok: true, automations }
+    } catch (err) {
+      return { ok: false, automations: [], error: String(err?.message || err) }
+    }
+  })
+
+  orca.panels.handle('views.toggleAutomation', async (input) => {
+    const automationId = String(input?.automationId || '').trim()
+    if (!automationId) return { ok: false, error: '缺少 automationId' }
+    try {
+      const res = await orca.host.call('automation.update', {
+        automationId,
+        enabled: Boolean(input?.enabled)
+      })
+      return { ok: true, result: res }
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) }
+    }
+  })
+
+  // --- Recent Agent Sessions Tab ---
+  orca.panels.handle('views.listSessions', async (input) => {
+    try {
+      const limit = Math.min(60, Math.max(5, Number(input?.limit) || 35))
+      const params = { limit }
+      if (input?.workspaceId) params.workspaceId = String(input.workspaceId)
+      const res = await orca.host.call('agent.listSessions', params)
+      return { ok: true, sessions: normalizeListResult(res, 'sessions') }
+    } catch (err) {
+      return { ok: false, sessions: [], error: String(err?.message || err) }
+    }
+  })
+
+  orca.panels.handle('views.resumeSession', async (input) => {
+    const workspaceId = String(input?.workspaceId || '').trim()
+    const agent = String(input?.agent || '').trim()
+    const sessionId = String(input?.sessionId || '').trim()
+    if (!workspaceId || !agent || !sessionId) {
+      return { ok: false, error: '缺少 workspaceId / agent / sessionId' }
+    }
+    try {
+      const res = await orca.host.call('agent.resume', { workspaceId, agent, sessionId })
+      await orca.host.call('workspace.open', { workspaceId }).catch(() => {})
+      return { ok: true, result: res }
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) }
+    }
+  })
+
+  // --- Groups & Metadata ---
   orca.panels.handle('views.setProtectActive', async (input) => {
     const settings = await readSettings()
     const { config } = loadViewsConfig(settings.configPath)
@@ -552,7 +734,6 @@ export default async function activate(orca) {
     const { config } = loadViewsConfig(settings.configPath)
     const next = updateProjectMeta(config, input?.projectKey, input?.patch || {})
     saveViewsConfig(next, settings.configPath)
-    // If user archived a project, also hide it immediately in native sidebar
     if (input?.patch?.archived === true && input?.projectId) {
       await orca.host.call('project.setHidden', {
         projectId: String(input.projectId),
@@ -573,6 +754,7 @@ export default async function activate(orca) {
   orca.commands.register('views.showActiveOnly', () => applyFocusView('active', { notify: true }))
   orca.commands.register('views.showAll', () => applyFocusView('all', { notify: true }))
   orca.commands.register('views.autoTidy', () => runAutoTidy({ notify: true }))
+  orca.commands.register('views.toggleLeftSidebar', () => orca.host.call('commands.run', { action: 'sidebar.left.toggle' }))
   orca.commands.register('views.refresh', () => refreshAndBroadcast({ forceGit: true }))
 
   // --- Host Events (debounced live sync) ---
@@ -588,9 +770,9 @@ export default async function activate(orca) {
     orca.events.on('workspace.changed', scheduleEventRefresh)
     orca.events.on('workspace.created', scheduleEventRefresh)
     orca.events.on('workspace.removed', scheduleEventRefresh)
+    orca.events.on('agent.status.changed', scheduleEventRefresh)
   }
 
-  // Initial warm-up + periodic background status bar sync
   refreshAndBroadcast({ forceGit: false }).catch(() => {})
   refreshTimer = setInterval(() => {
     refreshAndBroadcast({ forceGit: false }).catch(() => {})
