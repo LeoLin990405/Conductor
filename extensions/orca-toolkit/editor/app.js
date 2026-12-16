@@ -1404,11 +1404,9 @@ function render() {
           : renderKnowledgeView())
   ]
 
-  root.replaceChildren(
-    header,
-    el('main', { className: 'mh-body' }, content),
-    ui.toast ? el('div', { className: 'mh-toast', text: ui.toast }) : null
-  )
+  const bodyNodes = [header, el('main', { className: 'mh-body' }, content)]
+  if (ui.toast) bodyNodes.push(el('div', { className: 'mh-toast', text: ui.toast }))
+  root.replaceChildren(...bodyNodes)
 
   if (keepInput && inputPlaceholder) {
     const inp = root.querySelector(`input[placeholder="${inputPlaceholder}"]`)

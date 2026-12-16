@@ -183,16 +183,23 @@ function renderOverviewTab(sup) {
 
   const confirmLabels = { off: '直跑', smart: '智能确认', writes: '改码确认', always: '每次确认' }
   const modeLabels = { shadow: '影子对比', prefill: '确认预填', auto_trusted: 'Trusted 自动' }
+  const isGenericBranch = (n) => /^(main|master|head|dev|develop|default)$/i.test(String(n || '').trim())
+  const repoFromPath = (p) => {
+    const parts = String(p || '').replace(/\/+$/, '').split('/').filter(Boolean)
+    const last = parts.at(-1) || ''
+    return isGenericBranch(last) && parts.length >= 2 ? parts.at(-2) || last : last
+  }
   const matchedWt = (sup.worktrees || []).find(
     (w) => (focused?.path && w.path === focused.path) || (focused?.workspaceId && w.id === focused.workspaceId)
   )
-  const wsName =
-    (matchedWt?.remoteRepoName && matchedWt?.folderName && matchedWt.remoteRepoName.toLowerCase() !== matchedWt.folderName.toLowerCase()
+  const rawWsName =
+    (matchedWt?.remoteRepoName && matchedWt?.folderName && matchedWt.remoteRepoName.toLowerCase() !== matchedWt.folderName.toLowerCase() && !isGenericBranch(matchedWt.folderName)
       ? `${matchedWt.remoteRepoName} · ${matchedWt.folderName}`
-      : matchedWt?.remoteRepoName || matchedWt?.displayName) ||
-    focused?.project ||
-    focused?.displayName ||
-    '当前活跃工作区'
+      : matchedWt?.remoteRepoName || (!isGenericBranch(matchedWt?.displayName) ? matchedWt?.displayName : '')) ||
+    (!isGenericBranch(focused?.project) ? focused?.project : '') ||
+    repoFromPath(focused?.path || matchedWt?.path) ||
+    (!isGenericBranch(focused?.displayName) ? focused?.displayName : '')
+  const wsName = rawWsName || '当前活跃工作区'
 
   return el('div', { className: 'dsh-body' }, [
     attentionThreads.length > 0
