@@ -291,14 +291,17 @@ export async function fetchRedactedCodexThreads({
   const safeLimit = Math.max(1, Math.min(500, Number(limit) || 180))
 
   const script = `
-import json, sqlite3, sys
+import json, re, sqlite3, sys
 from datetime import datetime, timezone
 from urllib.parse import quote
 try:
     from memfw.history.redact import redact
 except Exception:
-    sys.stdout.write("[]")
-    sys.exit(0)
+    _SECRET_RE = re.compile(r"\\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIzaSy[A-Za-z0-9_-]{20,})\\b")
+    _HOME_RE = re.compile(r"/(?:Users|home)/[^/\\s]+/")
+    def redact(text):
+        s = _SECRET_RE.sub("[REDACTED]", str(text or ""))
+        return _HOME_RE.sub("~/", s)
 
 cfg = json.loads(sys.stdin.read())
 uri = "file:" + quote(cfg["dbPath"], safe="/:") + "?mode=ro"

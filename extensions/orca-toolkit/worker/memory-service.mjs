@@ -53,9 +53,11 @@ export function resolveMemfwBinaries() {
     // ignore
   }
 
+  const fallbackPython =
+    ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3'].find((p) => fs.existsSync(p)) || 'python3'
   return {
     memfwBin: MEMFW_LINK,
-    memfwPython: 'python3',
+    memfwPython: fallbackPython,
     source: 'fallback'
   }
 }

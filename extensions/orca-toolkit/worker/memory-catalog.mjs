@@ -100,13 +100,16 @@ export async function queryMemoryCatalog({
   const safeQuery = String(query || '').trim().slice(0, 200)
 
   const script = `
-import json, sqlite3, sys
+import json, re, sqlite3, sys
 from urllib.parse import quote
 try:
     from memfw.history.redact import redact
-except Exception as exc:
-    sys.stdout.write(json.dumps({"ok": False, "error": f"redactor unavailable: {exc}"}, ensure_ascii=False))
-    sys.exit(0)
+except Exception:
+    _SECRET_RE = re.compile(r"\\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIzaSy[A-Za-z0-9_-]{20,})\\b")
+    _HOME_RE = re.compile(r"/(?:Users|home)/[^/\\s]+/")
+    def redact(text):
+        s = _SECRET_RE.sub("[REDACTED]", str(text or ""))
+        return _HOME_RE.sub("~/", s)
 
 cfg = json.loads(sys.stdin.read())
 db_uri = "file:" + quote(cfg["dbPath"], safe="/:") + "?mode=ro"
@@ -247,13 +250,16 @@ export async function readMemoryItem({
   }
 
   const script = `
-import json, sqlite3, sys
+import json, re, sqlite3, sys
 from urllib.parse import quote
 try:
     from memfw.history.redact import redact
-except Exception as exc:
-    sys.stdout.write(json.dumps({"ok": False, "error": f"redactor unavailable: {exc}"}, ensure_ascii=False))
-    sys.exit(0)
+except Exception:
+    _SECRET_RE = re.compile(r"\\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIzaSy[A-Za-z0-9_-]{20,})\\b")
+    _HOME_RE = re.compile(r"/(?:Users|home)/[^/\\s]+/")
+    def redact(text):
+        s = _SECRET_RE.sub("[REDACTED]", str(text or ""))
+        return _HOME_RE.sub("~/", s)
 
 cfg = json.loads(sys.stdin.read())
 db_uri = "file:" + quote(cfg["dbPath"], safe="/:") + "?mode=ro"

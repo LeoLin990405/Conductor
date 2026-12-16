@@ -30,7 +30,7 @@ import { buildSafeHubPostPayload } from '../worker/main.mjs'
 test('memory-service: resolveMemfwBinaries follows active symlink and redactTextsViaMemfw works', async () => {
   const resolved = resolveMemfwBinaries()
   assert.ok(resolved.memfwBin.endsWith('/bin/memfw'))
-  assert.ok(resolved.memfwPython === 'python3' || resolved.memfwPython.endsWith('/bin/python'))
+  assert.ok(resolved.memfwPython.endsWith('python3') || resolved.memfwPython.endsWith('/bin/python'))
   const fakeKey = 'sk-ant-api03-' + 'A'.repeat(40)
   const [scrubbed] = await redactTextsViaMemfw([`key=${fakeKey} path=/Users/alice/secret`])
   assert.ok(!scrubbed.includes(fakeKey))
