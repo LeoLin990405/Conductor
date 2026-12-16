@@ -573,7 +573,6 @@ export function runHeadlessWorker({
             terminateChild()
           }, timeoutMs)
         : null
-    timer?.unref?.()
 
     const idleTimer =
       idleTimeoutMs > 0
