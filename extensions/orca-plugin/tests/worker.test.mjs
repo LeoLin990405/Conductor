@@ -62,8 +62,11 @@ function makeMockOrca() {
       has: () => true,
       call: async (method, params) => {
         hostCalls.push({ method, params })
-        if (method === 'workspace.current') {
-          return { workspace: { workspaceId: 'ws-1', path: '/tmp/DemoApp', project: 'DemoApp', branch: 'main' } }
+        if (method === 'workspace.readContext') {
+          return { workspaceId: 'ws-1', displayName: 'main', branch: 'main' }
+        }
+        if (method === 'workspace.list') {
+          return { workspaces: [{ id: 'ws-1', path: '/tmp/DemoApp', project: 'DemoApp', branch: 'main', focused: true }] }
         }
         if (method === 'agents.list') return { agents: [] }
         if (method === 'editor.open') return { opened: true }

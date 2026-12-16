@@ -296,7 +296,7 @@ async function createNewThread() {
       {
         worktreeSelector: ui.worktree || 'active',
         brainId: ui.brainId || 'deepseek-flash',
-        targetHost: ui.targetHost || getLocalHostId(ui.snapshot),
+        targetHost: ui.targetHost || getLocalHostId(ui.snap),
       },
       10000
     )
@@ -417,7 +417,7 @@ async function retryLastTurn() {
       {
         threadId: ui.activeThreadId,
         brainId: ui.brainId || 'deepseek-flash',
-        targetHost: ui.targetHost || getLocalHostId(ui.snapshot),
+        targetHost: ui.targetHost || getLocalHostId(ui.snap),
       },
       20000
     )
@@ -458,7 +458,7 @@ async function sendCurrentMessage(overrideText = null) {
         text,
         worktreeSelector: ui.worktree || 'active',
         brainId: ui.brainId || 'deepseek-flash',
-        targetHost: ui.targetHost || getLocalHostId(ui.snapshot),
+        targetHost: ui.targetHost || getLocalHostId(ui.snap),
       },
       20000
     )
@@ -650,7 +650,7 @@ async function startFromMemfwHandoff(session) {
         project: session.title || session.project || '',
         worktreeSelector: ui.worktree || 'active',
         brainId: ui.brainId || 'deepseek-flash',
-        targetHost: ui.targetHost || getLocalHostId(ui.snapshot),
+        targetHost: ui.targetHost || getLocalHostId(ui.snap),
       },
       12000
     )
@@ -698,7 +698,7 @@ async function answerAttentionCard(threadId, answerText) {
         threadId: threadId || ui.activeThreadId || null,
         answer: clean,
         brainId: ui.brainId || 'deepseek-flash',
-        targetHost: ui.targetHost || getLocalHostId(ui.snapshot),
+        targetHost: ui.targetHost || getLocalHostId(ui.snap),
         saveToMemfw: shouldSave,
       },
       20000
@@ -1461,7 +1461,7 @@ function getLocalHostId(snap) {
 }
 
 function isLocalHost(snap, hostId) {
-  const s = snap || ui.snapshot
+  const s = snap || ui.snap
   const clean = String(hostId || '').trim().toLowerCase()
   if (!clean) return true
   if (clean === 'local') return true
@@ -2481,7 +2481,7 @@ function renderMessage(msg, { isLast = false, isRunning = false, threadId = null
   const metaParts = [
     msg.brainLabel || null,
     msg.worktreeName || null,
-    msg.targetHost && !isLocalHost(ui.snapshot, msg.targetHost) ? (msg.targetHostLabel || msg.targetHost) : null,
+    msg.targetHost && !isLocalHost(ui.snap, msg.targetHost) ? (msg.targetHostLabel || msg.targetHost) : null,
   ].filter(Boolean)
   const metaInlineChildren = []
   metaParts.forEach((p, idx) => {
@@ -4820,13 +4820,24 @@ function init() {
     renderFromLivePush(snap)
   }
 
+  const handleSelectThread = (payload) => {
+    const tid = payload?.threadId
+    if (!tid) return
+    ui.activeThreadId = tid
+    ui.view = 'chat'
+    render()
+    refreshSnapshot({ force: false, threadId: tid })
+  }
+
   // Orca delivers worker `orca.panels.post(...)` messages on `window.orca.plugin.on`
   if (window.orca?.plugin?.on) {
     window.orca.plugin.on('supervisor:update', handleWorkerSupervisorUpdate)
     window.orca.plugin.on('supervisor:delta', applyLiveDelta)
+    window.orca.plugin.on('supervisor:selectThread', handleSelectThread)
   } else if (window.orca?.on) {
     window.orca.on('supervisor:update', handleWorkerSupervisorUpdate)
     window.orca.on('supervisor:delta', applyLiveDelta)
+    window.orca.on('supervisor:selectThread', handleSelectThread)
   }
 
   render()

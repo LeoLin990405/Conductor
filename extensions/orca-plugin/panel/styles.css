@@ -334,6 +334,16 @@ body {
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-sm);
   background: var(--elev);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.dsh-item.is-clickable {
+  cursor: pointer;
+}
+
+.dsh-item.is-clickable:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .dsh-item-title {

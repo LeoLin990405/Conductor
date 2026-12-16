@@ -187,34 +187,68 @@ export function createWorkerRuntime(orca, options = {}) {
     }
   }
 
+  const cachedOrcaWorkspaces = new Map()
+
   const refreshOrcaContext = async (eventCtx = null) => {
     try {
-      let focused = eventCtx && typeof eventCtx === 'object' ? eventCtx : null
-      if (!focused) {
-        const res = await safeHostCall('workspace.current', {})
-        focused = res?.workspace || res?.context || res || null
+      const [ctxRes, wsListRes, agentsRes] = await Promise.all([
+        eventCtx && typeof eventCtx === 'object'
+          ? Promise.resolve(eventCtx)
+          : safeHostCall('workspace.readContext', {}),
+        safeHostCall('workspace.list', {}),
+        safeHostCall('agents.list', {})
+      ])
+
+      const wsRows = Array.isArray(wsListRes)
+        ? wsListRes
+        : Array.isArray(wsListRes?.workspaces)
+          ? wsListRes.workspaces
+          : Array.isArray(wsListRes?.items)
+            ? wsListRes.items
+            : []
+      if (wsRows.length > 0) {
+        cachedOrcaWorkspaces.clear()
+        for (const row of wsRows) {
+          const rid = row?.workspaceId || row?.id
+          if (typeof rid === 'string' && rid) {
+            cachedOrcaWorkspaces.set(rid, row)
+          }
+        }
       }
-      if (focused && (focused.path || focused.workspaceId || focused.project)) {
-        const wsPath = focused.path || focused.rootPath || null
+
+      const ctx = ctxRes && typeof ctxRes === 'object' ? (ctxRes.workspace || ctxRes.context || ctxRes) : null
+      const wsId =
+        (typeof ctx?.workspaceId === 'string' && ctx.workspaceId) ||
+        (typeof ctx?.id === 'string' && ctx.id) ||
+        null
+      const matchedRow =
+        (wsId && cachedOrcaWorkspaces.get(wsId)) ||
+        wsRows.find((w) => w?.focused || w?.active) ||
+        wsRows[0] ||
+        null
+
+      const resolvedWsId = wsId || matchedRow?.workspaceId || matchedRow?.id || null
+      const wsPath = ctx?.path || ctx?.rootPath || matchedRow?.path || matchedRow?.rootPath || null
+      if (resolvedWsId || wsPath || ctx?.project || matchedRow?.project) {
         const rawBase = wsPath ? path.basename(wsPath) : null
         const cleanBase =
           rawBase && /^(main|master)$/i.test(rawBase) && wsPath
             ? path.basename(path.dirname(wsPath)) || rawBase
             : rawBase
-        const rawName = focused.displayName || focused.name || null
+        const rawName = ctx?.displayName || ctx?.name || matchedRow?.displayName || matchedRow?.name || null
+        const rawProj = ctx?.project || ctx?.projectName || matchedRow?.project || matchedRow?.projectName || null
         const resolvedProject =
-          (focused.project && !/^(main|master)$/i.test(focused.project) ? focused.project : null) ||
-          (focused.projectName && !/^(main|master)$/i.test(focused.projectName) ? focused.projectName : null) ||
+          (rawProj && !/^(main|master)$/i.test(rawProj) ? rawProj : null) ||
           cleanBase
         state.orcaContext.focusedWorkspace = {
-          workspaceId: focused.workspaceId || focused.id || null,
+          workspaceId: resolvedWsId,
           path: wsPath,
           project: resolvedProject,
-          branch: focused.branch || null,
+          branch: ctx?.branch || matchedRow?.branch || null,
           displayName: rawName && !/^(main|master)$/i.test(rawName) ? rawName : resolvedProject || rawName
         }
       }
-      const agentsRes = await safeHostCall('agents.list', {})
+
       if (agentsRes && Array.isArray(agentsRes.agents)) {
         state.orcaContext.activeAgentCount = agentsRes.agents.filter((a) => a && a.state !== 'done').length
       }
@@ -315,9 +349,12 @@ export function createWorkerRuntime(orca, options = {}) {
     }
   })
 
-  const openSuperWorkbench = async () => {
+  const openSuperWorkbench = async ({ threadId = null } = {}) => {
     await refreshOrcaContext()
-    const wsId = state.orcaContext?.focusedWorkspace?.workspaceId || null
+    let wsId = state.orcaContext?.focusedWorkspace?.workspaceId || null
+    if (!wsId && cachedOrcaWorkspaces.size > 0) {
+      wsId = cachedOrcaWorkspaces.keys().next().value || null
+    }
     const wbPath = path.join(os.homedir(), '.conductor', 'super-agent.superagent')
     try {
       fs.mkdirSync(path.dirname(wbPath), { recursive: true })
@@ -333,7 +370,13 @@ export function createWorkerRuntime(orca, options = {}) {
     }
     if (wsId) {
       const opened = await safeHostCall('editor.open', { workspaceId: wsId, path: wbPath })
-      if (opened?.opened) return { ok: true, opened: true, path: wbPath }
+      if (opened && opened.opened !== false) {
+        if (threadId) {
+          safePanelPost('supervisor:selectThread', { threadId })
+          setTimeout(() => safePanelPost('supervisor:selectThread', { threadId }), 300)
+        }
+        return { ok: true, opened: true, path: wbPath }
+      }
     }
     await safeHostCall('notifications.show', {
       title: '打开 Super-Agent 中心工作台',
@@ -354,7 +397,7 @@ export function createWorkerRuntime(orca, options = {}) {
 
   const registerPanelHandlers = () => {
     trackDisposable(
-      orca.panels.handle('conductor.workbench.open', async () => openSuperWorkbench())
+      orca.panels.handle('conductor.workbench.open', async (input) => openSuperWorkbench(input || {}))
     )
 
     trackDisposable(

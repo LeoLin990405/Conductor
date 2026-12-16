@@ -99,9 +99,12 @@ async function refreshAll(force = false) {
   }
 }
 
-async function openWorkbench() {
+async function openWorkbench(threadId = null) {
   try {
-    await callWorker('conductor.workbench.open', {}, 8000)
+    const res = await callWorker('conductor.workbench.open', threadId ? { threadId } : {}, 8000)
+    if (res && res.opened === false) {
+      showToast('请点中间标签栏「+」→「新建 Super-Agent 协作」打开工作台')
+    }
   } catch (err) {
     showToast(`打开工作台失败：${err?.message || err}`)
   }
@@ -210,14 +213,22 @@ function renderOverviewTab(sup) {
               className: 'dsh-btn dsh-btn--primary',
               type: 'button',
               text: '打开工作台处理',
-              onClick: openWorkbench,
+              onClick: () => openWorkbench(attentionThreads[0]?.id || null),
             }),
           ]),
           el(
             'div',
             { className: 'dsh-list' },
             attentionThreads.slice(0, 4).map((t) =>
-              el('div', { className: 'dsh-item' }, [
+              el(
+                'div',
+                {
+                  className: 'dsh-item is-clickable',
+                  role: 'button',
+                  tabindex: '0',
+                  onClick: () => openWorkbench(t.id),
+                },
+                [
                 el('div', { className: 'dsh-row dsh-row--between' }, [
                   el('span', { className: 'dsh-item-title', text: t.title || '待决工单' }),
                   el('span', {
@@ -272,7 +283,7 @@ function renderOverviewTab(sup) {
     el('section', { className: 'dsh-card' }, [
       el('div', { className: 'dsh-row dsh-row--between' }, [
         el('span', { className: 'dsh-section-title', text: `工单动态 (${runningThreads.length} 运行中)` }),
-        el('button', { className: 'dsh-btn dsh-btn--ghost', type: 'button', text: '大屏查看 →', onClick: openWorkbench }),
+        el('button', { className: 'dsh-btn dsh-btn--ghost', type: 'button', text: '大屏查看 →', onClick: () => openWorkbench() }),
       ]),
       recentThreads.length === 0
         ? el('div', { className: 'dsh-muted', text: '暂无工单。在上方输入目标或打开大屏工作台即可开始。' })
@@ -280,7 +291,15 @@ function renderOverviewTab(sup) {
             'div',
             { className: 'dsh-list' },
             recentThreads.map((t) =>
-              el('div', { className: 'dsh-item' }, [
+              el(
+                'div',
+                {
+                  className: 'dsh-item is-clickable',
+                  role: 'button',
+                  tabindex: '0',
+                  onClick: () => openWorkbench(t.id),
+                },
+                [
                 el('div', { className: 'dsh-row dsh-row--between' }, [
                   el('span', { className: 'dsh-item-title', text: t.title || '新协作对话' }),
                   el('span', {
@@ -578,7 +597,7 @@ function render() {
           className: 'dsh-btn dsh-btn--primary',
           type: 'button',
           text: '工作台',
-          onClick: openWorkbench,
+          onClick: () => openWorkbench(),
         }),
         el('button', {
           className: 'dsh-btn dsh-btn--ghost',
@@ -609,14 +628,19 @@ function render() {
 
 function boot() {
   initThemeSync()
-  window.orca?.on?.('supervisor:update', (payload) => {
+  const onWorkerEvent = window.orca?.plugin?.on
+    ? (ev, cb) => window.orca.plugin.on(ev, cb)
+    : window.orca?.on
+      ? (ev, cb) => window.orca.on(ev, cb)
+      : () => {}
+  onWorkerEvent('supervisor:update', (payload) => {
     if (payload) {
       state.sup = payload
       state.loading = false
       render()
     }
   })
-  window.orca?.on?.('sched:update', (payload) => {
+  onWorkerEvent('sched:update', (payload) => {
     if (payload) {
       state.sched = payload
       render()
