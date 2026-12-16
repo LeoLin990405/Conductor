@@ -195,12 +195,23 @@ export function createWorkerRuntime(orca, options = {}) {
         focused = res?.workspace || res?.context || res || null
       }
       if (focused && (focused.path || focused.workspaceId || focused.project)) {
+        const wsPath = focused.path || focused.rootPath || null
+        const rawBase = wsPath ? path.basename(wsPath) : null
+        const cleanBase =
+          rawBase && /^(main|master)$/i.test(rawBase) && wsPath
+            ? path.basename(path.dirname(wsPath)) || rawBase
+            : rawBase
+        const rawName = focused.displayName || focused.name || null
+        const resolvedProject =
+          (focused.project && !/^(main|master)$/i.test(focused.project) ? focused.project : null) ||
+          (focused.projectName && !/^(main|master)$/i.test(focused.projectName) ? focused.projectName : null) ||
+          cleanBase
         state.orcaContext.focusedWorkspace = {
           workspaceId: focused.workspaceId || focused.id || null,
-          path: focused.path || focused.rootPath || null,
-          project: focused.project || focused.projectName || (focused.path ? path.basename(focused.path) : null),
+          path: wsPath,
+          project: resolvedProject,
           branch: focused.branch || null,
-          displayName: focused.displayName || focused.name || (focused.path ? path.basename(focused.path) : null)
+          displayName: rawName && !/^(main|master)$/i.test(rawName) ? rawName : resolvedProject || rawName
         }
       }
       const agentsRes = await safeHostCall('agents.list', {})

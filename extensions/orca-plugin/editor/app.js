@@ -1461,10 +1461,11 @@ function getLocalHostId(snap) {
 }
 
 function isLocalHost(snap, hostId) {
+  const s = snap || ui.snapshot
   const clean = String(hostId || '').trim().toLowerCase()
   if (!clean) return true
   if (clean === 'local') return true
-  return clean === getLocalHostId(snap)
+  return clean === getLocalHostId(s)
 }
 
 function resolveTargetHostMeta(snap, hostId = ui.targetHost) {
@@ -1502,15 +1503,28 @@ function isHomeWorktree(name, pathStr) {
 
 function resolveSelectedWorktree(snap) {
   const list = Array.isArray(snap?.worktrees) ? snap.worktrees : []
-  const baseName = (p) => {
+  const isGenericBranchName = (n) => /^(main|master|head|dev|develop|default)$/i.test(String(n || '').trim())
+  const repoLabelFromPath = (p) => {
     const parts = String(p || '').replace(/\/+$/, '').split('/').filter(Boolean)
-    return parts.at(-1) || ''
+    const last = parts.at(-1) || ''
+    if (isGenericBranchName(last) && parts.length >= 2) return parts.at(-2) || last
+    return last
+  }
+  const bestLabel = (wt, fallbackName = '') => {
+    const remote = String(wt?.remoteRepoName || '').trim()
+    if (remote && !isGenericBranchName(remote)) return remote
+    const fromPath = repoLabelFromPath(wt?.path)
+    if (fromPath && !isGenericBranchName(fromPath)) return fromPath
+    const proj = String(wt?.project || '').trim()
+    if (proj && !isGenericBranchName(proj)) return proj
+    const disp = String(wt?.displayName || fallbackName || '').trim()
+    return disp || fromPath || ''
   }
   if (ui.worktree && ui.worktree.startsWith('id:')) {
     const hit = list.find((w) => w.id === ui.worktree.slice(3))
     if (hit && !isHomeWorktree(hit.displayName, hit.path)) {
       return {
-        displayName: baseName(hit.path) || hit.displayName,
+        displayName: bestLabel(hit),
         branch: hit.branch || '',
         path: hit.path || null,
       }
@@ -1519,15 +1533,18 @@ function resolveSelectedWorktree(snap) {
   }
   const focused = snap?.focusedWorkspace
   if (focused && !isHomeWorktree(focused.project || focused.displayName, focused.path) && (focused.project || focused.path || focused.displayName)) {
+    const matched = list.find(
+      (w) => (focused.path && w.path === focused.path) || (focused.workspaceId && w.id === focused.workspaceId)
+    )
     return {
-      displayName: focused.project || baseName(focused.path) || focused.displayName,
-      branch: focused.branch || '',
-      path: focused.path || null,
+      displayName: bestLabel(matched || focused, focused.displayName || focused.project),
+      branch: matched?.branch || focused.branch || '',
+      path: focused.path || matched?.path || null,
     }
   }
   const nonHome = list.find((w) => !isHomeWorktree(w.displayName, w.path) && (w.path || w.displayName))
   return nonHome
-    ? { displayName: baseName(nonHome.path) || nonHome.displayName, branch: nonHome.branch || '', path: nonHome.path || null }
+    ? { displayName: bestLabel(nonHome), branch: nonHome.branch || '', path: nonHome.path || null }
     : null
 }
 
@@ -2459,7 +2476,7 @@ function renderMessage(msg, { isLast = false, isRunning = false, threadId = null
   const metaParts = [
     msg.brainLabel || null,
     msg.worktreeName || null,
-    msg.targetHost && !isLocalHost(snap, msg.targetHost) ? (msg.targetHostLabel || msg.targetHost) : null,
+    msg.targetHost && !isLocalHost(ui.snapshot, msg.targetHost) ? (msg.targetHostLabel || msg.targetHost) : null,
   ].filter(Boolean)
   const metaInlineChildren = []
   metaParts.forEach((p, idx) => {
