@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "activeViewId": "all",
+  "protectActiveAgents": true,
+  "groups": [
+    {
+      "id": "core",
+      "name": "Core Apps",
+      "color": "#2563eb",
+      "collapsed": false,
+      "projectKeys": [],
+      "matchNames": ["my-app", "my-api"]
+    },
+    {
+      "id": "oss",
+      "name": "Open Source & PRs",
+      "color": "#16a34a",
+      "collapsed": false,
+      "projectKeys": [],
+      "matchNames": ["upstream-pr"]
+    },
+    {
+      "id": "infra",
+      "name": "Infra & Tools",
+      "color": "#7c3aed",
+      "collapsed": false,
+      "projectKeys": [],
+      "matchNames": ["dotfiles"]
+    }
+  ],
+  "projectMeta": {}
+}

@@ -1,0 +1,301 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import {
+  assignProjectToGroup,
+  buildProjectKey,
+  computeAutoTidyPlan,
+  computeSidebarVisibilityPlan,
+  createEmptyConfig,
+  deleteGroup,
+  deriveProjectBadge,
+  loadViewsConfig,
+  saveViewsConfig,
+  updateProjectMeta,
+  upsertGroup
+} from '../worker/views-store.mjs'
+import { parseGitPorcelainV1 } from '../worker/git-probe.mjs'
+import activateDefault, { activate, buildViewSnapshot } from '../worker/main.mjs'
+
+function makeSampleProjects() {
+  return [
+    { id: 'p-app', name: 'my-app', kind: 'git', hostId: 'local', path: '/work/my-app', hidden: false },
+    { id: 'p-lib', name: 'core-lib', kind: 'git', hostId: 'local', path: '/work/core-lib', hidden: false },
+    { id: 'p-pr', name: 'upstream-pr', kind: 'git', hostId: 'local', path: '/work/upstream-pr', hidden: false },
+    { id: 'p-rem', name: '~', kind: 'folder', hostId: 'ssh:box-a', path: '/home/dev', hidden: false },
+    { id: 'p-old', name: 'archived-demo', kind: 'git', hostId: 'local', path: '/work/archived-demo', hidden: true }
+  ]
+}
+
+test('deriveProjectBadge generates distinct monograms and avoids ? on home folders', () => {
+  const localHome = deriveProjectBadge({ id: '1', name: '~', hostId: 'local', path: os.homedir() })
+  assert.equal(localHome.label, 'LOC')
+  assert.match(localHome.color, /^#[0-9a-f]{6}$/i)
+
+  const remoteHome = deriveProjectBadge({ id: '2', name: '~', hostId: 'ssh:devbox', path: '/home/u' })
+  assert.equal(remoteHome.label, 'DE')
+
+  const kebab = deriveProjectBadge({ id: '3', name: 'ticket-conductor', hostId: 'local', path: '/w/tc' })
+  assert.equal(kebab.label, 'TC')
+
+  const camel = deriveProjectBadge({ id: '4', name: 'CodexBar', hostId: 'local', path: '/w/cb' })
+  assert.equal(camel.label, 'CB')
+
+  const custom = deriveProjectBadge(
+    { id: '5', name: 'foo', hostId: 'local', path: '/w/foo' },
+    { color: '#16a34a', badge: 'myx' }
+  )
+  assert.equal(custom.color, '#16a34a')
+  assert.equal(custom.label, 'MYX')
+})
+
+test('saveViewsConfig and loadViewsConfig round-trip atomically with 0600 permissions', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-wv-test-'))
+  const cfgPath = path.join(tmpDir, 'views.json')
+  try {
+    let cfg = createEmptyConfig()
+    const { config: c1, groupId } = upsertGroup(cfg, {
+      name: 'Core',
+      color: '#2563eb',
+      projectKeys: ['local::/work/my-app']
+    })
+    cfg = updateProjectMeta(c1, 'local::/work/my-app', { pinned: true, badge: 'APP' })
+    saveViewsConfig(cfg, cfgPath)
+
+    const loaded = loadViewsConfig(cfgPath)
+    assert.equal(loaded.existed, true)
+    assert.equal(loaded.config.groups.length, 1)
+    assert.equal(loaded.config.groups[0].id, groupId)
+    assert.equal(loaded.config.projectMeta['local::/work/my-app'].pinned, true)
+
+    if (process.platform !== 'win32') {
+      const mode = fs.statSync(cfgPath).mode & 0o777
+      assert.equal(mode, 0o600)
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('computeSidebarVisibilityPlan respects group membership, pins, archived, and running-agent protection', () => {
+  const projects = makeSampleProjects()
+  const keyApp = buildProjectKey(projects[0])
+  const keyLib = buildProjectKey(projects[1])
+  const keyPr = buildProjectKey(projects[2])
+  const keyOld = buildProjectKey(projects[4])
+
+  let cfg = createEmptyConfig()
+  cfg = upsertGroup(cfg, { id: 'core', name: 'Core', color: '#2563eb', projectKeys: [keyApp] }).config
+  cfg = updateProjectMeta(cfg, keyLib, { pinned: true })
+  cfg = updateProjectMeta(cfg, keyOld, { archived: true })
+
+  // Mark upstream-pr as having an active working agent
+  const wsMap = new Map([
+    [keyPr, [{ id: 'w-pr', status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: Date.now() } }]]
+  ])
+
+  const plan = computeSidebarVisibilityPlan({
+    projects,
+    workspacesByProjectKey: wsMap,
+    config: cfg,
+    viewId: 'core',
+    protectActiveAgents: true,
+    respectArchived: true
+  })
+
+  // my-app (in group), core-lib (pinned), upstream-pr (protected running agent) stay visible!
+  // Only remote ~ gets hidden; archived-demo is already hidden so no redundant RPC.
+  assert.equal(plan.protectedCount, 1)
+  assert.equal(plan.changes.length, 1)
+  assert.equal(plan.changes[0].projectId, 'p-rem')
+  assert.equal(plan.changes[0].hidden, true)
+
+  // Switching to 'all' restores p-rem, keeps archived-demo hidden when respectArchived=true
+  projects[3].hidden = true
+  const allPlan = computeSidebarVisibilityPlan({
+    projects,
+    workspacesByProjectKey: wsMap,
+    config: cfg,
+    viewId: 'all',
+    respectArchived: true
+  })
+  assert.equal(allPlan.changes.length, 1)
+  assert.equal(allPlan.changes[0].projectId, 'p-rem')
+  assert.equal(allPlan.changes[0].hidden, false)
+})
+
+test('computeAutoTidyPlan hides only idle clean projects without running agents or pins', () => {
+  const now = Date.now()
+  const tenDaysAgo = now - 10 * 24 * 3600 * 1000
+  const projects = makeSampleProjects().slice(0, 3)
+  const keyApp = buildProjectKey(projects[0])
+  const keyLib = buildProjectKey(projects[1])
+  const keyPr = buildProjectKey(projects[2])
+
+  const wsMap = new Map([
+    [keyApp, [{ id: 'w1', status: { state: 'inactive', unread: false, lastActivityAt: tenDaysAgo } }]],
+    [keyLib, [{ id: 'w2', status: { state: 'working', unread: false, lastActivityAt: tenDaysAgo } }]],
+    [keyPr, [{ id: 'w3', status: { state: 'inactive', unread: false, lastActivityAt: tenDaysAgo } }]]
+  ])
+  const gitMap = new Map([
+    [keyPr, { branch: 'feat', dirtyCount: 2, clean: false }]
+  ])
+
+  const plan = computeAutoTidyPlan({
+    projects,
+    workspacesByProjectKey: wsMap,
+    gitByProjectKey: gitMap,
+    config: createEmptyConfig(),
+    idleDays: 3,
+    nowMs: now
+  })
+
+  // Only p-app is idle, clean, unpinned, and has no running agent
+  assert.equal(plan.changes.length, 1)
+  assert.equal(plan.changes[0].projectId, 'p-app')
+})
+
+test('assignProjectToGroup moves project exclusively and deleteGroup resets activeViewId', () => {
+  let cfg = createEmptyConfig()
+  cfg = upsertGroup(cfg, { id: 'g1', name: 'G1', projectKeys: ['local::/a'] }).config
+  cfg = upsertGroup(cfg, { id: 'g2', name: 'G2', projectKeys: [] }).config
+  cfg.activeViewId = 'g2'
+
+  cfg = assignProjectToGroup(cfg, 'local::/a', 'g2')
+  assert.deepEqual(cfg.groups.find((g) => g.id === 'g1').projectKeys, [])
+  assert.deepEqual(cfg.groups.find((g) => g.id === 'g2').projectKeys, ['local::/a'])
+
+  cfg = deleteGroup(cfg, 'g2')
+  assert.equal(cfg.groups.length, 1)
+  assert.equal(cfg.activeViewId, 'all')
+})
+
+test('parseGitPorcelainV1 parses branch, ahead/behind, dirty count, and unborn repos', () => {
+  const dirty = parseGitPorcelainV1('## main...origin/main [ahead 2, behind 1]\n M a.js\n?? b.js\n')
+  assert.equal(dirty.branch, 'main')
+  assert.equal(dirty.ahead, 2)
+  assert.equal(dirty.behind, 1)
+  assert.equal(dirty.dirtyCount, 2)
+  assert.equal(dirty.clean, false)
+
+  const unborn = parseGitPorcelainV1('## No commits yet on feat/init\n')
+  assert.equal(unborn.branch, 'feat/init')
+  assert.equal(unborn.dirtyCount, 0)
+  assert.equal(unborn.clean, true)
+})
+
+test('worker activate wires panel RPCs, status bar updates, and minimal project.setHidden calls', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-wv-worker-'))
+  const cfgPath = path.join(tmpDir, 'views.json')
+  const projects = makeSampleProjects().slice(0, 3)
+  const hiddenCalls = []
+  const statusUpdates = []
+  const handlers = new Map()
+  const commands = new Map()
+
+  const mockOrca = {
+    host: {
+      async call(method, params) {
+        if (method === 'settings.get') {
+          return { configPath: cfgPath, protectActiveAgents: true, respectArchived: true, activeWindowHours: 24, idleDays: 3 }
+        }
+        if (method === 'project.list') return { projects }
+        if (method === 'workspace.list') {
+          return {
+            workspaces: [
+              {
+                id: 'ws-1',
+                kind: 'worktree',
+                name: 'main',
+                project: 'my-app',
+                projectId: 'p-app',
+                path: '/work/my-app',
+                branch: 'main',
+                hostId: 'local',
+                status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: Date.now() }
+              }
+            ]
+          }
+        }
+        if (method === 'workspace.readContext') return { workspaceId: 'ws-1' }
+        if (method === 'project.setHidden') {
+          hiddenCalls.push(params)
+          const p = projects.find((x) => x.id === params.projectId)
+          if (p) p.hidden = params.hidden
+          return { hostId: params.hostId || 'local', hidden: params.hidden }
+        }
+        if (method === 'statusBar.update') {
+          statusUpdates.push(params)
+          return { ok: true }
+        }
+        if (method === 'workspace.open') return { opened: true }
+        if (method === 'workspace.rename') return { name: params.name }
+        if (method === 'notifications.show') return { delivered: true }
+        return {}
+      }
+    },
+    panels: {
+      handle(name, fn) { handlers.set(name, fn) },
+      post() {}
+    },
+    commands: {
+      register(id, fn) { commands.set(id, fn) }
+    },
+    events: {
+      on() {}
+    }
+  }
+
+  let lifecycle
+  try {
+    lifecycle = await activate(mockOrca)
+    // Save a custom group containing only p-lib
+    const saveRes = await handlers.get('views.saveGroup')({
+      id: 'libs',
+      name: 'Libraries',
+      color: '#7c3aed',
+      projectKeys: [buildProjectKey(projects[1])]
+    })
+    assert.equal(saveRes.ok, true)
+
+    // Apply 'libs' view: p-app has a working agent (protected!), p-lib is in group, only p-pr hides!
+    const applyRes = await handlers.get('views.applyView')({ viewId: 'libs' })
+    assert.equal(applyRes.ok, true)
+    assert.equal(applyRes.protectedCount, 1)
+    assert.equal(hiddenCalls.length, 1)
+    assert.equal(hiddenCalls[0].projectId, 'p-pr')
+    assert.equal(hiddenCalls[0].hidden, true)
+    assert.ok(statusUpdates.length > 0)
+    assert.match(statusUpdates[statusUpdates.length - 1].text, /Libraries/)
+
+    // Cycle command switches back to all and unhides p-pr
+    const cycleRes = await commands.get('views.cycleFocus')()
+    assert.equal(cycleRes.viewId, 'all')
+    assert.equal(projects[2].hidden, false)
+  } finally {
+    if (lifecycle) await lifecycle.deactivate()
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('orca-plugin.json manifest is valid v2 with required capabilities', () => {
+  const manifestPath = new URL('../orca-plugin.json', import.meta.url)
+  const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  assert.equal(m.manifestVersion, 2)
+  assert.equal(m.id, 'workspace-views')
+  assert.equal(m.execution, 'trusted-worker')
+  const capKinds = m.capabilities.map((c) => c.kind)
+  assert.ok(capKinds.includes('workspace:read'))
+  assert.ok(capKinds.includes('workspace:write'))
+  assert.equal(m.contributes.panels.length, 1)
+  assert.equal(m.contributes.statusBarItems.length, 1)
+
+  assert.equal(typeof activateDefault, 'function')
+  assert.equal(activateDefault, activate)
+  // buildViewSnapshot smoke check
+  const snap = buildViewSnapshot({ projects: makeSampleProjects(), workspaces: [], config: createEmptyConfig() })
+  assert.equal(snap.stats.total, 5)
+})

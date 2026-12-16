@@ -12,6 +12,7 @@ Single-pane DSH-style Super-Agent orchestrator with Freehand task decomposition,
 | `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **DSH Super-Agent**: Freehand task decomposer, FuguNano × Decision Model (`Local Bandit` / `NVIDIA Nemotron 3.5 Decision` / local HTTP) single-authority router, Worker Live Computer (structured tool trace + changed-file stream + 1-click Diff), `memfw` bi-directional closed loop, multi-vendor silent CLI delegation (`sa-worker`), user-configured SSH/Ego-lite fleet (`sa-fleet`), and Auto-Scheduler / Blurt `#auto` intake. |
 | `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent Toolkit**: Safe CLI auto-updater (busy-session guard), Memory & Project Hub search, authoritative candidate review, and Ego-lite / CrossDesk browser fleet dispatch. |
 | `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar Status Bar**: Live multi-provider quota telemetry in the Orca status bar (powered by standalone stdlib [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py)). |
+| `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **Workspace Views**: One-click native left-sidebar Focus Views (via `project.setHidden` without interrupting running agents), collapsible color-coded project groups, live agent & git-dirty filters, worktree quick-jump/rename, and idle auto-tidy. |
 
 ## Quick Start
 
@@ -26,6 +27,7 @@ npm run validate:all
 npm run install:conductor
 npm run install:toolkit
 npm run install:codexbar
+npm run install:views
 ```
 
 ## Optional Multi-Machine Fleet Setup

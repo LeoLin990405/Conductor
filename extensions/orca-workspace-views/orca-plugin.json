@@ -1,0 +1,130 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "workspace-views",
+  "name": "Workspace Views (Sidebar Focus & Groups)",
+  "version": "1.0.0",
+  "description": "Organize large Orca project lists with one-click native left-sidebar Focus Views (via project.setHidden without interrupting running agents), collapsible color-coded project groups, live agent & git-dirty filters, worktree quick-jump/rename, and auto-tidy.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "pluginApi": 1,
+  "main": "worker/main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "views",
+        "title": "项目视图",
+        "icon": "folder",
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "views.cycleFocus",
+        "title": "Workspace Views: 切换左侧栏项目场景"
+      },
+      {
+        "id": "views.showActiveOnly",
+        "title": "Workspace Views: 左侧栏仅看运行中 / 活跃项目"
+      },
+      {
+        "id": "views.showAll",
+        "title": "Workspace Views: 左侧栏恢复显示全部项目"
+      },
+      {
+        "id": "views.autoTidy",
+        "title": "Workspace Views: 自动收起闲置项目"
+      },
+      {
+        "id": "views.refresh",
+        "title": "Workspace Views: 刷新项目与 Git 状态"
+      }
+    ],
+    "keybindings": [
+      {
+        "key": "Mod+Alt+V",
+        "command": "views.cycleFocus"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "focus-view",
+        "text": "视图: 全部",
+        "icon": "folder",
+        "tone": "neutral",
+        "tooltip": "点击循环切换左侧栏项目场景视图（仅切换显示，不中断后台 Agent）",
+        "alignment": "left",
+        "command": "views.cycleFocus"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "configPath",
+        "type": "string",
+        "title": "Workspace Views Config Path",
+        "description": "Local JSON file storing your project groups, focus views, pins, and visual badges.",
+        "default": "~/.conductor/workspace-views.json"
+      },
+      {
+        "key": "protectActiveAgents",
+        "type": "boolean",
+        "title": "Protect Running Agents",
+        "description": "Never hide a project from the native sidebar while it has an agent actively working or waiting for permission.",
+        "default": true
+      },
+      {
+        "key": "respectArchived",
+        "type": "boolean",
+        "title": "Keep Archived Projects Hidden",
+        "description": "Keep projects marked as archived hidden even when switching to the All view.",
+        "default": true
+      },
+      {
+        "key": "activeWindowHours",
+        "type": "number",
+        "title": "Active Window (hours)",
+        "description": "Hours since last workspace activity for a project to appear in the dynamic Active view.",
+        "default": 24
+      },
+      {
+        "key": "idleDays",
+        "type": "number",
+        "title": "Auto-Tidy Idle Threshold (days)",
+        "description": "Hide projects with no active agents and no activity for at least this many days when running Auto-Tidy.",
+        "default": 3
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}
