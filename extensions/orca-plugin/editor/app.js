@@ -1512,12 +1512,17 @@ function resolveSelectedWorktree(snap, { ignoreUiSelection = false } = {}) {
   }
   const bestLabel = (wt, fallbackName = '') => {
     const remote = String(wt?.remoteRepoName || '').trim()
-    if (remote && !isGenericBranchName(remote)) return remote
     const fromPath = repoLabelFromPath(wt?.path)
+    const disp = String(wt?.displayName || fallbackName || '').trim()
+    if (remote && !isGenericBranchName(remote)) {
+      const sub = fromPath && !isGenericBranchName(fromPath) && fromPath.toLowerCase() !== remote.toLowerCase()
+        ? fromPath
+        : ''
+      return sub ? `${remote} · ${sub}` : remote
+    }
     if (fromPath && !isGenericBranchName(fromPath)) return fromPath
     const proj = String(wt?.project || '').trim()
     if (proj && !isGenericBranchName(proj)) return proj
-    const disp = String(wt?.displayName || fallbackName || '').trim()
     return disp || fromPath || ''
   }
   if (!ignoreUiSelection && ui.worktree && ui.worktree.startsWith('id:')) {

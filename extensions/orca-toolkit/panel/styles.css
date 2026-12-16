@@ -207,6 +207,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  flex-shrink: 0;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -214,6 +215,7 @@ html, body {
 
 .seg {
   display: flex;
+  flex-shrink: 0;
   padding: 2px;
   background: var(--tray);
   border: 1px solid var(--border-subtle);

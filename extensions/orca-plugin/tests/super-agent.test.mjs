@@ -484,3 +484,39 @@ test('v5.1.3 Git remote repo identity detects diverged folder names, linked work
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('v6.0.0 refreshEnvironment filters out worktrees belonging to hidden Orca repos (hiddenAt)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-hidden-repos-'))
+  const storePath = path.join(tmpDir, 'missions.json')
+  const fakeOrca = async (args) => {
+    if (args[0] === 'repo' && args[1] === 'list') {
+      return {
+        repos: [
+          { id: 'repo-visible', displayName: 'DemoApp', path: '/tmp/DemoApp', hiddenAt: null },
+          { id: 'repo-hidden', displayName: 'GhostRepo', path: '/tmp/GhostRepo', hiddenAt: 1797400000000 }
+        ]
+      }
+    }
+    if (args[0] === 'worktree' && args[1] === 'list') {
+      return {
+        worktrees: [
+          { id: 'wt-vis', repoId: 'repo-visible', path: '/tmp/DemoApp', displayName: 'main', branch: 'main', isMainWorktree: true },
+          { id: 'wt-hid', repoId: 'repo-hidden', path: '/tmp/GhostRepo', displayName: 'main', branch: 'main', isMainWorktree: true }
+        ]
+      }
+    }
+    return { agents: [], models: [] }
+  }
+
+  const mgr = createSuperAgentManager({ storePath, orcaRunner: fakeOrca })
+  try {
+    await mgr.refreshEnvironment(true)
+    const snap = mgr.getSnapshot()
+    assert.equal(snap.worktrees.length, 1)
+    assert.equal(snap.worktrees[0].id, 'wt-vis')
+    assert.equal(snap.worktrees[0].remoteRepoName, 'DemoApp')
+  } finally {
+    mgr.stop()
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

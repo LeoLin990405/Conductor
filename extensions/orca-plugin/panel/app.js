@@ -183,7 +183,16 @@ function renderOverviewTab(sup) {
 
   const confirmLabels = { off: '直跑', smart: '智能确认', writes: '改码确认', always: '每次确认' }
   const modeLabels = { shadow: '影子对比', prefill: '确认预填', auto_trusted: 'Trusted 自动' }
-  const wsName = focused?.project || focused?.displayName || '当前活跃工作区'
+  const matchedWt = (sup.worktrees || []).find(
+    (w) => (focused?.path && w.path === focused.path) || (focused?.workspaceId && w.id === focused.workspaceId)
+  )
+  const wsName =
+    (matchedWt?.remoteRepoName && matchedWt?.folderName && matchedWt.remoteRepoName.toLowerCase() !== matchedWt.folderName.toLowerCase()
+      ? `${matchedWt.remoteRepoName} · ${matchedWt.folderName}`
+      : matchedWt?.remoteRepoName || matchedWt?.displayName) ||
+    focused?.project ||
+    focused?.displayName ||
+    '当前活跃工作区'
 
   return el('div', { className: 'dsh-body' }, [
     attentionThreads.length > 0

@@ -474,7 +474,7 @@ async function decideCandidate(id, decision) {
       const nextList = getFilteredCandidates()
       ui.selectedCandId = nextList[0]?.id || null
       if (ui.selectedCandId) loadCandidateBody(ui.selectedCandId)
-      showToast(decision === 'approve' ? '已写入 HA500 权威库并触发本机同步' : '已拒绝该候选并同步 HA500')
+      showToast(decision === 'approve' ? '已写入远端权威库并触发本机同步' : '已拒绝该候选并同步权威库')
     } else {
       showToast(`提交失败：${res?.error || '未知错误'}`)
     }
@@ -511,7 +511,7 @@ function renderFunnelStrip() {
   const ePct = eTot > 0 ? Math.round((eDone / eTot) * 100) : 0
   const s24 = Object.values(cs?.summaries_24h || {}).reduce((acc, v) => acc + (Number(v) || 0), 0)
 
-  // Stage 3: HA500 Pending Candidates
+  // Stage 3: Authoritative Pending Candidates
   const pendingTotal = candStats?.pendingTotal ?? ov?.pendingCounts?.total ?? 0
   const pendingRem = candStats?.pendingRemember ?? ov?.pendingCounts?.remember ?? 0
   const pendingImp = Math.max(0, pendingTotal - pendingRem)
@@ -582,7 +582,7 @@ function renderFunnelStrip() {
       }
     }, [
       el('div', { className: 'stage-top' }, [
-        el('span', { className: 'stage-step' }, [el('span', { className: 'stage-num mono', text: '3' }), 'HA500 待审候选']),
+        el('span', { className: 'stage-step' }, [el('span', { className: 'stage-num mono', text: '3' }), '权威库待审候选']),
         el('span', {
           className: `pill ${pendingTotal > 0 ? 'pill--warn' : 'pill--ok'}`,
           text: pendingTotal > 0 ? '点击快审 →' : '已清空'
@@ -605,7 +605,7 @@ function renderFunnelStrip() {
           : null
       ]),
       el('div', { className: 'stage-foot mono' }, [
-        el('span', { text: candStats ? `已通过 ${candStats.approved} · 已拒绝 ${candStats.rejected}` : '直连 HA500 权威库' })
+        el('span', { text: candStats ? `已通过 ${candStats.approved} · 已拒绝 ${candStats.rejected}` : '直连远端权威库' })
       ])
     ]),
 
@@ -1109,7 +1109,7 @@ function renderCandidatesView() {
     stats
       ? el('div', {
           className: 'stage-sub mono',
-          text: `HA500 权威库：待审 ${stats.pendingTotal} · 已通过 ${stats.approved} · 已拒绝 ${stats.rejected} · 点击通过或拒绝后立即写入 HA500 并自动同步本机`
+          text: `远端权威库：待审 ${stats.pendingTotal} · 已通过 ${stats.approved} · 已拒绝 ${stats.rejected} · 点击通过或拒绝后立即写入权威库并自动同步本机`
         })
       : null
   ])
@@ -1117,10 +1117,10 @@ function renderCandidatesView() {
   const listPane = el('div', { className: 'list-pane' }, [
     el('div', { className: 'pane-head' }, [
       el('span', { text: `待审候选队列 (${filtered.length})` }),
-      el('span', { className: 'pill pill--ok', text: 'HA500 权威源' })
+      el('span', { className: 'pill pill--ok', text: '远端权威源' })
     ]),
     cd?.ok === false
-      ? el('div', { className: 'empty-box', text: cd.error || '无法连接 HA500 权威候选库' })
+      ? el('div', { className: 'empty-box', text: cd.error || '无法连接远端权威候选库' })
       : filtered.length === 0
         ? el('div', { className: 'empty-box', text: allItems.length === 0 ? '全部待审候选已清空' : '当前筛选条件下暂无候选' })
         : el('div', { className: 'list-scroll' }, filtered.map((c) =>
@@ -1157,7 +1157,7 @@ function renderCandidatesView() {
           ]),
           el('div', {
             className: 'detail-body',
-            text: loadingBody ? '正在从 HA500 脱敏读取全文…' : (detail?.body || '(点击加载正文)')
+            text: loadingBody ? '正在脱敏读取全文…' : (detail?.body || '(点击加载正文)')
           }),
           el('div', { className: 'detail-decision-bar' }, [
             el('input', {
@@ -1341,7 +1341,7 @@ function render() {
     el('div', { className: 'mh-header-left' }, [
       el('span', { className: 'mh-title', text: '记忆全景大屏' }),
       el('span', { className: 'pill pill--ok mono', text: `● ${ver}` }),
-      el('span', { className: 'pill', text: 'fleet-vault · HA500 权威库' })
+      el('span', { className: 'pill', text: 'fleet-vault · 权威记忆库' })
     ]),
     el('div', { className: 'mh-header-right' }, [
       el('div', { className: 'seg' }, [
@@ -1369,7 +1369,7 @@ function render() {
             render()
           }
         }, [
-          'HA500 候选快审',
+          '候选快审',
           pendingTotal > 0 ? el('span', { className: 'pill pill--warn mono', style: 'padding:0 5px', text: String(pendingTotal) }) : null
         ]),
         el('button', {

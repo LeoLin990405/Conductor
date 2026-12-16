@@ -1669,10 +1669,11 @@ export function createSuperAgentManager({
     if (!force && lastDiscoveryAt > 0 && now - lastDiscoveryAt < 30_000) {
       return
     }
-    const [instRes, ocRes, wtRes] = await Promise.allSettled([
+    const [instRes, ocRes, wtRes, repoRes] = await Promise.allSettled([
       orcaRunner(['agent', 'installed'], { timeoutMs: 8000 }),
       orcaRunner(['agent', 'models', '--agent', 'opencode'], { timeoutMs: 12000 }),
-      orcaRunner(['worktree', 'list'], { timeoutMs: 8000 })
+      orcaRunner(['worktree', 'list'], { timeoutMs: 8000 }),
+      orcaRunner(['repo', 'list'], { timeoutMs: 8000 })
     ])
     if (instRes.status === 'fulfilled' && Array.isArray(instRes.value?.agents)) {
       cachedInstalled = instRes.value.agents.map((a) => a.id)
@@ -1719,8 +1720,26 @@ export function createSuperAgentManager({
       }
       cachedAgentModels = nextMap
     }
+    const hiddenRepoIds = new Set()
+    const hiddenRepoPaths = new Set()
+    const repoNameById = new Map()
+    if (repoRes.status === 'fulfilled' && Array.isArray(repoRes.value?.repos)) {
+      for (const r of repoRes.value.repos) {
+        if (!r || typeof r !== 'object') continue
+        if (r.id && r.displayName) repoNameById.set(r.id, String(r.displayName).trim())
+        if (r.hiddenAt) {
+          if (r.id) hiddenRepoIds.add(r.id)
+          if (r.path) hiddenRepoPaths.add(r.path)
+        }
+      }
+    }
     if (wtRes.status === 'fulfilled' && Array.isArray(wtRes.value?.worktrees)) {
-      const activeList = wtRes.value.worktrees.filter((w) => !w.isArchived)
+      const activeList = wtRes.value.worktrees.filter(
+        (w) =>
+          !w.isArchived &&
+          !(w.repoId && hiddenRepoIds.has(w.repoId)) &&
+          !(w.path && hiddenRepoPaths.has(w.path))
+      )
       // On live hosts where real paths exist on disk, prune moved/deleted ghost worktrees;
       // keep synthetic mock paths intact in isolated unit tests.
       const hasRealDiskPaths = activeList.some((w) => w.path && fs.existsSync(w.path))
@@ -1731,7 +1750,7 @@ export function createSuperAgentManager({
         const base = path.basename(w.path || '')
         const rawName = String(w.displayName || '').trim()
         const remoteInfo = w.path ? readGitRemoteRepoName(w.path) : null
-        const remoteRepoName = remoteInfo?.repoName || null
+        const remoteRepoName = remoteInfo?.repoName || (w.repoId ? repoNameById.get(w.repoId) || null : null)
         const prettyName =
           formatWorktreeDisplayName({
             path: w.path,
@@ -1741,6 +1760,7 @@ export function createSuperAgentManager({
           }) || base || w.id
         return {
           id: w.id,
+          repoId: w.repoId || null,
           path: w.path,
           displayName: prettyName,
           folderName: base,
