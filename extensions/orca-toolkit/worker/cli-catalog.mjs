@@ -390,7 +390,7 @@ function extractSubcommandToken(args) {
 
 function sanitizeProcessSample(cmdline) {
   let clean = String(cmdline || '').replace(/\s+/g, ' ').trim()
-  clean = clean.replace(/\/Users\/[^/\s]+\//g, '~/')
+  clean = clean.replace(/\/(?:Users|home)\/[^/\s]+\//g, '~/')
   clean = clean.replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,})\b/g, '[REDACTED]')
   clean = clean.replace(/\b(Bearer\s+)\S+/gi, '$1[REDACTED]')
   clean = clean.replace(/((?:api[_-]?key|token|secret|password)=)\S+/gi, '$1[REDACTED]')

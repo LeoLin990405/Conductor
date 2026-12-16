@@ -55,7 +55,7 @@ export function resolveMemfwBinaries() {
 
   return {
     memfwBin: MEMFW_LINK,
-    memfwPython: path.join(MEMFW_SHARE_DIR, 'venv-082', 'bin', 'python'),
+    memfwPython: 'python3',
     source: 'fallback'
   }
 }
