@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run local.conductor tests
+        run: npm run test:conductor
+      - name: Run local.agent-toolkit tests
+        run: npm run test:toolkit
+      - name: Run local.codexbar-status tests
+        run: npm run test:codexbar

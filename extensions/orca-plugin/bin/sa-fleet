@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+/**
+ * sa-fleet — Safe multi-machine dispatch CLI for Freehand Supervisor.
+ *
+ * Enforces configured blocked-host isolation (from ~/.conductor/fleet.json),
+ * Windows UTF-16LE PowerShell encoding, POSIX single-quote safety,
+ * parallel multi-host fan-out, and Ego-lite browser routing.
+ *
+ * Usage:
+ *   sa-fleet --list
+ *   sa-fleet [--host <node>] [--timeout <sec>] "<command>"
+ *   sa-fleet --hosts <n1,n2,...> [--timeout <sec>] "<command>"
+ *   sa-fleet --host <ego-node> --ego "<js-code>"
+ */
+
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import {
+  buildFleetEgoSpec,
+  buildFleetExecSpec,
+  getFleetHosts,
+  getLocalHostId,
+  validateFleetHostId
+} from '../worker/fleet-hosts.mjs'
+
+const DEFAULT_PATH = `${path.join(os.homedir(), 'bin')}:${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH || ''}`
+
+function parseArgs(argv) {
+  const opts = {
+    list: false,
+    host: null,
+    hosts: [],
+    ego: false,
+    timeoutSec: 120,
+    scriptFile: null,
+    cmdParts: []
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i]
+    if (a === '--') {
+      opts.cmdParts.push(...argv.slice(i + 1))
+      break
+    }
+    if (a === '--list' || a === '-l') opts.list = true
+    else if (a === '--host' || a === '-H') opts.host = argv[++i] || ''
+    else if (a === '--hosts') {
+      const raw = argv[++i] || ''
+      for (const item of raw.split(',')) {
+        const t = item.trim()
+        if (t) opts.hosts.push(t)
+      }
+    } else if (a === '--ego') opts.ego = true
+    else if (a === '--timeout' || a === '-t') opts.timeoutSec = Math.max(5, Math.min(900, Number(argv[++i]) || 120))
+    else if (a === '--script-file' || a === '-f') opts.scriptFile = argv[++i] || null
+    else if (a === '--help' || a === '-h') {
+      console.log('Usage: sa-fleet --list | sa-fleet [--host <node> | --hosts <a,b>] [--ego] [--timeout <sec>] [--script-file <path>] "<cmd>"')
+      process.exit(0)
+    } else {
+      opts.cmdParts.push(a)
+    }
+  }
+  return opts
+}
+
+function runSpec(spec, timeoutMs) {
+  return new Promise((resolve) => {
+    const t0 = Date.now()
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    let timedOut = false
+
+    const child = spawn(spec.cmd, spec.args, {
+      env: { ...process.env, PATH: DEFAULT_PATH, FORCE_COLOR: '0', NO_COLOR: '1' },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      try { child.kill('SIGTERM') } catch {}
+      const hard = setTimeout(() => {
+        try { child.kill('SIGKILL') } catch {}
+      }, 2500)
+      hard.unref?.()
+    }, timeoutMs)
+    timer.unref?.()
+
+    const MAX = 256 * 1024
+    child.stdout?.on('data', (c) => {
+      stdout += String(c || '')
+      if (stdout.length > MAX) stdout = stdout.slice(-MAX)
+    })
+    child.stderr?.on('data', (c) => {
+      stderr += String(c || '')
+      if (stderr.length > MAX) stderr = stderr.slice(-MAX)
+    })
+
+    const done = (code, errMsg = null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1)
+      resolve({
+        hostId: spec.host.id,
+        ok: !timedOut && !errMsg && code === 0,
+        exitCode: timedOut ? 124 : (code ?? 1),
+        elapsedSec,
+        stdout: stdout.trim(),
+        stderr: timedOut ? `timeout after ${Math.round(timeoutMs / 1000)}s` : (errMsg || stderr.trim())
+      })
+    }
+
+    child.on('error', (err) => done(-1, String(err?.message || err)))
+    child.on('close', (code) => done(code))
+  })
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+
+  if (opts.list) {
+    for (const h of getFleetHosts()) {
+      const caps = [h.os, h.supportsEgo ? 'ego-lite' : 'ssh-only', h.crossdeskId ? `cd:${h.crossdeskId}` : 'no-cd'].join(',')
+      console.log(`${h.id}\t${h.label}\t${caps}\t${h.role}`)
+    }
+    return
+  }
+
+  let payload = opts.cmdParts.join(' ').trim()
+  if (opts.scriptFile) {
+    payload = fs.readFileSync(path.resolve(opts.scriptFile), 'utf8').trim()
+  } else if (payload === '-' || (!payload && !process.stdin.isTTY)) {
+    payload = fs.readFileSync(0, 'utf8').trim()
+  }
+  if (!payload) {
+    process.stderr.write('[sa-fleet] error: missing command or script\n')
+    process.exit(2)
+  }
+
+  let targetIds = []
+  if (opts.hosts.length > 0) {
+    targetIds = opts.hosts
+  } else {
+    const envDefault = process.env.SA_TARGET_HOST
+    const rawHost = opts.host || (envDefault && envDefault !== 'auto' ? envDefault : getLocalHostId())
+    targetIds = [rawHost]
+  }
+
+  const specs = []
+  for (const rawId of targetIds) {
+    const id = validateFleetHostId(rawId, { allowAuto: false })
+    specs.push(opts.ego ? buildFleetEgoSpec(id, payload) : buildFleetExecSpec(id, payload))
+  }
+
+  const timeoutMs = opts.timeoutSec * 1000
+  const results = await Promise.all(specs.map((s) => runSpec(s, timeoutMs)))
+
+  if (results.length === 1) {
+    const r = results[0]
+    process.stderr.write(`[sa-fleet] host=${r.hostId} exit=${r.exitCode} (${r.elapsedSec}s)\n`)
+    if (r.stdout) process.stdout.write(`${r.stdout}\n`)
+    if (r.stderr) process.stderr.write(`${r.stderr}\n`)
+    process.exit(r.ok ? 0 : (r.exitCode || 1))
+  }
+
+  let allOk = true
+  for (const r of results) {
+    if (!r.ok) allOk = false
+    process.stdout.write(`=== [${r.hostId}] exit=${r.exitCode} (${r.elapsedSec}s) ===\n`)
+    if (r.stdout) process.stdout.write(`${r.stdout}\n`)
+    if (r.stderr) process.stdout.write(`[stderr] ${r.stderr}\n`)
+    process.stdout.write('\n')
+  }
+  process.exit(allOk ? 0 : 1)
+}
+
+main().catch((err) => {
+  process.stderr.write(`[sa-fleet] error: ${err?.message || err}\n`)
+  process.exit(1)
+})

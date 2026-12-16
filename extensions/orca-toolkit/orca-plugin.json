@@ -1,0 +1,136 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "agent-toolkit",
+  "name": "Agent Toolkit (CLI · Bridge · Memory · Blurt)",
+  "version": "3.0.3",
+  "icon": "images/memory-hub-icon.png",
+  "description": "Unified Orca-native workbench combining compact batch Agent CLI upgrading, 5-provider local model bridge (DeepSeek-1214 / StepFun / MiniMax / Kimi / Manus + Custom CLI), visual Memory Hub center-pane dashboard & HA500 candidate review, and Blurt voice-to-issue queue.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "pluginApi": 1,
+  "main": "worker/main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "toolkit",
+        "title": "工具箱",
+        "icon": "blocks",
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "memory-hub",
+        "title": "记忆全景大屏",
+        "icon": "images/memory-hub-icon.png",
+        "extensions": [
+          ".memhub"
+        ],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "memory-hub-view",
+        "title": "打开记忆全景大屏",
+        "icon": "images/memory-hub-icon.png",
+        "extension": ".memhub",
+        "template": "templates/memory.memhub"
+      }
+    ],
+    "commands": [
+      {
+        "id": "toolkit.openMemoryHub",
+        "title": "Toolkit: 打开记忆全景大屏"
+      },
+      {
+        "id": "toolkit.refreshMemory",
+        "title": "Toolkit: Refresh Memory & Search Index"
+      },
+      {
+        "id": "toolkit.checkClis",
+        "title": "Toolkit: Check All Agent CLIs"
+      },
+      {
+        "id": "toolkit.upgradeAllClis",
+        "title": "Toolkit: Upgrade All Outdated Agent CLIs"
+      },
+      {
+        "id": "toolkit.blurtRecord",
+        "title": "Toolkit: Start Blurt Screen+Voice Recording"
+      },
+      {
+        "id": "toolkit.archiveTopics",
+        "title": "Toolkit: Incremental Non-Dev Topic Archive"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "cli-updates",
+        "text": "CLI 检查中",
+        "icon": "refresh",
+        "tone": "neutral",
+        "tooltip": "点击刷新本机 Agent CLI 更新状态；打开侧栏「工具箱」可一键升级全部",
+        "alignment": "right",
+        "command": "toolkit.checkClis"
+      }
+    ],
+    "settings": [
+      {
+        "key": "vaultRoot",
+        "type": "string",
+        "title": "memfw Vault Root",
+        "description": "Authoritative memfw vault directory containing vault.yaml.",
+        "default": "~/.local/share/memfw/fleet-vault"
+      },
+      {
+        "key": "redactOrcaHits",
+        "type": "boolean",
+        "title": "Redact Orca Hits via memfw",
+        "description": "Always scrub raw Orca search snippets through memfw.history.redact before display.",
+        "default": true
+      },
+      {
+        "key": "skipBusyClis",
+        "type": "boolean",
+        "title": "Skip Running CLIs",
+        "description": "Skip upgrading a CLI during batch runs if an active session process is detected.",
+        "default": true
+      },
+      {
+        "key": "timeoutSec",
+        "type": "number",
+        "title": "Per-CLI Timeout (seconds)",
+        "description": "Maximum seconds to wait for a single CLI upgrade before terminating it.",
+        "default": 300
+      },
+      {
+        "key": "bridgePort",
+        "type": "number",
+        "title": "Local Agent Bridge Port",
+        "description": "Loopback HTTP port (127.0.0.1) for StepFun OAuth & Custom CLI OpenAI-compatible bridge.",
+        "default": 8093
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

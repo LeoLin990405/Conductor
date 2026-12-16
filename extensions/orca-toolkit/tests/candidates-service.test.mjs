@@ -1,0 +1,101 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  decideHa500Candidate,
+  listHa500Candidates,
+  shellQuote,
+  showHa500Candidate,
+  validateCandidateId
+} from '../worker/candidates-service.mjs'
+
+test('candidates-service: shellQuote and validateCandidateId block traversal and injection', () => {
+  assert.equal(shellQuote("it's safe"), "'it'\\''s safe'")
+  assert.equal(validateCandidateId('20261213T112237Z-orca-rule'), '20261213T112237Z-orca-rule')
+  assert.equal(validateCandidateId('../etc/passwd'), null)
+  assert.equal(validateCandidateId('a/b'), null)
+  assert.equal(validateCandidateId('bad\nid'), null)
+  assert.equal(validateCandidateId(''), null)
+})
+
+test('candidates-service: list, show (with redaction), and decide invoke allowlisted remote CLI and trigger sync', async () => {
+  const seenCmds = []
+  let syncCalls = 0
+
+  const mockSsh = async (host, cmd) => {
+    seenCmds.push({ host, cmd })
+    if (cmd.includes(' list ')) {
+      return {
+        stdout: JSON.stringify({
+          count: 2,
+          shown: 2,
+          items: [
+            { id: 'cand-1', file: 'cand-1.md', source: 'remember', title: 'Rule 1', type: 'Rule', created: '2026-12-13T10:00:00Z', bytes: 512 },
+            { id: 'cand-2', file: 'cand-2.md', source: 'imports/codex', title: 'Proc 2', type: 'Procedure', created: '2026-12-12T10:00:00Z', bytes: 1024 }
+          ]
+        })
+      }
+    }
+    if (cmd.includes(' stats ')) {
+      return {
+        stdout: JSON.stringify({
+          pending_remember: 1,
+          pending_imports: { codex: 1 },
+          pending_total: 2,
+          approved: 5,
+          rejected: 1
+        })
+      }
+    }
+    if (cmd.includes(' show ')) {
+      return {
+        stdout: JSON.stringify({
+          ok: true,
+          id: 'cand-1',
+          source: 'remember',
+          title: 'Rule 1',
+          file: 'cand-1.md',
+          outer: { status: 'candidate' },
+          body: 'Secret token sk-123456 should be redacted'
+        })
+      }
+    }
+    if (cmd.includes(' decide ')) {
+      return { stdout: JSON.stringify({ ok: true, id: 'cand-1', decision: 'approve' }) }
+    }
+    throw new Error(`Unexpected command: ${cmd}`)
+  }
+
+  const listRes = await listHa500Candidates({ host: 'nas', sshRunner: mockSsh })
+  assert.equal(listRes.ok, true)
+  assert.equal(listRes.items.length, 2)
+  assert.equal(listRes.stats.pendingTotal, 2)
+  assert.equal(listRes.stats.approved, 5)
+
+  const showRes = await showHa500Candidate('cand-1', {
+    host: 'nas',
+    sshRunner: mockSsh,
+    redactor: async (texts) => texts.map((t) => t.replace(/sk-\d+/g, '[REDACTED]'))
+  })
+  assert.equal(showRes.ok, true)
+  assert.equal(showRes.body, 'Secret token [REDACTED] should be redacted')
+
+  const decideRes = await decideHa500Candidate('cand-1', 'reject', {
+    host: 'nas',
+    reason: "duplicate 'already covered'",
+    sshRunner: mockSsh,
+    syncTrigger: () => {
+      syncCalls += 1
+      return true
+    }
+  })
+  assert.equal(decideRes.ok, true)
+  assert.equal(decideRes.syncTriggered, true)
+  assert.equal(syncCalls, 1)
+  const decideCmd = seenCmds.find((c) => c.cmd.includes(' decide '))?.cmd || ''
+  assert.match(decideCmd, /fleet-candidates' decide 'cand-1' reject --reason 'duplicate '\\''already covered'\\''' --json$/)
+
+  // Invalid decision rejected before SSH
+  const badRes = await decideHa500Candidate('cand-1', 'delete_all', { host: 'nas', sshRunner: mockSsh })
+  assert.equal(badRes.ok, false)
+})

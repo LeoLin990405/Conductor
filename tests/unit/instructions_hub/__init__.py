@@ -1,1 +1,0 @@
-"""Instructions hub tests."""

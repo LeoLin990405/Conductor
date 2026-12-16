@@ -107,6 +107,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
   has **not been confirmed**. Its only user is the inherited PTC middleware
   `src/ptc_agent/agent/middleware/file_operations/deepseek_images.py`, so it is
   scheduled for deletion with that middleware in R9b line L21
-  (the plan that retires the inherited PTC runtime).
+  ([`docs/plans/next/r9b-ptc-retirement.md`](docs/plans/next/r9b-ptc-retirement.md)).
   If it is ever needed outside PTC, it must be rewritten from DeepSeek's public
   documentation alone.

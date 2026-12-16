@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "localHostId": "local",
+  "reviewHost": "",
+  "blockedHosts": [
+    "isolated-node"
+  ],
+  "hosts": [
+    {
+      "id": "local",
+      "label": "Local Workstation",
+      "shortLabel": "本机",
+      "os": "macos",
+      "group": "Local",
+      "ssh": null,
+      "isLocal": true,
+      "supportsEgo": true,
+      "crossdeskId": "local",
+      "role": "Primary workstation for interactive development and local browser checks"
+    },
+    {
+      "id": "mac-mini",
+      "label": "Always-On Mac mini",
+      "shortLabel": "mac-mini (macOS)",
+      "os": "macos",
+      "group": "macOS",
+      "ssh": "mac-mini",
+      "supportsEgo": true,
+      "crossdeskId": null,
+      "role": "24x7 background automation and remote browser runner"
+    },
+    {
+      "id": "win-node",
+      "label": "Windows 11 Node",
+      "shortLabel": "win-node (Win11)",
+      "os": "windows",
+      "group": "Windows",
+      "ssh": "win-node",
+      "supportsEgo": true,
+      "crossdeskId": null,
+      "role": "Windows-specific apps and secondary browser session"
+    },
+    {
+      "id": "linux-worker",
+      "label": "Ubuntu Compute Node",
+      "shortLabel": "linux-worker (Ubuntu)",
+      "os": "linux",
+      "group": "Linux Compute",
+      "ssh": "user@198.51.100.10",
+      "supportsEgo": false,
+      "crossdeskId": null,
+      "role": "Linux compute host for containers, builds, and backend tasks"
+    },
+    {
+      "id": "nas",
+      "label": "Home NAS",
+      "shortLabel": "nas (NAS)",
+      "os": "linux",
+      "group": "Storage",
+      "ssh": "nas",
+      "supportsEgo": false,
+      "crossdeskId": null,
+      "role": "Authoritative storage and shared memory vault host"
+    },
+    {
+      "id": "router",
+      "label": "Edge Router",
+      "shortLabel": "router (OpenWrt)",
+      "os": "router",
+      "group": "Router (SSH)",
+      "ssh": "router",
+      "supportsEgo": false,
+      "crossdeskId": null,
+      "role": "OpenWrt router (SSH only)"
+    }
+  ]
+}

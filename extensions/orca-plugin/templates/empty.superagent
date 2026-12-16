@@ -1,0 +1,6 @@
+{
+  "kind": "conductor-super-agent",
+  "version": 1,
+  "preset": "auto",
+  "missionIds": []
+}

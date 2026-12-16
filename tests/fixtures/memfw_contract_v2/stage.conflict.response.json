@@ -1,7 +1,0 @@
-{
-  "contract": "memfw-http/2",
-  "error": {
-    "code": "conflict",
-    "message": "candidate exists with different content"
-  }
-}

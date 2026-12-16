@@ -1,0 +1,17 @@
+{
+  "name": "conductor-orca-plugins",
+  "version": "6.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Orca Desktop native plugin suite — DSH Super-Agent (local.conductor), Agent Toolkit (local.agent-toolkit), and CodexBar Quota Status (local.codexbar-status).",
+  "scripts": {
+    "test": "npm run test:conductor && npm run test:toolkit && npm run test:codexbar",
+    "test:conductor": "node --test extensions/orca-plugin/tests/*.test.mjs",
+    "test:toolkit": "node --test extensions/orca-toolkit/tests/*.test.mjs",
+    "test:codexbar": "node --test extensions/orca-codexbar-status/tests/*.test.mjs",
+    "validate:all": "orca plugin validate extensions/orca-plugin --json && orca plugin validate extensions/orca-toolkit --json && orca plugin validate extensions/orca-codexbar-status --json",
+    "install:conductor": "orca plugin install extensions/orca-plugin --json",
+    "install:toolkit": "orca plugin install extensions/orca-toolkit --json",
+    "install:codexbar": "orca plugin install extensions/orca-codexbar-status --json"
+  }
+}

@@ -1,0 +1,742 @@
+import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const DEFAULT_PATH = `/opt/homebrew/bin:/usr/local/bin:${path.join(os.homedir(), '.local', 'bin')}:${path.join(os.homedir(), 'bin')}:/usr/bin:/bin:${process.env.PATH || ''}`
+
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g
+
+export function stripAnsi(str) {
+  return String(str || '').replace(ANSI_RE, '')
+}
+
+export const ROLE_EXECUTION_DEFAULTS = Object.freeze({
+  research: { mode: 'plan', effort: 'medium', tier: 'fast', context: 'auto' },
+  architect: { mode: 'plan', effort: 'high', tier: 'deep', context: 'auto' },
+  review: { mode: 'plan', effort: 'high', tier: 'balanced', context: 'auto' },
+  implement: { mode: 'build', effort: 'medium', tier: 'balanced', context: 'auto' },
+  debug: { mode: 'build', effort: 'high', tier: 'balanced', context: 'auto' }
+})
+
+// Verified local CLI tier aliases (only map vendors with guaranteed official aliases)
+export const VENDOR_TIER_MODELS = Object.freeze({
+  claude: { fast: 'sonnet', balanced: 'opus', deep: 'fable' }
+})
+
+export const CONTEXT_PRESETS = Object.freeze({
+  auto: { id: 'auto', label: '上下文: 默认', nativeTokens: null, memoryBudgetChars: 2600 },
+  compact: { id: 'compact', label: '精简 (128K)', nativeTokens: 120000, memoryBudgetChars: 1400 },
+  standard: { id: 'standard', label: '标准 (256K)', nativeTokens: 240000, memoryBudgetChars: 3600 },
+  large: { id: 'large', label: '大窗 (500K)', nativeTokens: 500000, memoryBudgetChars: 8000 },
+  max_1m: { id: 'max_1m', label: '超大 (1M)', nativeTokens: 900000, memoryBudgetChars: 14000 }
+})
+
+/**
+ * Honest per-CLI capability matrix verified against local CLI `--help` & `orca agent models`.
+ * `contextKind: 'native'` passes real CLI window/autocompact flags; `'budget'` only controls
+ * the injected memory/context budget sent to the worker (never fabricates fake CLI flags).
+ */
+export const CLI_CAPABILITIES = Object.freeze({
+  claude: {
+    supportsModel: true,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    contextKind: 'native',
+    contextFlagLabel: '--autocompact',
+    fallbackModels: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+  },
+  codex: {
+    supportsModel: true,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    contextKind: 'native',
+    contextFlagLabel: 'model_auto_compact_token_limit',
+    fallbackModels: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra']
+  },
+  grok: {
+    supportsModel: true,
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+    contextKind: 'budget',
+    fallbackModels: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6']
+  },
+  pi: {
+    supportsModel: true,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    contextKind: 'budget',
+    fallbackModels: ['stepfun/step-5', 'stepfun/step-ultracode', 'stepfun/step-3.7-flash']
+  },
+  zcode: {
+    supportsModel: true,
+    efforts: ['low', 'medium', 'high', 'max'],
+    contextKind: 'budget',
+    fallbackModels: ['glm-5.3', 'glm-5.1', 'glm-4.7']
+  },
+  'mimo-code': {
+    supportsModel: true,
+    efforts: ['low', 'medium', 'high', 'max'],
+    contextKind: 'budget',
+    fallbackModels: ['xiaomi/mimo-v2-pro', 'xiaomi/mimo-v2-omni']
+  },
+  kimi: {
+    supportsModel: true,
+    efforts: [],
+    contextKind: 'budget',
+    fallbackModels: ['kimi-k3.1', 'kimi-k2.5']
+  },
+  'qwen-code': {
+    supportsModel: true,
+    efforts: [],
+    contextKind: 'budget',
+    fallbackModels: ['qwen3-coder-plus', 'qwen3.5-plus']
+  },
+  omp: {
+    supportsModel: true,
+    efforts: [],
+    contextKind: 'budget',
+    fallbackModels: ['doubao-seed-2.1-code', 'doubao-seed-2.0-code']
+  },
+  dsh: {
+    supportsModel: false,
+    efforts: [],
+    contextKind: 'budget',
+    fallbackModels: []
+  },
+  antigravity: {
+    supportsModel: false,
+    efforts: [],
+    contextKind: 'budget',
+    fallbackModels: []
+  },
+  opencode: {
+    supportsModel: true,
+    efforts: [],
+    contextKind: 'budget',
+    fallbackModels: []
+  }
+})
+
+const VALID_MODES = new Set(['plan', 'build'])
+export const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const VALID_TIERS = new Set(['fast', 'balanced', 'deep'])
+export const VALID_CONTEXTS = new Set(Object.keys(CONTEXT_PRESETS))
+
+/**
+ * Resolve unified sub-agent execution profile (planning mode, reasoning effort, model override,
+ * and context preset) from explicit CLI flags -> per-role policy profile -> role defaults.
+ */
+export function resolveWorkerExecutionProfile({
+  agent = null,
+  role = 'implement',
+  mode = null,
+  effort = null,
+  tier = null,
+  model = null,
+  context = null,
+  roleProfile = null
+} = {}) {
+  const cleanRole = String(role || 'implement').trim().toLowerCase()
+  const defaults = ROLE_EXECUTION_DEFAULTS[cleanRole] || ROLE_EXECUTION_DEFAULTS.implement
+  const rp = roleProfile && typeof roleProfile === 'object' ? roleProfile : {}
+
+  const pick = (explicit, saved, fallback, allowed) => {
+    const e = String(explicit || '').trim().toLowerCase()
+    if (e && e !== 'auto' && allowed.has(e)) return e
+    const s = String(saved || '').trim().toLowerCase()
+    if (s && s !== 'auto' && allowed.has(s)) return s
+    return fallback
+  }
+
+  const resolvedMode = pick(mode, rp.mode, defaults.mode, VALID_MODES)
+  const resolvedEffort = pick(effort, rp.effort, defaults.effort, VALID_EFFORTS)
+  const resolvedTier = pick(tier, rp.tier, defaults.tier, VALID_TIERS)
+  const resolvedContext = pick(context, rp.context, defaults.context || 'auto', VALID_CONTEXTS)
+
+  const orcaAgent = String(agent?.orcaAgent || agent?.id || '').trim().toLowerCase()
+  const modelRe = /^[a-zA-Z0-9._:/[\]=,-]{1,96}$/
+  const explicitModel = typeof model === 'string' && modelRe.test(model.trim()) ? model.trim() : null
+  const savedModel = typeof rp.model === 'string' && modelRe.test(rp.model.trim()) ? rp.model.trim() : null
+  const agentDefaultModel = typeof agent?.model === 'string' && agent.model.trim() ? agent.model.trim() : null
+  const tierModel = VENDOR_TIER_MODELS[orcaAgent]?.[resolvedTier] || null
+  const resolvedModel = explicitModel || savedModel || agentDefaultModel || tierModel || null
+
+  return {
+    role: cleanRole,
+    mode: resolvedMode,
+    effort: resolvedEffort,
+    tier: resolvedTier,
+    model: resolvedModel,
+    context: resolvedContext
+  }
+}
+
+/**
+ * Resolve exact headless CLI invocation for any Super-Agent roster entry,
+ * translating unified `mode`, `effort`, `model`, and `context` overrides
+ * into each vendor CLI's verified native flags.
+ */
+export function buildHeadlessCommandSpec(
+  agent,
+  { prompt, cwd, outputFile = null, mode = null, effort = null, model: modelOverride = null, context = null } = {}
+) {
+  const workDir = cwd && fs.existsSync(cwd) ? cwd : os.homedir()
+  const orcaAgent = String(agent?.orcaAgent || agent?.id || '').trim()
+  const model = (modelOverride ? String(modelOverride).trim() : null) || (agent?.model ? String(agent.model).trim() : null)
+  const cleanMode = mode && VALID_MODES.has(String(mode).toLowerCase()) ? String(mode).toLowerCase() : null
+  const cleanEffort = effort && VALID_EFFORTS.has(String(effort).toLowerCase()) ? String(effort).toLowerCase() : null
+  const cleanContext = context && VALID_CONTEXTS.has(String(context).toLowerCase()) ? String(context).toLowerCase() : 'auto'
+  const ctxPreset = CONTEXT_PRESETS[cleanContext] || CONTEXT_PRESETS.auto
+  const text = String(prompt || '').trim()
+
+  switch (orcaAgent) {
+    case 'codex': {
+      const args = ['exec', '--json']
+      if (cleanMode === 'plan') {
+        args.push('-s', 'read-only', '-c', 'approval_policy="never"')
+      } else {
+        args.push('--dangerously-bypass-approvals-and-sandbox')
+      }
+      args.push('--skip-git-repo-check', '-C', workDir)
+      if (cleanEffort) {
+        args.push('-c', `model_reasoning_effort="${cleanEffort}"`)
+      }
+      if (ctxPreset.nativeTokens) {
+        args.push('-c', `model_auto_compact_token_limit=${ctxPreset.nativeTokens}`)
+      }
+      if (model) args.push('-m', model)
+      if (outputFile) args.push('-o', outputFile)
+      args.push('-')
+      return { cmd: 'codex', args, stdinText: text, cwd: workDir, outputFile, streamProtocol: 'codex-jsonl' }
+    }
+    case 'claude': {
+      const args = ['-p']
+      if (cleanMode === 'plan') {
+        args.push('--permission-mode', 'plan')
+      } else {
+        args.push('--dangerously-skip-permissions')
+      }
+      args.push('--output-format', 'stream-json', '--verbose')
+      if (cleanEffort) {
+        const claudeEffort = cleanEffort === 'ultra' ? 'max' : cleanEffort
+        args.push('--effort', claudeEffort)
+      }
+      if (ctxPreset.nativeTokens) {
+        args.push('--autocompact', String(ctxPreset.nativeTokens))
+      }
+      if (model) args.push('--model', model)
+      return {
+        cmd: 'claude',
+        args,
+        stdinText: text,
+        cwd: workDir,
+        streamProtocol: 'claude-stream-json'
+      }
+    }
+    case 'antigravity': {
+      return {
+        cmd: 'agy',
+        args: ['-p', '--dangerously-skip-permissions', '--output-format', 'text'],
+        stdinText: text,
+        cwd: workDir
+      }
+    }
+    case 'pi': {
+      const args = ['-p']
+      if (cleanEffort) {
+        const piThinking = cleanEffort === 'ultra' ? 'max' : cleanEffort
+        args.push('--thinking', piThinking)
+      }
+      if (model) args.push('--model', model)
+      args.push(text)
+      return { cmd: 'pi', args, stdinText: null, cwd: workDir }
+    }
+    case 'omp': {
+      const args = ['-p']
+      if (model) args.push('--model', model)
+      args.push(text)
+      return { cmd: 'omp', args, stdinText: null, cwd: workDir }
+    }
+    case 'zcode': {
+      // zcode 0.18.4 rejects `--mode plan` in headless `-p` mode; enforce read-only via `--disallowed-tools`
+      const args = ['-p', text, '--mode', 'yolo']
+      if (cleanMode === 'plan') {
+        args.push('--disallowed-tools', 'Edit', 'Write')
+      }
+      args.push('--cwd', workDir)
+      if (cleanEffort) {
+        const zcodeEffort = cleanEffort === 'xhigh' || cleanEffort === 'ultra' ? 'max' : cleanEffort
+        args.push('--effort', zcodeEffort)
+      }
+      if (model) args.push('--model', model)
+      return {
+        cmd: 'zcode',
+        args,
+        stdinText: null,
+        cwd: workDir
+      }
+    }
+    case 'dsh': {
+      return {
+        cmd: 'dsh',
+        args: ['headless', text],
+        stdinText: null,
+        cwd: workDir
+      }
+    }
+    case 'grok': {
+      const args = ['-p', text]
+      if (cleanMode === 'plan') {
+        args.push('--permission-mode', 'plan')
+      } else {
+        args.push('--always-approve')
+      }
+      args.push('--output-format', 'stream-json')
+      if (cleanEffort) {
+        const grokEffort = cleanEffort === 'max' || cleanEffort === 'ultra' ? 'xhigh' : cleanEffort
+        args.push('--reasoning-effort', grokEffort)
+      }
+      if (model) args.push('-m', model)
+      return {
+        cmd: 'grok',
+        args,
+        stdinText: null,
+        cwd: workDir,
+        streamProtocol: 'claude-stream-json'
+      }
+    }
+    case 'qwen-code': {
+      const args = ['-p', text, '--yolo']
+      if (model) args.push('-m', model)
+      return {
+        cmd: 'qwen',
+        args,
+        stdinText: null,
+        cwd: workDir
+      }
+    }
+    case 'mimo-code': {
+      // mimo is OpenCode-derived: headless subcommand is `mimo run` (`-p` is `--password`, NOT `--prompt`!)
+      const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
+      const args = ['run', '--yolo', '--dir', workDir]
+      if (cleanEffort) {
+        const mimoVariant = cleanEffort === 'xhigh' || cleanEffort === 'ultra' ? 'max' : cleanEffort
+        args.push('--variant', mimoVariant)
+      }
+      if (model) args.push('-m', model)
+      args.push(effectivePrompt)
+      return {
+        cmd: 'mimo',
+        args,
+        stdinText: null,
+        cwd: workDir
+      }
+    }
+    case 'kimi': {
+      // kimi 2.10.0 explicitly forbids combining `-p` (`--prompt`) with `--auto`, `--plan`, or `--yolo`
+      const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
+      const args = ['-p', effectivePrompt]
+      if (model) args.push('-m', model)
+      return {
+        cmd: 'kimi',
+        args,
+        stdinText: null,
+        cwd: workDir
+      }
+    }
+    case 'opencode': {
+      const args = ['run', '--auto', '--archived']
+      if (model) args.push('-m', model)
+      args.push(text)
+      return { cmd: 'opencode', args, stdinText: null, cwd: workDir }
+    }
+    default:
+      return null
+  }
+}
+
+export function extractProgressTail(rawText, maxLines = 6, maxChars = 420) {
+  const lines = stripAnsi(rawText)
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => {
+      const t = l.trim()
+      if (!t) return false
+      if (/^[─━═]{8,}$/.test(t)) return false
+      // Defense-in-depth: never leak raw NDJSON protocol events to user-facing progress pills
+      if (t.startsWith('{"type":')) return false
+      return true
+    })
+  const tail = lines.slice(-maxLines).join('\n').trim()
+  return tail.length > maxChars ? tail.slice(-maxChars) : tail
+}
+
+/**
+ * Parse one NDJSON event line from `claude --output-format stream-json` or `codex exec --json`
+ * into a crisp human-readable progress line + optional final result text.
+ */
+export function parseStructuredCliEvent(line, protocol = '') {
+  const clean = String(line || '').trim()
+  if (!clean.startsWith('{')) return null
+  let obj
+  try {
+    obj = JSON.parse(clean)
+  } catch {
+    return null
+  }
+  if (!obj || typeof obj !== 'object') return null
+
+  if (protocol === 'claude-stream-json') {
+    if (obj.type === 'system' && obj.subtype === 'init' && typeof obj.model === 'string' && obj.model) {
+      return { progressLine: `模型已就绪: ${obj.model}`, initModel: obj.model }
+    }
+    if (obj.type === 'system' && (obj.subtype === 'hook_started' || obj.subtype === 'hook_response')) {
+      return { ignored: true }
+    }
+    if (obj.type === 'result' && typeof obj.result === 'string') {
+      return { progressLine: '已完成输出，正在整理结果…', finalResult: obj.result.trim() }
+    }
+    if (obj.type === 'thinking' && obj.subtype === 'delta' && typeof obj.text === 'string' && obj.text.trim()) {
+      return { progressLine: `思考中: ${obj.text.trim().slice(0, 90)}` }
+    }
+    if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
+      for (let i = obj.message.content.length - 1; i >= 0; i -= 1) {
+        const blk = obj.message.content[i]
+        if (blk?.type === 'tool_use' && blk.name) {
+          const inp = blk.input || {}
+          const target = inp.file_path || inp.path || inp.pattern || inp.command || inp.query || ''
+          const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+          return { progressLine: shortTarget ? `调用 ${blk.name}: ${shortTarget}` : `调用工具 ${blk.name}` }
+        }
+        if (blk?.type === 'text' && typeof blk.text === 'string' && blk.text.trim()) {
+          const lastLn = blk.text.trim().split(/\r?\n/).filter(Boolean).at(-1) || ''
+          return { progressLine: lastLn.slice(0, 120) }
+        }
+      }
+    }
+    return null
+  }
+
+  if (protocol === 'codex-jsonl') {
+    if (obj.type === 'thread.started') {
+      return { progressLine: '已建立 Codex 会话…' }
+    }
+    if (obj.type === 'turn.started') {
+      return { progressLine: '开始推演任务…' }
+    }
+    const item = obj.item || null
+    if (item && typeof item === 'object') {
+      const t = String(item.type || '')
+      if (t === 'command_execution' && item.command) {
+        return { progressLine: `执行命令: ${String(item.command).split(/\r?\n/)[0].slice(0, 80)}` }
+      }
+      if (t === 'file_change') {
+        const paths = Array.isArray(item.changes) ? item.changes.map((c) => c?.path).filter(Boolean).slice(0, 3).join(', ') : ''
+        return { progressLine: paths ? `修改文件: ${paths}` : '正在修改文件…' }
+      }
+      if (t === 'reasoning' && typeof item.text === 'string' && item.text.trim()) {
+        return { progressLine: `思考: ${item.text.trim().split(/\r?\n/).at(-1).slice(0, 96)}` }
+      }
+      if (t === 'agent_message' && typeof item.text === 'string' && item.text.trim()) {
+        return {
+          progressLine: item.text.trim().split(/\r?\n/).filter(Boolean).at(-1).slice(0, 120),
+          finalResult: item.text.trim()
+        }
+      }
+    }
+    return null
+  }
+
+  return null
+}
+
+/**
+ * Execute a silent background worker CLI process with live streaming progress,
+ * clean timeout & abort handling, and clean final output extraction.
+ */
+export function runHeadlessWorker({
+  agent,
+  prompt,
+  cwd,
+  mode = null,
+  effort = null,
+  model = null,
+  context = null,
+  timeoutMs = 30 * 60 * 1000,
+  idleTimeoutMs = 0,
+  watchdogIntervalMs = 20_000,
+  signal = null,
+  onProgress = null,
+  spawnImpl = spawn
+} = {}) {
+  const tmpOutFile =
+    agent?.orcaAgent === 'codex'
+      ? path.join(os.tmpdir(), `sa-codex-out-${process.pid}-${crypto.randomBytes(4).toString('hex')}.txt`)
+      : null
+
+  const spec = buildHeadlessCommandSpec(agent, { prompt, cwd, outputFile: tmpOutFile, mode, effort, model, context })
+  if (!spec) {
+    return Promise.resolve({
+      ok: false,
+      exitCode: -1,
+      output: '',
+      error: `Agent ${agent?.label || agent?.orcaAgent || agent?.id} 暂不支持静默后台执行`,
+      elapsedMs: 0
+    })
+  }
+
+  return new Promise((resolve) => {
+    const startedAt = Date.now()
+    let lastActivityAt = startedAt
+    let stdoutBuf = ''
+    let stderrBuf = ''
+    let streamLineBuf = ''
+    let structuredProgressLines = []
+    let structuredFinalResult = ''
+    let settled = false
+    let killedByAbort = false
+    let killedByTimeout = false
+    let killedByIdle = false
+    let lastEmitAt = 0
+
+    const childEnv = {
+      ...process.env,
+      PATH: DEFAULT_PATH,
+      FORCE_COLOR: '0',
+      NO_COLOR: '1',
+      QWEN_CODE_SUPPRESS_YOLO_WARNING: '1'
+    }
+    // Ensure pi/omp never pick up stray DEEPSEEK_API_KEY
+    if (spec.cmd === 'pi' || spec.cmd === 'omp') {
+      delete childEnv.DEEPSEEK_API_KEY
+    }
+
+    let child
+    try {
+      child = spawnImpl(spec.cmd, spec.args, {
+        cwd: spec.cwd,
+        env: childEnv,
+        stdio: ['pipe', 'pipe', 'pipe']
+      })
+    } catch (err) {
+      cleanupTmp()
+      return resolve({
+        ok: false,
+        exitCode: -1,
+        output: '',
+        error: String(err?.message || err),
+        elapsedMs: Date.now() - startedAt
+      })
+    }
+
+    function cleanupTmp() {
+      if (tmpOutFile) {
+        try {
+          if (fs.existsSync(tmpOutFile)) fs.unlinkSync(tmpOutFile)
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    function terminateChild() {
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // ignore
+      }
+      const hardTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }, 3000)
+      hardTimer.unref?.()
+    }
+
+    const onAbort = () => {
+      killedByAbort = true
+      terminateChild()
+    }
+    if (signal) {
+      if (signal.aborted) {
+        onAbort()
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    }
+
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            killedByTimeout = true
+            terminateChild()
+          }, timeoutMs)
+        : null
+    timer?.unref?.()
+
+    const idleTimer =
+      idleTimeoutMs > 0
+        ? setInterval(() => {
+            if (settled) return
+            if (Date.now() - lastActivityAt >= idleTimeoutMs) {
+              killedByIdle = true
+              terminateChild()
+            }
+          }, Math.max(50, Math.min(20_000, Number(watchdogIntervalMs) || 20_000)))
+        : null
+    idleTimer?.unref?.()
+
+    const emitProgress = (force = false) => {
+      if (typeof onProgress !== 'function') return
+      const now = Date.now()
+      if (!force && now - lastEmitAt < 650) return
+      let tailText = ''
+      if (spec.streamProtocol) {
+        if (structuredProgressLines.length > 0) {
+          tailText = structuredProgressLines.slice(-4).join('\n')
+        } else if (stderrBuf.trim()) {
+          tailText = extractProgressTail(stderrBuf)
+        } else {
+          return
+        }
+      } else {
+        tailText = extractProgressTail(stdoutBuf || stderrBuf)
+      }
+      if (!tailText) return
+      lastEmitAt = now
+      try {
+        onProgress({
+          tail: tailText,
+          elapsedMs: now - startedAt
+        })
+      } catch {
+        // ignore callback errors
+      }
+    }
+
+    const MAX_BUF = 512 * 1024
+    child.stdout?.on('data', (chunk) => {
+      lastActivityAt = Date.now()
+      const str = String(chunk || '')
+      stdoutBuf += str
+      if (stdoutBuf.length > MAX_BUF) stdoutBuf = stdoutBuf.slice(-MAX_BUF)
+      if (spec.streamProtocol) {
+        streamLineBuf += str
+        const lines = streamLineBuf.split(/\r?\n/)
+        streamLineBuf = lines.pop() || ''
+        let gotStructured = false
+        for (const ln of lines) {
+          const ev = parseStructuredCliEvent(ln, spec.streamProtocol)
+          if (!ev) continue
+          if (ev.progressLine) {
+            structuredProgressLines.push(ev.progressLine)
+            if (structuredProgressLines.length > 24) structuredProgressLines = structuredProgressLines.slice(-24)
+            gotStructured = true
+          }
+          if (ev.finalResult) structuredFinalResult = ev.finalResult
+        }
+        emitProgress(gotStructured)
+        return
+      }
+      emitProgress(false)
+    })
+    child.stderr?.on('data', (chunk) => {
+      lastActivityAt = Date.now()
+      stderrBuf += String(chunk || '')
+      if (stderrBuf.length > MAX_BUF) stderrBuf = stderrBuf.slice(-MAX_BUF)
+      emitProgress(false)
+    })
+
+    if (spec.stdinText !== null && spec.stdinText !== undefined) {
+      try {
+        child.stdin?.write(spec.stdinText)
+        child.stdin?.end()
+      } catch {
+        // ignore EPIPE
+      }
+    } else {
+      try {
+        child.stdin?.end()
+      } catch {
+        // ignore
+      }
+    }
+
+    const finish = (code, errMsg = null) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (idleTimer) clearInterval(idleTimer)
+      if (signal) signal.removeEventListener('abort', onAbort)
+
+      let finalOutput = ''
+      if (tmpOutFile && fs.existsSync(tmpOutFile)) {
+        try {
+          finalOutput = fs.readFileSync(tmpOutFile, 'utf8').trim()
+        } catch {
+          // fallback to stdout
+        }
+      }
+      cleanupTmp()
+
+      if (spec.streamProtocol && streamLineBuf.trim()) {
+        const tailEv = parseStructuredCliEvent(streamLineBuf, spec.streamProtocol)
+        if (tailEv?.finalResult) structuredFinalResult = tailEv.finalResult
+      }
+      if (!finalOutput && structuredFinalResult) {
+        finalOutput = structuredFinalResult
+      }
+      if (!finalOutput) {
+        finalOutput = stripAnsi(stdoutBuf).trim()
+      }
+      const cleanErr = stripAnsi(stderrBuf).trim()
+      const elapsedMs = Date.now() - startedAt
+
+      if (killedByAbort) {
+        return resolve({ ok: false, cancelled: true, exitCode: code ?? -1, output: finalOutput, error: '已取消执行', elapsedMs })
+      }
+      if (killedByIdle) {
+        return resolve({
+          ok: false,
+          idleTimedOut: true,
+          exitCode: code ?? -1,
+          output: finalOutput,
+          error: `无活动超时（连续 ${Math.round(idleTimeoutMs / 1000)}s 无输出）`,
+          elapsedMs
+        })
+      }
+      if (killedByTimeout) {
+        return resolve({
+          ok: false,
+          exitCode: code ?? -1,
+          output: finalOutput,
+          error: `后台执行超时（>${Math.round(timeoutMs / 1000)}s）`,
+          elapsedMs
+        })
+      }
+      if (errMsg) {
+        return resolve({ ok: false, exitCode: code ?? -1, output: finalOutput, error: errMsg, elapsedMs })
+      }
+      if (code === 0 && (finalOutput || cleanErr)) {
+        return resolve({
+          ok: true,
+          exitCode: 0,
+          output: finalOutput || cleanErr,
+          error: null,
+          elapsedMs
+        })
+      }
+      return resolve({
+        ok: false,
+        exitCode: code ?? 1,
+        output: finalOutput,
+        error: cleanErr.slice(-360) || finalOutput.slice(-360) || `进程退出码 ${code}`,
+        elapsedMs
+      })
+    }
+
+    child.on('error', (err) => finish(-1, String(err?.message || err)))
+    child.on('close', (code) => finish(code))
+  })
+}

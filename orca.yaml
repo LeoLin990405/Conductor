@@ -1,0 +1,5 @@
+# Orca Desktop worktree lifecycle configuration for Conductor (Pure Orca Plugins Monorepo v6.0.0)
+scripts:
+  setup: |
+    set -euo pipefail
+    echo "[orca setup] Conductor v6.0.0 is a pure zero-dependency Node.js Orca plugin monorepo — ready immediately."

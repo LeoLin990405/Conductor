@@ -1,0 +1,11 @@
+{
+  "name": "orca-conductor",
+  "version": "6.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Orca-native DSH Super-Agent plugin (local.conductor) — Freehand Supervisor, FuguNano × Decision Model single-authority router, Worker Live Computer, memfw closed loop, Homelab fleet, and Auto-Scheduler.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "validate": "orca plugin validate . --json"
+  }
+}

@@ -1,0 +1,745 @@
+/**
+ * worker/main.mjs — Pure Orca-Native DSH Super-Agent Worker Runtime (v6.0.0)
+ *
+ * Zero legacy Python/:8000 backend, zero :8092 gateway, zero OpenCode Super-Mode.
+ * Runs exclusively on Orca Desktop plugin APIs + Freehand Supervisor +
+ * FuguNano × Decision Model single-authority router + memfw + Auto-Scheduler.
+ */
+
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+import { createAutoScheduler } from './auto-scheduler.mjs'
+import { createSuperAgentManager } from './super-agent.mjs'
+import { createSupervisorChatManager } from './supervisor-chat.mjs'
+
+const execFileAsync = promisify(execFile)
+
+export function sanitizeErrorText(text) {
+  return String(text || '')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/(?:sk|api|token|key|secret)[-_a-z0-9]*\s*[:=]\s*['"]?[A-Za-z0-9._~+/=-]{8,}['"]?/gi, '[REDACTED]')
+    .slice(0, 320)
+}
+
+export function normalizePath(p) {
+  if (!p || typeof p !== 'string') return ''
+  return p.replace(/\\/g, '/').replace(/\/+$/, '')
+}
+
+export function computeStatusBarPayload(state) {
+  const sa = state?.superAgentStatus || {}
+  const attention = Number(sa.attentionCount || 0)
+  const needsAnswer = Number(sa.needsAnswerCount || 0)
+  const needsReview = Number(sa.needsReviewCount || 0)
+  const running = Number(sa.runningWorkers || sa.activeCount || 0)
+  const queued = Number(sa.queuedTasks || 0)
+  const failedBlurt = Number(sa.failedBlurtCount || 0)
+
+  if (sa.breakerTripped) {
+    return {
+      id: 'cond-status',
+      text: 'Super 熔断!',
+      icon: 'alert-triangle',
+      tone: 'danger',
+      tooltip: `Super-Agent 熔断暂停：${sa.breakerReason || '全部可用模型触及红线'}`,
+      visible: true
+    }
+  }
+
+  if (attention > 0) {
+    const parts = []
+    if (needsAnswer > 0) parts.push(`${needsAnswer} 需拍板`)
+    if (needsReview > 0) parts.push(`${needsReview} 待审阅`)
+    return {
+      id: 'cond-status',
+      text: running > 0 ? `Super ${running}跑·${attention}待决` : `Super ${attention}待决`,
+      icon: 'bell',
+      tone: 'warning',
+      tooltip: `DSH Super-Agent：${parts.join(' / ') || `${attention} 项需处理`}（点击打开工作台）`,
+      visible: true
+    }
+  }
+
+  if (sa.autoPaused) {
+    return {
+      id: 'cond-status',
+      text: 'Super 已暂停',
+      icon: 'pause-circle',
+      tone: 'warning',
+      tooltip: '定时与 Blurt 自动调度已暂停（点击打开工作台）',
+      visible: true
+    }
+  }
+
+  if (running > 0 || queued > 0) {
+    return {
+      id: 'cond-status',
+      text: queued > 0 ? `Super ${running}跑·${queued}队` : `Super ${running}跑`,
+      icon: 'activity',
+      tone: 'accent',
+      tooltip: `DSH Super-Agent：${running} 个工单后台执行中（点击打开工作台）`,
+      visible: true
+    }
+  }
+
+  if (failedBlurt > 0) {
+    return {
+      id: 'cond-status',
+      text: `Super 死信 ${failedBlurt}`,
+      icon: 'alert-circle',
+      tone: 'warning',
+      tooltip: `Blurt #auto 有 ${failedBlurt} 条待重试（点击打开工作台）`,
+      visible: true
+    }
+  }
+
+  const ready = Number(sa.readyAgents || 0)
+  const total = Number(sa.availableAgents || 0)
+  return {
+    id: 'cond-status',
+    text: total > 0 ? `Super ${ready}/${total}` : 'Super-Agent',
+    icon: 'layers',
+    tone: 'neutral',
+    tooltip: `DSH Super-Agent 就绪（${ready}/${total} 路模型可用 · 点击打开中心工作台）`,
+    visible: true
+  }
+}
+
+function createInitialState() {
+  return {
+    ts: Date.now(),
+    version: '6.0.0',
+    orcaContext: {
+      focusedWorkspace: null,
+      activeAgentCount: 0
+    },
+    settings: {
+      notifyOnAttention: true
+    },
+    superAgentStatus: {
+      activeCount: 0,
+      runningWorkers: 0,
+      attentionCount: 0,
+      needsAnswerCount: 0,
+      needsReviewCount: 0,
+      blockedCount: 0,
+      autoPaused: false,
+      breakerTripped: false,
+      breakerReason: null,
+      failedBlurtCount: 0,
+      readyAgents: 0,
+      availableAgents: 0
+    }
+  }
+}
+
+export function createWorkerRuntime(orca, options = {}) {
+  let disposed = false
+  const disposables = []
+  const state = createInitialState()
+  const notifiedAttentionKeys = new Set()
+
+  const trackDisposable = (d) => {
+    if (d && typeof d.dispose === 'function') disposables.push(d)
+  }
+
+  const safeHostCall = async (method, params, callOptions) => {
+    if (disposed) return null
+    try {
+      if (typeof orca.host?.has === 'function' && !orca.host.has(method)) return null
+      return await orca.host.call(method, params, callOptions)
+    } catch {
+      return null
+    }
+  }
+
+  const safePanelPost = (event, payload, postOptions) => {
+    if (disposed) return
+    try {
+      orca.panels?.post?.(event, payload, postOptions)
+    } catch {
+      // ignore during shutdown
+    }
+  }
+
+  const updateStatusBar = async () => {
+    if (disposed) return
+    try {
+      const payload = computeStatusBarPayload(state)
+      if (orca.statusBar?.setItem) {
+        await orca.statusBar.setItem(payload)
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const syncSettings = async () => {
+    try {
+      const notify = await orca.settings?.get?.('notifyOnAttention')
+      if (typeof notify === 'boolean') state.settings.notifyOnAttention = notify
+    } catch {
+      // ignore
+    }
+  }
+
+  const refreshOrcaContext = async (eventCtx = null) => {
+    try {
+      let focused = eventCtx && typeof eventCtx === 'object' ? eventCtx : null
+      if (!focused) {
+        const res = await safeHostCall('workspace.current', {})
+        focused = res?.workspace || res?.context || res || null
+      }
+      if (focused && (focused.path || focused.workspaceId || focused.project)) {
+        state.orcaContext.focusedWorkspace = {
+          workspaceId: focused.workspaceId || focused.id || null,
+          path: focused.path || focused.rootPath || null,
+          project: focused.project || focused.projectName || (focused.path ? path.basename(focused.path) : null),
+          branch: focused.branch || null,
+          displayName: focused.displayName || focused.name || (focused.path ? path.basename(focused.path) : null)
+        }
+      }
+      const agentsRes = await safeHostCall('agents.list', {})
+      if (agentsRes && Array.isArray(agentsRes.agents)) {
+        state.orcaContext.activeAgentCount = agentsRes.agents.filter((a) => a && a.state !== 'done').length
+      }
+    } catch {
+      // fail-open
+    }
+  }
+
+  const notifyNewSupervisorAttentions = (supSnap) => {
+    if (!state.settings.notifyOnAttention || !supSnap || !Array.isArray(supSnap.threads)) return
+    for (const t of supSnap.threads) {
+      const code = t?.stage?.code
+      if (code !== 'needs_answer' && code !== 'needs_review') continue
+      const key = `${t.id}:${code}:${t.updatedAt || 0}`
+      if (notifiedAttentionKeys.has(key)) continue
+      notifiedAttentionKeys.add(key)
+      if (notifiedAttentionKeys.size > 200) {
+        const first = notifiedAttentionKeys.values().next().value
+        notifiedAttentionKeys.delete(first)
+      }
+      const title = code === 'needs_answer' ? 'Super-Agent 需你拍板' : 'Super-Agent 待你审阅'
+      const body =
+        code === 'needs_answer'
+          ? String(t.attention?.question || t.title || '有工单等待你做决策').slice(0, 140)
+          : `${t.title || '工单'} 已完成改动，可打开 Diff 审阅`
+      void safeHostCall('notifications.show', { title, body })
+    }
+  }
+
+  let supervisorChat = null
+
+  const syncSuperStatus = (superSnap, schedSnap, supChatSnap = null) => {
+    const ss = superSnap || superAgent.getSnapshot()
+    const sc = schedSnap || autoScheduler.getSnapshot()
+    const chatSnap = supChatSnap || (supervisorChat ? supervisorChat.getSnapshot() : null)
+    const supRunning = chatSnap ? (chatSnap.runningThreadIds?.length || 0) : 0
+    const ov = chatSnap?.overview || {}
+    const roster = ss?.roster || []
+    const availableAgents = roster.filter((a) => a.available).length
+    const readyAgents = roster.filter((a) => a.available && !a.depleted).length
+    state.ts = Date.now()
+    state.superAgentStatus = {
+      activeCount: supRunning,
+      runningWorkers: supRunning,
+      attentionCount: Number(ov.attentionCount || 0),
+      needsAnswerCount: Number(ov.needsAnswerCount || 0),
+      needsReviewCount: Number(ov.needsReviewCount || 0),
+      blockedCount: Number(ov.blockedCount || 0),
+      autoPaused: Boolean(ss.policy?.autoPaused),
+      breakerTripped: Boolean(ss.circuitBreaker?.tripped),
+      breakerReason: ss.circuitBreaker?.reason || null,
+      failedBlurtCount: (sc?.failedBlurtItems || []).length,
+      readyAgents,
+      availableAgents
+    }
+  }
+
+  const superAgent = createSuperAgentManager({
+    ...(options.superAgentStorePath ? { storePath: options.superAgentStorePath } : {}),
+    getFocusedWorkspace: () => state.orcaContext?.focusedWorkspace || null,
+    onChange: (snap) => {
+      syncSuperStatus(snap, autoScheduler?.getSnapshot?.())
+      void updateStatusBar()
+      safePanelPost('super:update', snap)
+    },
+    onCircuitBreaker: (breaker) => {
+      void safeHostCall('notifications.show', {
+        title: 'Super-Agent 自动调度已熔断暂停',
+        body: breaker.reason || '可用模型额度触发硬红线，已暂停自动派发'
+      })
+    }
+  })
+
+  supervisorChat = createSupervisorChatManager({
+    ...(options.supervisorThreadsPath ? { storePath: options.supervisorThreadsPath } : {}),
+    superAgent,
+    getFocusedWorkspace: () => state.orcaContext?.focusedWorkspace || null,
+    onDelta: (delta) => {
+      safePanelPost('supervisor:delta', delta)
+    },
+    onChange: (snap) => {
+      syncSuperStatus(superAgent.getSnapshot(), autoScheduler?.getSnapshot?.(), snap)
+      notifyNewSupervisorAttentions(snap)
+      void updateStatusBar()
+      safePanelPost('supervisor:update', snap)
+    }
+  })
+
+  const autoScheduler = createAutoScheduler({
+    superAgent,
+    onNotify: (title, body) => {
+      void safeHostCall('notifications.show', { title, body })
+    },
+    onChange: (snap) => {
+      syncSuperStatus(superAgent.getSnapshot(), snap)
+      void updateStatusBar()
+      safePanelPost('sched:update', snap)
+    }
+  })
+
+  const openSuperWorkbench = async () => {
+    await refreshOrcaContext()
+    const wsId = state.orcaContext?.focusedWorkspace?.workspaceId || null
+    const wbPath = path.join(os.homedir(), '.conductor', 'super-agent.superagent')
+    try {
+      fs.mkdirSync(path.dirname(wbPath), { recursive: true })
+      if (!fs.existsSync(wbPath)) {
+        fs.writeFileSync(
+          wbPath,
+          `${JSON.stringify({ kind: 'conductor-super-agent', version: 6 }, null, 2)}\n`,
+          'utf8'
+        )
+      }
+    } catch {
+      // ignore
+    }
+    if (wsId) {
+      const opened = await safeHostCall('editor.open', { workspaceId: wsId, path: wbPath })
+      if (opened?.opened) return { ok: true, opened: true, path: wbPath }
+    }
+    await safeHostCall('notifications.show', {
+      title: '打开 Super-Agent 中心工作台',
+      body: '请在中间标签栏点「+」→「新建 Super-Agent 协作」，即可切入独立大屏工作台'
+    })
+    return { ok: true, opened: false, hint: 'use_plus_menu' }
+  }
+
+  const refresh = async ({ force = false } = {}) => {
+    await refreshOrcaContext()
+    await superAgent.refreshEnvironment(Boolean(force)).catch(() => {})
+    syncSuperStatus(superAgent.getSnapshot(), autoScheduler.getSnapshot())
+    await updateStatusBar()
+    const supSnap = supervisorChat.getSnapshot()
+    safePanelPost('supervisor:update', supSnap)
+    return supSnap
+  }
+
+  const registerPanelHandlers = () => {
+    trackDisposable(
+      orca.panels.handle('conductor.workbench.open', async () => openSuperWorkbench())
+    )
+
+    trackDisposable(
+      orca.panels.handle('super.snapshot', async (input) => {
+        if (input?.refresh) {
+          await refreshOrcaContext().catch(() => {})
+          await superAgent.refreshEnvironment(true).catch(() => {})
+        }
+        return superAgent.getSnapshot()
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('super.togglePause', async (input) => {
+        const cur = Boolean(superAgent.getSnapshot().policy?.autoPaused)
+        const nextPaused = input?.paused !== undefined ? Boolean(input.paused) : !cur
+        await superAgent.updateRoutingPolicy({ autoPaused: nextPaused })
+        syncSuperStatus(superAgent.getSnapshot(), autoScheduler.getSnapshot())
+        await updateStatusBar()
+        return { ok: true, autoPaused: nextPaused, snapshot: superAgent.getSnapshot() }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('super.refreshBrief', async (input) => {
+        return superAgent.refreshBriefAsync(input?.projectId || null, { force: true })
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.snapshot', async (input) => {
+        if (input?.refresh) {
+          await refreshOrcaContext().catch(() => {})
+          await superAgent.refreshEnvironment(true).catch(() => {})
+        }
+        return supervisorChat.getSnapshot(input?.threadId || null)
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.send', async (input) => {
+        await refreshOrcaContext().catch(() => {})
+        return supervisorChat.sendMessage({
+          threadId: input?.threadId || null,
+          text: input?.text || '',
+          worktreeSelector: input?.worktreeSelector || null,
+          brainId: input?.brainId || null,
+          targetHost: input?.targetHost || null
+        })
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.cancel', async (input) => supervisorChat.cancelTurn(input?.threadId || ''))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.newThread', async (input) => {
+        const thread = supervisorChat.makeNewThread({
+          worktreeSelector: input?.worktreeSelector || 'active',
+          brainId: input?.brainId || 'deepseek-flash',
+          targetHost: input?.targetHost || null
+        })
+        return { ok: true, thread, snapshot: supervisorChat.getSnapshot(thread.id) }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.deleteThread', async (input) => supervisorChat.deleteThread(input?.threadId || ''))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.readMemory', async (input) => supervisorChat.readMemory(input?.threadId || null))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.writeMemory', async (input) =>
+        supervisorChat.writeMemory(input?.threadId || null, String(input?.content ?? ''))
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.clearMemory', async (input) => supervisorChat.clearMemory(input?.threadId || null))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.retry', async (input) =>
+        supervisorChat.retryLastTurn(input?.threadId || null, {
+          brainId: input?.brainId || null,
+          targetHost: input?.targetHost || null
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.answerAttention', async (input) =>
+        supervisorChat.answerAttention({
+          threadId: input?.threadId || null,
+          answer: input?.answer || '',
+          brainId: input?.brainId || null,
+          targetHost: input?.targetHost || null,
+          saveToMemfw: Boolean(input?.saveToMemfw)
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.memfwSearch', async (input) =>
+        supervisorChat.searchMemfw({ query: input?.query || '', limit: Number(input?.limit || 6) })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.memfwShow', async (input) => supervisorChat.showMemfw({ id: input?.id || '' }))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.memfwSave', async (input) =>
+        supervisorChat.saveToMemfw({
+          threadId: input?.threadId || null,
+          msgId: input?.msgId || null,
+          title: input?.title || '',
+          body: input?.body || '',
+          type: input?.type || 'decision'
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.memfwConversations', async (input) =>
+        supervisorChat.listCrossAppConversations({
+          projectHint: input?.projectHint || '',
+          limit: Number(input?.limit || 8)
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.memfwHandoff', async (input) =>
+        supervisorChat.handoffFromMemfw({
+          sessionId: input?.sessionId || '',
+          app: input?.app || '',
+          project: input?.project || '',
+          worktreeSelector: input?.worktreeSelector || 'active',
+          brainId: input?.brainId || null,
+          targetHost: input?.targetHost || null
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.markReviewed', async (input) => supervisorChat.markReviewed(input?.threadId || null))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.extendTimeout', async (input) =>
+        supervisorChat.extendTurnTimeout(input?.threadId || null, input?.extraSec ?? 900)
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.probeFleet', async (input) =>
+        supervisorChat.probeFleet({ force: input?.force !== false, threadId: input?.threadId || null })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.saveRoleBindings', async (input) => {
+        const patch = input?.reset
+          ? {
+              roleBindings: { architect: 'auto', implement: 'auto', review: 'auto', research: 'auto', debug: 'auto' },
+              roleProfiles: {
+                architect: { mode: 'auto', effort: 'auto', tier: 'auto', model: '', context: 'auto' },
+                implement: { mode: 'auto', effort: 'auto', tier: 'auto', model: '', context: 'auto' },
+                review: { mode: 'auto', effort: 'auto', tier: 'auto', model: '', context: 'auto' },
+                research: { mode: 'auto', effort: 'auto', tier: 'auto', model: '', context: 'auto' },
+                debug: { mode: 'auto', effort: 'auto', tier: 'auto', model: '', context: 'auto' }
+              }
+            }
+          : {
+              ...(input?.roleBindings ? { roleBindings: input.roleBindings } : {}),
+              ...(input?.roleProfiles ? { roleProfiles: input.roleProfiles } : {}),
+              ...(input?.confirmBeforeDispatch !== undefined ? { confirmBeforeDispatch: input.confirmBeforeDispatch } : {}),
+              ...(input?.learningMode !== undefined ? { learningMode: input.learningMode } : {}),
+              ...(input?.decisionBackend !== undefined ? { decisionBackend: input.decisionBackend } : {}),
+              ...(input?.decisionEndpoint !== undefined ? { decisionEndpoint: input.decisionEndpoint } : {}),
+              ...(input?.decisionModel !== undefined ? { decisionModel: input.decisionModel } : {}),
+              ...(input?.decisionConfidenceThreshold !== undefined
+                ? { decisionConfidenceThreshold: input.decisionConfidenceThreshold }
+                : {})
+            }
+        await superAgent.updateRoutingPolicy(patch)
+        const snap = supervisorChat.getSnapshot(input?.threadId || null)
+        safePanelPost('supervisor:update', snap)
+        return { ok: true, snapshot: snap }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.confirmDispatch', async (input) =>
+        supervisorChat.confirmDispatch({
+          threadId: input?.threadId || null,
+          items: Array.isArray(input?.items) ? input.items : [],
+          rememberRole: Boolean(input?.rememberRole)
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.rejectDispatch', async (input) =>
+        supervisorChat.rejectDispatch({ threadId: input?.threadId || null, reason: input?.reason || '' })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.distillExperience', async () => supervisorChat.distillExperience())
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.promoteRule', async (input) =>
+        supervisorChat.promoteRule(input?.ruleId || '', { syncToMemfw: input?.syncToMemfw !== false })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.rejectRule', async (input) => supervisorChat.rejectRule(input?.ruleId || ''))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.exportDecisionDataset', async () => supervisorChat.exportDataset())
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.probeDecisionModel', async () => supervisorChat.probeDecisionModel())
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.openDiff', async (input) => {
+        const wtPath = typeof input?.worktreePath === 'string' && input.worktreePath.trim() ? input.worktreePath.trim() : null
+        const args = ['file', 'open-changed', '--mode', 'diff']
+        if (wtPath) args.push('--worktree', `path:${wtPath}`)
+        try {
+          await execFileAsync('/opt/homebrew/bin/orca', args, { timeout: 8000 })
+          return { ok: true }
+        } catch (err) {
+          try {
+            await execFileAsync('orca', args, { timeout: 8000 })
+            return { ok: true }
+          } catch (err2) {
+            return { ok: false, error: sanitizeErrorText(err2?.message || err?.message || '无法打开 Diff') }
+          }
+        }
+      })
+    )
+
+    // ---- Auto-Scheduler (Schedules + Blurt #auto Intake) ----
+    trackDisposable(orca.panels.handle('sched.snapshot', async () => autoScheduler.getSnapshot()))
+    trackDisposable(orca.panels.handle('sched.add', async (input) => autoScheduler.addSchedule(input || {})))
+    trackDisposable(orca.panels.handle('sched.toggle', async (input) => autoScheduler.toggleSchedule(input?.id, input?.enabled)))
+    trackDisposable(orca.panels.handle('sched.delete', async (input) => autoScheduler.deleteSchedule(input?.id)))
+    trackDisposable(orca.panels.handle('sched.runNow', async (input) => autoScheduler.runScheduleNow(input?.id)))
+    trackDisposable(orca.panels.handle('sched.blurtConfig', async (input) => autoScheduler.updateBlurtAuto(input || {})))
+    trackDisposable(orca.panels.handle('sched.retryBlurt', async (input) => autoScheduler.retryFailedBlurt(input?.uid || '')))
+    trackDisposable(orca.panels.handle('sched.dismissBlurt', async (input) => autoScheduler.dismissFailedBlurt(input?.uid || '')))
+  }
+
+  const registerCommands = () => {
+    trackDisposable(orca.commands.register('conductor.workbench.open', async () => openSuperWorkbench()))
+    trackDisposable(
+      orca.commands.register('conductor.refresh', async () => {
+        await refresh({ force: true })
+        return 'DSH Super-Agent 状态已刷新'
+      })
+    )
+    trackDisposable(
+      orca.commands.register('conductor.auto.togglePause', async () => {
+        const cur = Boolean(superAgent.getSnapshot().policy?.autoPaused)
+        await superAgent.updateRoutingPolicy({ autoPaused: !cur })
+        syncSuperStatus(superAgent.getSnapshot(), autoScheduler.getSnapshot())
+        await updateStatusBar()
+        return !cur ? '定时与 Blurt 自动调度已暂停' : '定时与 Blurt 自动调度已恢复'
+      })
+    )
+    trackDisposable(
+      orca.commands.register('conductor.brief.refresh', async () => {
+        await superAgent.refreshBriefAsync(null, { force: true })
+        return '已触发当前项目简报异步刷新'
+      })
+    )
+  }
+
+  const registerEvents = () => {
+    trackDisposable(
+      orca.events.on('workspace.changed', async (payload) => {
+        try {
+          const ctx = payload && typeof payload === 'object' && 'context' in payload ? payload.context : null
+          await refreshOrcaContext(ctx)
+          safePanelPost('supervisor:update', supervisorChat.getSnapshot())
+        } catch {
+          // fail-open
+        }
+      })
+    )
+    trackDisposable(
+      orca.events.on('workspace.created', async () => {
+        try {
+          await refreshOrcaContext()
+          safePanelPost('supervisor:update', supervisorChat.getSnapshot())
+        } catch {
+          // fail-open
+        }
+      })
+    )
+    trackDisposable(
+      orca.events.on('agent.status.changed', async () => {
+        try {
+          await refreshOrcaContext()
+        } catch {
+          // fail-open
+        }
+      })
+    )
+    if (orca.settings?.onDidChange) {
+      trackDisposable(orca.settings.onDidChange(() => void syncSettings()))
+    }
+  }
+
+  const registerHooks = () => {
+    trackDisposable(
+      orca.hooks.on('workspace.create.after', () => {
+        try {
+          void refreshOrcaContext().catch(() => {})
+        } catch {
+          // strict fail-open
+        }
+        return undefined
+      })
+    )
+  }
+
+  const start = async () => {
+    registerPanelHandlers()
+    registerCommands()
+    registerEvents()
+    registerHooks()
+
+    await syncSettings()
+    await refreshOrcaContext()
+    await superAgent.refreshEnvironment(true).catch(() => {})
+    if (!options.disablePoller) {
+      superAgent.startAsyncBriefScheduler()
+      autoScheduler.start(30_000)
+    }
+    syncSuperStatus(superAgent.getSnapshot(), autoScheduler.getSnapshot())
+    await updateStatusBar()
+  }
+
+  const stop = async () => {
+    disposed = true
+    autoScheduler.stop()
+    supervisorChat.stop()
+    superAgent.stop()
+    for (const d of disposables) {
+      try {
+        d.dispose()
+      } catch {
+        // ignore
+      }
+    }
+    disposables.length = 0
+  }
+
+  return {
+    start,
+    stop,
+    refresh,
+    getState: () => structuredClone(state)
+  }
+}
+
+let activeRuntime = null
+
+export default async function activate(orca) {
+  if (activeRuntime) {
+    await activeRuntime.stop()
+    activeRuntime = null
+  }
+  const runtime = createWorkerRuntime(orca)
+  activeRuntime = runtime
+  await runtime.start()
+}
+
+export async function deactivate() {
+  if (activeRuntime) {
+    const rt = activeRuntime
+    activeRuntime = null
+    await rt.stop()
+  }
+}

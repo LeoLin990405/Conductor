@@ -1,0 +1,135 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "conductor",
+  "name": "Conductor Super-Agent",
+  "version": "6.0.0",
+  "icon": "images/super-agent-icon.png",
+  "description": "Orca-native DSH Super-Agent: Freehand single-pane supervisor, FuguNano × Decision Model single-authority routing, Worker Live Computer (structured tool trace + changed-file stream), memfw closed loop, multi-vendor silent CLI delegation, configurable SSH/Ego-lite fleet, and Auto-Scheduler.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "pluginApi": 1,
+  "main": "worker/main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "conductor-ops",
+        "title": "Super-Agent",
+        "icon": "layers",
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "super-agent",
+        "title": "Super-Agent 工作台",
+        "icon": "images/super-agent-icon.png",
+        "extensions": [
+          ".superagent"
+        ],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "super-agent-workbench",
+        "title": "新建 Super-Agent 协作",
+        "icon": "images/super-agent-icon.png",
+        "extension": ".superagent",
+        "template": "templates/empty.superagent"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "cond-status",
+        "text": "Super-Agent",
+        "icon": "layers",
+        "tone": "neutral",
+        "tooltip": "打开 DSH Super-Agent 中心工作台",
+        "alignment": "right",
+        "command": "conductor.workbench.open"
+      }
+    ],
+    "commands": [
+      {
+        "id": "conductor.workbench.open",
+        "title": "Super-Agent: 打开中心工作台",
+        "when": "global"
+      },
+      {
+        "id": "conductor.refresh",
+        "title": "Super-Agent: 刷新工作区与额度状态",
+        "when": "global"
+      },
+      {
+        "id": "conductor.auto.togglePause",
+        "title": "Super-Agent: 暂停 / 恢复定时与 Blurt 自动调度",
+        "when": "global"
+      },
+      {
+        "id": "conductor.brief.refresh",
+        "title": "Super-Agent: 异步刷新当前项目简报",
+        "when": "global"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "conductor.workbench.open",
+        "key": "Mod+Alt+S",
+        "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "workspace.create.after",
+        "onError": "pass"
+      }
+    ],
+    "settings": [
+      {
+        "key": "notifyOnAttention",
+        "title": "需拍板/待审阅桌面通知",
+        "description": "当 Super-Agent 工单进入需你拍板或代码待审阅状态时发送系统通知。",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

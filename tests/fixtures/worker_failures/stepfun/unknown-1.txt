@@ -1,1 +1,0 @@
-The model returned no visible answer or executable tool call.

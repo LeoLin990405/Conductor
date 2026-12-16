@@ -1,0 +1,100 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "codexbar-status",
+  "name": "CodexBar Status Bar",
+  "version": "1.7.1",
+  "description": "Renders official vector brand logos (StepFun, Kimi, Cursor, Manus, MiMo, Doubao, Qwen) via a plugin WOFF2 icon font right alongside Orca's 7 native usage logos.",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "pluginApi": 1,
+  "main": "worker/main.mjs",
+  "contributes": {
+    "fonts": [
+      {
+        "family": "CodexBar Logos",
+        "faces": [
+          {
+            "path": "fonts/CodexBarLogos.woff2",
+            "weight": "100 900",
+            "style": "normal"
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "id": "codexbar.refresh",
+        "title": "CodexBar: Refresh Quota Snapshot"
+      },
+      {
+        "id": "codexbar.summary",
+        "title": "CodexBar: Show Quota Summary"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "cb-refresh",
+        "icon": "refresh",
+        "alignment": "left",
+        "tooltip": "刷新 CodexBar 额度快照",
+        "command": "codexbar.refresh"
+      },
+      {
+        "id": "cb-step",
+        "text": "\uE001 …",
+        "alignment": "left",
+        "tooltip": "StepFun 阶跃星辰 (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-kimi",
+        "text": "\uE002 …",
+        "alignment": "left",
+        "tooltip": "Kimi (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-cursor",
+        "text": "\uE003 …",
+        "alignment": "left",
+        "tooltip": "Cursor (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-manus",
+        "text": "\uE004 …",
+        "alignment": "left",
+        "tooltip": "Manus (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-mimo",
+        "text": "\uE005 …",
+        "alignment": "left",
+        "tooltip": "MiMo 小米 (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-doubao",
+        "text": "\uE006 …",
+        "alignment": "left",
+        "tooltip": "豆包 / 火山方舟 (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-qwen",
+        "text": "\uE007 …",
+        "alignment": "left",
+        "tooltip": "千问 Qwen / 阿里 Token Plan (CodexBar)",
+        "command": "codexbar.summary"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

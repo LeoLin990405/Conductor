@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+/**
+ * sa-mem — Safe memfw long-term memory & cross-App handoff CLI for Freehand Supervisor (v5.0).
+ *
+ * Subcommands:
+ *   sa-mem search "<query>" [-n 4]
+ *   sa-mem show <memory_id>
+ *   sa-mem conversations [--project <name>] [--limit 8]
+ *   sa-mem handoff <session_id>
+ *   sa-mem propose --title "<title>" --body "<body>" [--type decision]
+ *     (validates via `memfw add --dry-run` and stages into `$SA_MEMORY_FILE` for human review;
+ *      autonomous agents NEVER write directly to the persistent vault without human confirmation.)
+ */
+
+import fs from 'node:fs'
+
+import {
+  DEFAULT_MEMFW_VAULT,
+  addMemfwMemory,
+  getMemfwHandoff,
+  listMemfwConversations,
+  recallHydratedMemories,
+  showMemfwMemory
+} from '../worker/memfw-bridge.mjs'
+
+function parseFlags(args) {
+  const out = { pos: [], n: 4, limit: 8, project: '', title: '', body: '', type: 'decision', vault: process.env.SA_MEMFW_VAULT || DEFAULT_MEMFW_VAULT }
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]
+    if (a === '--') {
+      out.pos.push(...args.slice(i + 1))
+      break
+    }
+    if (a === '-n' || a === '--limit') {
+      const v = Number(args[++i])
+      if (Number.isFinite(v) && v > 0) {
+        out.n = v
+        out.limit = v
+      }
+    } else if (a === '--project' || a === '-p') out.project = args[++i] || ''
+    else if (a === '--title' || a === '-t') out.title = args[++i] || ''
+    else if (a === '--body' || a === '-b') out.body = args[++i] || ''
+    else if (a === '--type') out.type = args[++i] || 'decision'
+    else if (a === '-r' || a === '--vault') out.vault = args[++i] || out.vault
+    else out.pos.push(a)
+  }
+  return out
+}
+
+async function main() {
+  const argv = process.argv.slice(2)
+  const sub = String(argv[0] || '').trim().toLowerCase()
+  const opts = parseFlags(argv.slice(1))
+
+  if (!sub || sub === '-h' || sub === '--help') {
+    console.log('Usage: sa-mem search "<query>" [-n 4] | show <id> | conversations [--project <name>] | handoff <session_id> | propose --title "<t>" --body "<b>"')
+    process.exit(0)
+  }
+
+  if (sub === 'search' || sub === 'recall') {
+    const q = opts.pos.join(' ').trim()
+    if (!q) {
+      console.error('[sa-mem] error: missing search query')
+      process.exit(2)
+    }
+    const res = await recallHydratedMemories({ query: q, vaultRoot: opts.vault, limit: opts.n, hydrateTop: Math.min(3, opts.n) })
+    if (!res.ok) {
+      console.error(`[sa-mem] error: ${res.error || 'recall failed'}`)
+      process.exit(1)
+    }
+    if (res.count === 0) {
+      console.log('未检索到相关 memfw 长期记忆。')
+      return
+    }
+    console.log(res.block)
+    return
+  }
+
+  if (sub === 'show') {
+    const id = opts.pos[0] || ''
+    const res = await showMemfwMemory({ id, vaultRoot: opts.vault })
+    if (!res.ok) {
+      console.error(`[sa-mem] error: ${res.error}`)
+      process.exit(1)
+    }
+    console.log(`# ${res.title} (${res.id})\n\n${res.body}`)
+    return
+  }
+
+  if (sub === 'conversations' || sub === 'convs') {
+    const res = await listMemfwConversations({ projectHint: opts.project, limit: opts.limit, vaultRoot: opts.vault })
+    if (!res.ok) {
+      console.error(`[sa-mem] error: ${res.error}`)
+      process.exit(1)
+    }
+    if (res.sessions.length === 0) {
+      console.log('暂无匹配的跨 App 历史会话。')
+      return
+    }
+    for (const s of res.sessions) {
+      console.log(`${s.sessionId}\t[${s.app}]\t${s.project}\t${s.turns}轮\t${s.updatedAt || ''}`)
+    }
+    return
+  }
+
+  if (sub === 'handoff') {
+    const sid = opts.pos[0] || ''
+    const res = await getMemfwHandoff({ sessionId: sid, vaultRoot: opts.vault })
+    if (!res.ok) {
+      console.error(`[sa-mem] error: ${res.error}`)
+      process.exit(1)
+    }
+    console.log(res.markdown)
+    return
+  }
+
+  if (sub === 'propose') {
+    const title = opts.title || opts.pos[0] || ''
+    const body = opts.body || opts.pos.slice(1).join(' ')
+    const check = await addMemfwMemory({ title, body, type: opts.type, vaultRoot: opts.vault, dryRun: true })
+    if (!check.ok) {
+      console.error(`[sa-mem] proposal rejected: ${check.error}`)
+      process.exit(1)
+    }
+    const memFile = process.env.SA_MEMORY_FILE
+    const entry = `\n\n## [待确认写入 memfw · ${opts.type}] ${title}\n${body}\n`
+    if (memFile) {
+      try {
+        fs.appendFileSync(memFile, entry, { encoding: 'utf8', mode: 0o600 })
+      } catch {
+        // non-fatal
+      }
+    }
+    console.log(`[sa-mem] 已通过 dry-run 校验并暂存候选提案：「${title}」（等待用户在界面点击「存入 memfw」确认落库）。`)
+    return
+  }
+
+  console.error(`[sa-mem] error: unknown subcommand "${sub}"`)
+  process.exit(2)
+}
+
+main().catch((err) => {
+  console.error(`[sa-mem] fatal: ${err?.message || err}`)
+  process.exit(1)
+})
