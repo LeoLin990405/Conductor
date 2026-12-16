@@ -1501,7 +1501,7 @@ function isHomeWorktree(name, pathStr) {
   return false
 }
 
-function resolveSelectedWorktree(snap) {
+function resolveSelectedWorktree(snap, { ignoreUiSelection = false } = {}) {
   const list = Array.isArray(snap?.worktrees) ? snap.worktrees : []
   const isGenericBranchName = (n) => /^(main|master|head|dev|develop|default)$/i.test(String(n || '').trim())
   const repoLabelFromPath = (p) => {
@@ -1520,7 +1520,7 @@ function resolveSelectedWorktree(snap) {
     const disp = String(wt?.displayName || fallbackName || '').trim()
     return disp || fromPath || ''
   }
-  if (ui.worktree && ui.worktree.startsWith('id:')) {
+  if (!ignoreUiSelection && ui.worktree && ui.worktree.startsWith('id:')) {
     const hit = list.find((w) => w.id === ui.worktree.slice(3))
     if (hit && !isHomeWorktree(hit.displayName, hit.path)) {
       return {
@@ -3057,15 +3057,7 @@ function buildComposer({ snap, isRunning, isHome }) {
     return str.length > max ? `${str.slice(0, max - 1)}…` : str
   }
 
-  const activeFocused = (() => {
-    const f = snap?.focusedWorkspace
-    if (f && !isHomeWorktree(f.project || f.displayName, f.path) && (f.project || f.path || f.displayName)) {
-      const base = String(f.path || '').replace(/\/+$/, '').split('/').filter(Boolean).at(-1) || ''
-      return { displayName: f.project || base || f.displayName, path: f.path || null }
-    }
-    const nonHome = worktrees.find((w) => !isHomeWorktree(w.displayName, w.path) && (w.path || w.displayName))
-    return nonHome ? { displayName: nonHome.displayName || '', path: nonHome.path || null } : null
-  })()
+  const activeFocused = resolveSelectedWorktree(snap, { ignoreUiSelection: true })
   const activeOptionLabel = activeFocused?.displayName
     ? `当前: ${trimLabel(activeFocused.displayName, 16)}`
     : '当前工作区'
