@@ -267,7 +267,7 @@ test('mountProjectToOrcaSidebar mounts Git repos cleanly and materializes manage
 })
 
 test('fetchRedactedCodexThreads redacts secrets and discoverCodexProjectsFromThreads promotes real project dirs', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-hub-codex-'))
+  const tmpDir = fs.mkdtempSync(path.join(os.homedir(), '.conductor-test-codex-'))
   const projDir = path.join(tmpDir, 'https-github-com-acme-demo-app')
   fs.mkdirSync(projDir, { recursive: true })
   const dbPath = path.join(tmpDir, 'state_5.sqlite')
