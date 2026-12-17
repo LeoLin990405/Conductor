@@ -686,7 +686,7 @@ export function parseSaWorkerMetadata(rawText) {
   }
   const tailAfterAgent = agentMatch ? txt.slice(agentMatch.index) : txt
   const initModelMatch = tailAfterAgent.match(/模型已就绪:\s*([a-zA-Z0-9._:/-]+)/)
-  if (initModelMatch && !modelUsed) {
+  if (initModelMatch && (!modelUsed || /[·•]默认$/u.test(modelUsed))) {
     modelUsed = initModelMatch[1].trim()
   }
   const failoverRe = /\[sa-worker\]\s+failover:\s*([^\n]+?)\s*->\s*([^\s(]+)\s+\((.+)\)\s*$/gm
@@ -1095,6 +1095,21 @@ export function extractPartialReplyStream(rawAccum) {
   const trimmed = s.trimStart()
   if (!trimmed) return { phase: 'thinking', content: '' }
 
+  // Suppress any raw DSML / XML tool-call markup anywhere in the stream (even after prose prefix)
+  const dsmlIdx = trimmed.search(
+    /<\s*\/?\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?(?:calls|invoke|parameter|function_calls)\b|(?:[｜|]\s*)+DSML(?:\s*[｜|])+/i
+  )
+  if (dsmlIdx >= 0) {
+    const tail = trimmed.slice(dsmlIdx)
+    const isBashInvoke = /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?(?:bash|shell|run_shell|action)["']?/i.test(tail)
+    return { phase: isBashInvoke ? 'planning_bash' : 'thinking', content: '' }
+  }
+  const partialDsmlIdx = trimmed.search(/<\s*(?:[｜|]+\s*(?:D(?:S(?:M(?:L)?)?)?)?|(?:\/?\s*)?(?:invoke|calls|function_calls)\b)/i)
+  if (partialDsmlIdx >= 0) {
+    const safePrefix = trimmed.slice(0, partialDsmlIdx).trimEnd()
+    return safePrefix ? { phase: 'reply', content: safePrefix } : { phase: 'thinking', content: '' }
+  }
+
   // If model is emitting raw prose (not starting with `{`, ``` or `<`), stream directly
   if (!trimmed.startsWith('{') && !trimmed.startsWith('```') && !trimmed.startsWith('<')) {
     return { phase: 'reply', content: trimmed }
@@ -1180,14 +1195,37 @@ export function validateDispatcherCommand(command, { memoryFile = '', scratchDir
     return false
   }
 
-  // Allow heredoc writing directly into $SA_MEMORY_FILE / $SA_SCRATCH_DIR (with or without space after << / <<-)
-  const firstLine = raw.split(/\r?\n/)[0].trim()
+  // Allow pure heredoc writing directly into $SA_MEMORY_FILE / $SA_SCRATCH_DIR,
+  // rejecting chained commands on the opening line or after the closing heredoc delimiter.
+  const allLines = raw.split(/\r?\n/)
+  const firstLine = allLines[0].trim()
   if (
     /^(?:cat|tee)\s+(?:<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*['"]?\s*>>?|>>?\s*)/.test(firstLine) &&
     targetsOrchestratorFile(firstLine) &&
-    !firstLine.includes('..')
+    !firstLine.includes('..') &&
+    !/&&|\|\||[;|`]|\$\(/.test(firstLine)
   ) {
-    return { ok: true }
+    const heredocMatch = firstLine.match(/<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/)
+    if (heredocMatch) {
+      const stripTabs = heredocMatch[1] === '-'
+      const delim = heredocMatch[3]
+      let closeIdx = -1
+      for (let li = 1; li < allLines.length; li += 1) {
+        const candidate = stripTabs ? allLines[li].replace(/^\t+/, '') : allLines[li]
+        if (candidate === delim) {
+          closeIdx = li
+          break
+        }
+      }
+      if (closeIdx >= 0) {
+        const trailing = allLines.slice(closeIdx + 1).join('\n').trim()
+        if (!trailing) return { ok: true }
+        // Validate any commands chained after the heredoc terminator through the full policy
+        return validateDispatcherCommand(trailing, { memoryFile, scratchDir })
+      }
+    } else if (allLines.length === 1) {
+      return { ok: true }
+    }
   }
 
   const { skeleton, unbalancedQuote } = stripQuotedLiteralsForPolicy(raw)
@@ -1658,9 +1696,10 @@ export function runFreehandBash({
             if (typeof probe.procCount === 'number' && probe.procCount > 0) {
               lastProcCount = probe.procCount
             }
-            const cpuMoved = lastCpuSec >= 0 && typeof probe.cpuSec === 'number' && probe.cpuSec > lastCpuSec + 0.05
+            const prevCpuSec = lastCpuSec
+            const cpuMoved = prevCpuSec >= 0 && typeof probe.cpuSec === 'number' && Math.abs(probe.cpuSec - prevCpuSec) > 0.05
             const mtimeMoved = lastScratchMtime > 0 && typeof probe.latestMtimeMs === 'number' && probe.latestMtimeMs > lastScratchMtime
-            if (typeof probe.cpuSec === 'number') lastCpuSec = Math.max(lastCpuSec, probe.cpuSec)
+            if (typeof probe.cpuSec === 'number') lastCpuSec = probe.cpuSec
             if (typeof probe.latestMtimeMs === 'number') lastScratchMtime = Math.max(lastScratchMtime, probe.latestMtimeMs)
             if (cpuMoved || mtimeMoved) {
               lastActivityAt = Date.now()

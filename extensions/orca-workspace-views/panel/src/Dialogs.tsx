@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Dialog } from 'radix-ui'
 import { Check, Trash2, X } from 'lucide-react'
 import type { GroupDef, ProjectRow, ViewSnapshot, WorkspaceRow } from './types'
@@ -49,14 +49,16 @@ export function AddRepoDialog({
   const [repoPath, setRepoPath] = useState('')
   const [groupId, setGroupId] = useState(groups[0]?.id || '__ungrouped__')
   const [busy, setBusy] = useState(false)
+  const groupsRef = useRef(groups)
+  groupsRef.current = groups
 
   useEffect(() => {
     if (open) {
       setRepoPath('')
-      setGroupId(groups[0]?.id || '__ungrouped__')
+      setGroupId(groupsRef.current[0]?.id || '__ungrouped__')
       setBusy(false)
     }
-  }, [open, groups])
+  }, [open])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -124,16 +126,20 @@ export function CreateWorkspaceDialog({
   const [agent, setAgent] = useState('')
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState(false)
+  const projectRef = useRef(project)
+  projectRef.current = project
+  const projectKey = project ? `${project.hostId}:${project.id}` : null
 
   useEffect(() => {
-    if (project) {
+    const p = projectRef.current
+    if (p) {
       setName('')
-      setBaseBranch(project.git?.branch || '')
+      setBaseBranch(p.git?.branch || '')
       setAgent('')
       setPrompt('')
       setBusy(false)
     }
-  }, [project])
+  }, [projectKey])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -231,22 +237,29 @@ export function GroupEditorDialog({
   const [color, setColor] = useState(snap.palette[0] || '#2563eb')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  const groupRef = useRef(group)
+  groupRef.current = group
+  const snapRef = useRef(snap)
+  snapRef.current = snap
+  const groupId = group?.id ?? null
 
   const candidates = snap.projects.filter((p) => !p.archived)
 
   useEffect(() => {
     if (!open) return
-    if (group) {
-      setName(group.name)
-      setColor(group.color || snap.palette[0])
-      setSelected(new Set(snap.projects.filter((p) => p.groupId === group.id).map((p) => p.key)))
+    const g = groupRef.current
+    const s = snapRef.current
+    if (g) {
+      setName(g.name)
+      setColor(g.color || s.palette[0])
+      setSelected(new Set(s.projects.filter((p) => p.groupId === g.id).map((p) => p.key)))
     } else {
       setName('')
-      setColor(snap.palette[snap.groups.length % snap.palette.length] || '#2563eb')
+      setColor(s.palette[s.groups.length % s.palette.length] || '#2563eb')
       setSelected(new Set())
     }
     setBusy(false)
-  }, [open, group, snap])
+  }, [open, groupId])
 
   const toggleKey = (k: string) => {
     setSelected((prev) => {
@@ -371,15 +384,19 @@ export function ProjectMetaDialog({
   const [color, setColor] = useState(snap.palette[0] || '#2563eb')
   const [groupId, setGroupId] = useState('__ungrouped__')
   const [busy, setBusy] = useState(false)
+  const projectRef = useRef(project)
+  projectRef.current = project
+  const projectKey = project?.key ?? null
 
   useEffect(() => {
-    if (project) {
-      setBadge(project.badge.label)
-      setColor(project.badge.color)
-      setGroupId(project.groupId || '__ungrouped__')
+    const p = projectRef.current
+    if (p) {
+      setBadge(p.badge.label)
+      setColor(p.badge.color)
+      setGroupId(p.groupId || '__ungrouped__')
       setBusy(false)
     }
-  }, [project])
+  }, [projectKey])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()

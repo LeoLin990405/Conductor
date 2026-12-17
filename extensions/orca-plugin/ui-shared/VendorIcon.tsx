@@ -81,7 +81,7 @@ export function VendorIcon({
       )}
       {key === 'glm' && (
         <>
-          <rect x="2" y="2" width="20" height="20" rx="5" fill="#111827" />
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#1F2937" stroke="rgba(255,255,255,0.24)" strokeWidth="1.2" />
           <path d="M7 7.5H17L7 16.5H17" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
         </>
       )}

@@ -4,7 +4,7 @@
    ============================================================================ */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* Light Palette — Clean Swiss Technical Instrument */
   --bg-canvas: #F7F8FA;
@@ -58,7 +58,12 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg-canvas: #0F1115;
   --bg-surface: #161920;
   --bg-recessed: #1C2029;
@@ -100,6 +105,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg-canvas: #0F1115;
     --bg-surface: #161920;
     --bg-recessed: #1C2029;
@@ -1016,6 +1022,7 @@ button, input, textarea, select {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  container-type: inline-size;
 }
 .fd-dispatch-row-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
 .fd-dispatch-role {
@@ -1026,7 +1033,19 @@ button, input, textarea, select {
   font-size: 11px;
 }
 .fd-dispatch-brief { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; }
-.fd-dispatch-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
+.fd-dispatch-grid {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.7fr) minmax(105px, 1.15fr) minmax(94px, 1fr) minmax(72px, 0.75fr) minmax(88px, 0.9fr);
+  gap: 6px;
+}
+@container (max-width: 560px) {
+  .fd-dispatch-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fd-dispatch-grid > select:first-child {
+    grid-column: span 2;
+  }
+}
 .fd-dispatch-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
 /* Streaming & Markdown */
@@ -1316,6 +1335,10 @@ button, input, textarea, select {
   font-weight: 500;
 }
 
+.fd-control-chip {
+  max-width: 100%;
+}
+
 .fd-control-chip.is-pinned {
   border-color: var(--accent-border);
   background: var(--accent-soft);
@@ -1329,9 +1352,16 @@ button, input, textarea, select {
   font-size: 11px;
   font-weight: 500;
   outline: none;
-  max-width: 82px;
+  min-width: 0;
+  max-width: 152px;
+  padding-right: 2px;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
+.fd-chip-select--wt { max-width: 172px; }
+.fd-chip-select--host { max-width: 100px; }
+.fd-chip-select--brain { max-width: 162px; }
+.fd-chip-select:disabled { cursor: default; opacity: 1; }
 
 .fd-toggle-chip { cursor: pointer; }
 .fd-toggle-chip:hover { border-color: var(--line-2); color: var(--ink-1); }
@@ -1463,8 +1493,9 @@ button, input, textarea, select {
 }
 
 .fd-tasks-list {
-  flex: 0 1 48%;
-  min-height: 130px;
+  flex: 0 1 auto;
+  max-height: 46%;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1573,7 +1604,7 @@ button, input, textarea, select {
 .fd-trace-row.is-warn .fd-trace-kind { background: var(--warn-soft); color: var(--warn); }
 .fd-trace-row.is-edit .fd-trace-kind { background: var(--accent-soft); color: var(--accent); }
 .fd-trace-row.is-test .fd-trace-kind { background: var(--ok-soft); color: var(--ok); }
-.fd-trace-detail { color: var(--ink-1); word-break: break-all; line-height: 1.4; }
+.fd-trace-detail { color: var(--ink-1); overflow-wrap: anywhere; word-break: normal; min-width: 0; line-height: 1.4; }
 
 .fd-file-row {
   display: flex;
@@ -1629,9 +1660,26 @@ button, input, textarea, select {
   gap: 6px;
 }
 .fd-quota-card.is-dim { opacity: 0.55; }
-.fd-quota-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.fd-quota-name { font-size: 12px; font-weight: 600; color: var(--ink-1); }
-.fd-quota-pct { font-size: 11.5px; font-weight: 600; }
+.fd-quota-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.fd-quota-head > .fd-row-gap { min-width: 0; flex: 1; }
+.fd-quota-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-1);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fd-quota-pct { font-size: 11.5px; font-weight: 600; flex-shrink: 0; }
+.fd-quota-cd-note {
+  font-size: 10.5px;
+  color: var(--warn);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .fd-quota-pct.tone-ok { color: var(--ok); }
 .fd-quota-pct.tone-warn { color: var(--warn); }
 .fd-quota-pct.tone-danger { color: var(--danger); }
@@ -1806,6 +1854,19 @@ button, input, textarea, select {
   gap: 5px;
   font-size: 11.5px;
   color: var(--ink-3);
+  min-width: 0;
+  white-space: nowrap;
+}
+.fd-board-row-tag {
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fd-board-row-tail {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1864,6 +1925,7 @@ button, input, textarea, select {
   gap: 10px;
   overflow-y: auto;
 }
+.fd-sheet-body > .fd-seg { align-self: flex-start; }
 .fd-sheet-body[hidden] { display: none; }
 .fd-mem-editor {
   flex: 1;

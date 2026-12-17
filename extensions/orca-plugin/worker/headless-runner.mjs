@@ -899,12 +899,20 @@ export function runHeadlessWorker({
     let lastAssistantText = ''
     let structuredErrorMessage = ''
     let connRefusedHits = 0
+    let receivedStructuredContent = false
     let failFastError = null
     let settled = false
     let killedByAbort = false
     let killedByTimeout = false
     let killedByIdle = false
     let lastEmitAt = 0
+    const isLocalEndpointAgent = Boolean(
+      agent?.id === 'local-qwen' ||
+      spec.cmd === 'opencode' ||
+      String(agent?.model || '').startsWith('local-qwen/')
+    )
+    const isPosix = process.platform !== 'win32'
+    const useProcessGroup = isPosix && spawnImpl === spawn
 
     const childEnv = {
       ...process.env,
@@ -928,7 +936,8 @@ export function runHeadlessWorker({
       child = spawnImpl(spec.cmd, spec.args, {
         cwd: spec.cwd,
         env: childEnv,
-        stdio: [wantsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe']
+        stdio: [wantsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        ...(isPosix ? { detached: true } : {})
       })
     } catch (err) {
       cleanupTmp()
@@ -951,19 +960,30 @@ export function runHeadlessWorker({
       }
     }
 
-    function terminateChild() {
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // ignore
-      }
-      const hardTimer = setTimeout(() => {
+    function killChildProcess(sig) {
+      let sent = false
+      if (useProcessGroup && child?.pid) {
         try {
-          child.kill('SIGKILL')
+          process.kill(-child.pid, sig)
+          sent = true
+        } catch {
+          // fall back to direct child.kill
+        }
+      }
+      if (!sent) {
+        try {
+          child.kill(sig)
         } catch {
           // ignore
         }
-      }, 3000)
+      }
+    }
+
+    function terminateChild(hardDelayMs = 3000) {
+      killChildProcess('SIGTERM')
+      const hardTimer = setTimeout(() => {
+        killChildProcess('SIGKILL')
+      }, hardDelayMs)
       hardTimer.unref?.()
     }
 
@@ -1033,22 +1053,11 @@ export function runHeadlessWorker({
       const str = String(chunk || '')
       stdoutBuf += str
       if (stdoutBuf.length > MAX_BUF) stdoutBuf = stdoutBuf.slice(-MAX_BUF)
-      if (/ECONNREFUSED/i.test(str)) {
+      if (isLocalEndpointAgent && !receivedStructuredContent && /ECONNREFUSED/i.test(str)) {
         connRefusedHits += (str.match(/ECONNREFUSED/gi) || []).length
         if (connRefusedHits >= 2 && !failFastError) {
           failFastError = 'ECONNREFUSED: 本地推理服务未启动或拒绝连接，已快速熔断'
-          try {
-            child.kill('SIGTERM')
-          } catch {
-            // ignore
-          }
-          setTimeout(() => {
-            try {
-              child.kill('SIGKILL')
-            } catch {
-              // ignore
-            }
-          }, 1000).unref?.()
+          terminateChild(1000)
         }
       }
       if (spec.streamProtocol) {
@@ -1064,8 +1073,14 @@ export function runHeadlessWorker({
             if (structuredProgressLines.length > 24) structuredProgressLines = structuredProgressLines.slice(-24)
             gotStructured = true
           }
-          if (ev.assistantText) lastAssistantText = ev.assistantText
-          if (ev.finalResult) structuredFinalResult = ev.finalResult
+          if (ev.assistantText) {
+            lastAssistantText = ev.assistantText
+            receivedStructuredContent = true
+          }
+          if (ev.finalResult) {
+            structuredFinalResult = ev.finalResult
+            receivedStructuredContent = true
+          }
           if (ev.errorMessage) structuredErrorMessage = ev.errorMessage
         }
         emitProgress(gotStructured)
@@ -1078,22 +1093,11 @@ export function runHeadlessWorker({
       const str = String(chunk || '')
       stderrBuf += str
       if (stderrBuf.length > MAX_BUF) stderrBuf = stderrBuf.slice(-MAX_BUF)
-      if (/ECONNREFUSED/i.test(str)) {
+      if (isLocalEndpointAgent && !receivedStructuredContent && /ECONNREFUSED/i.test(str)) {
         connRefusedHits += (str.match(/ECONNREFUSED/gi) || []).length
         if (connRefusedHits >= 2 && !failFastError) {
           failFastError = 'ECONNREFUSED: 本地推理服务未启动或拒绝连接，已快速熔断'
-          try {
-            child.kill('SIGTERM')
-          } catch {
-            // ignore
-          }
-          setTimeout(() => {
-            try {
-              child.kill('SIGKILL')
-            } catch {
-              // ignore
-            }
-          }, 1000).unref?.()
+          terminateChild(1000)
         }
       }
       emitProgress(false)

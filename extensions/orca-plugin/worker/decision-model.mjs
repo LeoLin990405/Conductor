@@ -484,9 +484,11 @@ export async function runDecisionModel({
   }
 
   const t0 = Date.now()
+  const excludedSet = new Set((excludeVendors || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean))
   const usable = (roster || []).filter((a) => {
     if (!a || !a.id || !a.available || a.depleted) return false
     if (a.cloudOnly && String(role || '').toLowerCase() !== 'research') return false
+    if (excludedSet.has(String(a.vendor || '').trim().toLowerCase())) return false
     return true
   })
   const allowedIds = new Set(usable.map((a) => a.id))

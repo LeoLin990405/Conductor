@@ -94,6 +94,7 @@ export interface DispatchApproval {
   id: string
   status?: string
   decision?: string | null
+  resolvedAt?: number | null
   items: DispatchApprovalItem[]
 }
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
 import {
   BookOpen,
@@ -48,6 +48,7 @@ export function TopBar({
 }: TopBarProps) {
   const [threadMenuOpen, setThreadMenuOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const threads = snap.threads || []
   const activeThread = snap.activeThread || null
@@ -60,12 +61,34 @@ export function TopBar({
   const roster = (snap.roster || []).filter((a: any) => a.available)
   const readyCount = roster.filter((a: any) => !a.depleted).length
 
+  useEffect(() => {
+    setConfirmDelete(false)
+    if (confirmTimerRef.current) {
+      clearTimeout(confirmTimerRef.current)
+      confirmTimerRef.current = null
+    }
+  }, [activeThreadId, activeThread?.id])
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current)
+    }
+  }, [])
+
   const handleDeleteClick = () => {
     if (!activeThread?.id) return
     if (!confirmDelete) {
       setConfirmDelete(true)
-      setTimeout(() => setConfirmDelete(false), 3200)
+      if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current)
+      confirmTimerRef.current = setTimeout(() => {
+        setConfirmDelete(false)
+        confirmTimerRef.current = null
+      }, 3200)
       return
+    }
+    if (confirmTimerRef.current) {
+      clearTimeout(confirmTimerRef.current)
+      confirmTimerRef.current = null
     }
     setConfirmDelete(false)
     onDeleteThread(activeThread.id)

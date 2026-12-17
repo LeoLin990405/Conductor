@@ -18,6 +18,7 @@ import { patchZcodeStaticTitle } from './cli-post-hooks.mjs'
 import {
   buildBlurtAgentPrompt,
   dispatchBlurtItemToConductor,
+  enqueueConductorHandoff,
   launchBlurtApp,
   queryBlurtItems
 } from './blurt-service.mjs'
@@ -584,24 +585,13 @@ export default async function activate(orca) {
     if (!text) return { ok: false, error: '交接包内容为空' }
     const sid = String(input?.sessionId || '').slice(0, 14)
     const prompt = `请承接以下来自 memfw（${sid || '跨 Agent 项目合集'}）的已脱敏上下文，先核对当前仓库现状，再继续推进未完成事项：\n\n${text.slice(0, 6000)}`
-    try {
-      const res = await fetch('http://127.0.0.1:8092/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'conductor/super-agent',
-          stream: false,
-          messages: [{ role: 'user', content: prompt }]
-        })
-      })
-      if (!res.ok) {
-        return { ok: false, error: `Conductor 网关返回 HTTP ${res.status}` }
-      }
-      const data = await res.json()
-      return { ok: true, reply: data?.choices?.[0]?.message?.content || '已派发' }
-    } catch (err) {
-      return { ok: false, error: `无法连接 Conductor 网关 (127.0.0.1:8092)：${err?.message || err}` }
-    }
+    return enqueueConductorHandoff({
+      prompt,
+      source: 'memfw-handoff',
+      title: sid || '跨 Agent 交接包',
+      worktreePath: input?.worktreePath || null,
+      openWorkbench: () => orca.host.call('commands.run', { action: 'conductor.workbench.open' })
+    })
   })
 
   // --- Cross-Agent Project Hub handlers ---
@@ -822,24 +812,12 @@ export default async function activate(orca) {
   orca.panels.handle('homelab.dispatch', async (input) => {
     const prompt = String(input?.prompt || '').trim()
     if (!prompt) return { ok: false, error: '指令为空' }
-    try {
-      const res = await fetch('http://127.0.0.1:8092/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'conductor/super-agent',
-          stream: false,
-          messages: [{ role: 'user', content: prompt }]
-        })
-      })
-      if (!res.ok) {
-        return { ok: false, error: `Conductor 网关返回 HTTP ${res.status}` }
-      }
-      const data = await res.json()
-      return { ok: true, reply: data?.choices?.[0]?.message?.content || '已派发至 Super-Agent' }
-    } catch (err) {
-      return { ok: false, error: `无法连接 Conductor 网关 (127.0.0.1:8092)：${err?.message || err}` }
-    }
+    return enqueueConductorHandoff({
+      prompt,
+      source: 'homelab',
+      title: 'Homelab 机队指令',
+      openWorkbench: () => orca.host.call('commands.run', { action: 'conductor.workbench.open' })
+    })
   })
 
   // --- CLI Updater panel handlers ---
@@ -906,7 +884,9 @@ export default async function activate(orca) {
   orca.panels.handle('blurt.dispatchConductor', async (input) => {
     const item = input?.item
     if (!item || !item.uid) return { ok: false, error: 'missing Blurt item' }
-    return dispatchBlurtItemToConductor(item)
+    return dispatchBlurtItemToConductor(item, {
+      openWorkbench: () => orca.host.call('commands.run', { action: 'conductor.workbench.open' })
+    })
   })
 
   // --- Local Agent Bridge (StepFun OAuth + Custom CLI OpenAI-compatible gateway) ---

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,7 +10,7 @@ const execFileAsync = promisify(execFile)
 export const BLURT_HOME = path.join(os.homedir(), '.blurt')
 export const BLURT_INDEX_DB = path.join(BLURT_HOME, 'index.db')
 export const BLURT_APP_PATH = '/Applications/Blurt.app'
-export const CONDUCTOR_GATEWAY_URL = 'http://127.0.0.1:8092/v1/chat/completions'
+export const CONDUCTOR_HANDOFF_INBOX_DIR = path.join(os.homedir(), '.conductor', 'handoff-inbox')
 
 /**
  * Strictly read-only query against ~/.blurt/index.db using URI ?mode=ro and parameterized SQL.
@@ -154,33 +155,66 @@ export async function launchBlurtApp(action = 'record') {
 }
 
 /**
- * Forward a Blurt item to the local Conductor OpenAI-compatible gateway (127.0.0.1:8092/v1)
- * using model `super-agent`.
+ * Enqueue a prompt into Conductor Super-Agent's Orca-native handoff inbox
+ * (`~/.conductor/handoff-inbox/<id>.json`, mode 0600) instead of the retired :8092 HTTP gateway.
  */
-export async function dispatchBlurtItemToConductor(item) {
-  const prompt = buildBlurtAgentPrompt(item)
-  if (!prompt) return { ok: false, error: 'invalid item' }
+export async function enqueueConductorHandoff({
+  prompt,
+  source = 'toolkit',
+  title = '',
+  worktreePath = null,
+  inboxDir = CONDUCTOR_HANDOFF_INBOX_DIR,
+  openWorkbench = null
+} = {}) {
+  const cleanPrompt = String(prompt || '').trim()
+  if (!cleanPrompt) return { ok: false, error: '派发指令不能为空' }
   try {
-    const res = await fetch(CONDUCTOR_GATEWAY_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'super-agent',
-        stream: false,
-        messages: [{ role: 'user', content: prompt }]
-      }),
-      signal: AbortSignal.timeout(15_000)
-    })
-    const data = await res.json().catch(() => null)
-    const reply = data?.choices?.[0]?.message?.content || ''
-    if (!res.ok) {
-      return { ok: false, error: reply || `Conductor 网关返回 HTTP ${res.status}` }
+    fs.mkdirSync(inboxDir, { recursive: true, mode: 0o700 })
+    const now = Date.now()
+    const id = `ho_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`
+    const finalPath = path.join(inboxDir, `${id}.json`)
+    const tmpPath = `${finalPath}.${process.pid}.tmp`
+    const payload = {
+      id,
+      source: String(source || 'toolkit').slice(0, 48),
+      title: String(title || '').slice(0, 140),
+      prompt: cleanPrompt,
+      worktreePath: worktreePath ? String(worktreePath) : null,
+      createdAt: now
     }
-    return { ok: true, reply: reply.slice(0, 400), prompt }
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 })
+    try { fs.chmodSync(tmpPath, 0o600) } catch {}
+    fs.renameSync(tmpPath, finalPath)
+    if (typeof openWorkbench === 'function') {
+      await Promise.resolve(openWorkbench()).catch(() => {})
+    }
+    return {
+      ok: true,
+      id,
+      filePath: finalPath,
+      prompt: cleanPrompt,
+      reply: '已投递至 Super-Agent 收件箱，工作台将自动接单处理'
+    }
   } catch (err) {
     return {
       ok: false,
-      error: `无法连接本地 Conductor 网关 (127.0.0.1:8092)：${String(err?.message || err).slice(0, 120)}`
+      error: `写入 Super-Agent 收件箱失败：${String(err?.message || err).slice(0, 160)}`
     }
   }
+}
+
+/**
+ * Forward a Blurt item to Conductor Super-Agent via the Orca-native handoff inbox.
+ */
+export async function dispatchBlurtItemToConductor(item, options = {}) {
+  const prompt = buildBlurtAgentPrompt(item)
+  if (!prompt) return { ok: false, error: 'invalid item' }
+  return enqueueConductorHandoff({
+    prompt,
+    source: 'blurt',
+    title: item.title || item.item_id || item.uid || '',
+    worktreePath: item.project_path || null,
+    inboxDir: options.inboxDir || CONDUCTOR_HANDOFF_INBOX_DIR,
+    openWorkbench: options.openWorkbench || null
+  })
 }

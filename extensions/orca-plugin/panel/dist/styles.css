@@ -4,7 +4,7 @@
    ============================================================================ */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* Light Palette — Clean Swiss Technical Instrument */
   --bg-canvas: #F7F8FA;
@@ -58,7 +58,12 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg-canvas: #0F1115;
   --bg-surface: #161920;
   --bg-recessed: #1C2029;
@@ -100,6 +105,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg-canvas: #0F1115;
     --bg-surface: #161920;
     --bg-recessed: #1C2029;
@@ -342,6 +348,7 @@ button, input, textarea, select {
 }
 .sp-chip.tone-ok { background: var(--ok-soft); color: var(--ok); }
 .sp-chip.tone-accent { background: var(--accent-soft); color: var(--accent); }
+.sp-chip.tone-warn { background: var(--warn-soft); color: var(--warn); }
 .sp-chip.tone-danger { background: var(--danger-soft); color: var(--danger); }
 
 .sp-btn-primary,
@@ -385,6 +392,14 @@ button, input, textarea, select {
 .sp-ibtn.sm { width: 22px; height: 22px; }
 .sp-ibtn:hover:not(:disabled) { background: var(--bg-recessed); color: var(--ink-1); }
 .sp-ibtn.is-danger:hover { color: var(--danger); background: var(--danger-soft); }
+.sp-ibtn.is-confirm {
+  width: auto;
+  padding: 0 6px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  font-size: 10.5px;
+}
 
 .sp-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
@@ -534,6 +549,13 @@ button, input, textarea, select {
   white-space: nowrap;
 }
 .sp-row-sub { font-size: 11px; color: var(--ink-2); line-height: 1.35; }
+.sp-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 .sp-row-meta { font-size: 10.5px; color: var(--ink-3); }
 
 .sp-switch-row {
@@ -580,10 +602,18 @@ button, input, textarea, select {
   flex-direction: column;
   gap: 5px;
 }
-.sp-qpct { font-size: 11px; font-weight: 600; }
+.sp-qpct { font-size: 11px; font-weight: 600; flex-shrink: 0; }
 .sp-qpct.tone-ok { color: var(--ok); }
 .sp-qpct.tone-warn { color: var(--warn); }
 .sp-qpct.tone-danger { color: var(--danger); }
+.sp-quota-cd-note {
+  font-size: 10px;
+  color: var(--warn);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .sp-qwins { display: flex; flex-direction: column; gap: 3px; }
 .sp-qwin-row {

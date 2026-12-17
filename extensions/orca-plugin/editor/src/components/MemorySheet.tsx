@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Dialog, Tabs } from 'radix-ui'
 import {
   AlertTriangle,
@@ -53,6 +53,9 @@ export function MemorySheet({
   const [memPath, setMemPath] = useState('')
   const [memLoading, setMemLoading] = useState(false)
   const [memSaving, setMemSaving] = useState(false)
+  const [memClearing, setMemClearing] = useState(false)
+  const [confirmClearMem, setConfirmClearMem] = useState(false)
+  const clearMemTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [scratchData, setScratchData] = useState<any>(null)
   const [scratchLoading, setScratchLoading] = useState(false)
   const [scratchFilter, setScratchFilter] = useState<'all' | 'doc' | 'dir' | 'log'>('all')
@@ -72,6 +75,7 @@ export function MemorySheet({
   const [selectedMem, setSelectedMem] = useState<any>(null)
   const [selectedMemLoading, setSelectedMemLoading] = useState(false)
   const [handoffList, setHandoffList] = useState<any[]>([])
+  const [pullingHandoffId, setPullingHandoffId] = useState<string | null>(null)
 
   useEffect(() => {
     setTab(initialTab)
@@ -210,6 +214,23 @@ export function MemorySheet({
   }
 
   useEffect(() => {
+    setSelectedScratch(null)
+    setSelectedMem(null)
+    setConfirmScratchDel(null)
+    setConfirmClearMem(false)
+    if (clearMemTimerRef.current) {
+      clearTimeout(clearMemTimerRef.current)
+      clearMemTimerRef.current = null
+    }
+  }, [open, threadId])
+
+  useEffect(() => {
+    return () => {
+      if (clearMemTimerRef.current) clearTimeout(clearMemTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
     if (!open) return
     if (tab === 'thread') loadMemory()
     else if (tab === 'artifacts') loadScratch()
@@ -231,6 +252,22 @@ export function MemorySheet({
   }
 
   const clearMemory = async () => {
+    if (memClearing) return
+    if (!confirmClearMem) {
+      setConfirmClearMem(true)
+      if (clearMemTimerRef.current) clearTimeout(clearMemTimerRef.current)
+      clearMemTimerRef.current = setTimeout(() => {
+        setConfirmClearMem(false)
+        clearMemTimerRef.current = null
+      }, 3200)
+      return
+    }
+    if (clearMemTimerRef.current) {
+      clearTimeout(clearMemTimerRef.current)
+      clearMemTimerRef.current = null
+    }
+    setConfirmClearMem(false)
+    setMemClearing(true)
     try {
       const res = await callWorker('supervisor.clearMemory', { threadId }, 10000)
       setMemContent('')
@@ -238,14 +275,19 @@ export function MemorySheet({
       onToast('已清空 memory.md')
     } catch (err: any) {
       onToast(`清空失败：${err?.message || err}`)
+    } finally {
+      setMemClearing(false)
     }
   }
 
   const pullHandoff = async (s: any) => {
+    const sid = String(s.sessionId || s.id || '')
+    if (!sid || pullingHandoffId) return
+    setPullingHandoffId(sid)
     try {
       const res = await callWorker(
         'supervisor.memfwHandoff',
-        { sessionId: s.sessionId || s.id, app: s.app || '', project: s.project || '', title: s.title || '' },
+        { sessionId: sid, app: s.app || '', project: s.project || '', title: s.title || '' },
         15000
       )
       if (res?.snapshot) onSnapshotUpdated(res.snapshot)
@@ -253,6 +295,8 @@ export function MemorySheet({
       onOpenChange(false)
     } catch (err: any) {
       onToast(`导入交接包失败：${err?.message || err}`)
+    } finally {
+      setPullingHandoffId(null)
     }
   }
 
@@ -263,7 +307,7 @@ export function MemorySheet({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fd-sheet-overlay" />
-        <Dialog.Content className="fd-sheet">
+        <Dialog.Content className="fd-sheet" aria-describedby={undefined}>
           <div className="fd-sheet-head">
             <div className="fd-row-gap">
               <BookOpen size={15} />
@@ -301,11 +345,17 @@ export function MemorySheet({
                     placeholder="此处记录当前工单的关键决策、约束与已完成里程碑…"
                   />
                   <div className="fd-sheet-foot">
-                    <button type="button" className="fd-btn-ghost fd-btn-sm is-danger" onClick={clearMemory}>
+                    <button
+                      type="button"
+                      className="fd-btn-ghost fd-btn-sm is-danger"
+                      disabled={memSaving || memClearing || !memContent}
+                      title={confirmClearMem ? '再点一次永久清空当前工单 memory.md' : '清空当前工单 memory.md'}
+                      onClick={clearMemory}
+                    >
                       <Trash2 size={12} />
-                      <span>清空</span>
+                      <span>{memClearing ? '清空中…' : confirmClearMem ? '确认清空？' : '清空'}</span>
                     </button>
-                    <button type="button" className="fd-btn-primary fd-btn-sm" disabled={memSaving} onClick={saveMemory}>
+                    <button type="button" className="fd-btn-primary fd-btn-sm" disabled={memSaving || memClearing} onClick={saveMemory}>
                       <Save size={12} />
                       <span>{memSaving ? '保存中…' : '保存 memory.md'}</span>
                     </button>
@@ -461,6 +511,10 @@ export function MemorySheet({
               </div>
               {eventsLoading ? (
                 <div className="fd-inspector-empty">正在加载事件库…</div>
+              ) : (eventsData?.events || []).length === 0 ? (
+                <div className="fd-inspector-empty">
+                  {worktreeOnly ? '当前锁定仓库暂无事件记录。' : '当前工单暂无事件记录。'}
+                </div>
               ) : (
                 <div className="fd-events-list">
                   {[...(eventsData?.events || [])].reverse().slice(0, 80).map((ev: any) => (
@@ -577,6 +631,7 @@ export function MemorySheet({
                       value={memfwQuery}
                       onChange={(e) => setMemfwQuery(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return
                         if (e.key === 'Enter') searchMemfw(memfwQuery)
                       }}
                     />
@@ -631,23 +686,32 @@ export function MemorySheet({
                         <span className="fd-rail-section-title">跨 App 会话交接 ({handoffList.length})</span>
                       </div>
                       <div className="fd-memfw-list">
-                        {handoffList.map((s: any) => (
-                          <div key={s.sessionId || s.id} className="fd-quota-card">
-                            <div className="fd-quota-head">
-                              <span className="fd-quota-name">{s.title || s.summary || s.sessionId}</span>
-                              <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={() => pullHandoff(s)}>
-                                导入交接
-                              </button>
+                        {handoffList.map((s: any) => {
+                          const sid = String(s.sessionId || s.id || '')
+                          const isPulling = pullingHandoffId === sid
+                          return (
+                            <div key={sid} className="fd-quota-card">
+                              <div className="fd-quota-head">
+                                <span className="fd-quota-name">{s.title || s.summary || s.sessionId}</span>
+                                <button
+                                  type="button"
+                                  className="fd-btn-ghost fd-btn-xs"
+                                  disabled={Boolean(pullingHandoffId)}
+                                  onClick={() => pullHandoff(s)}
+                                >
+                                  {isPulling ? '导入中…' : '导入交接'}
+                                </button>
+                              </div>
+                              <div className="fd-memfw-badges">
+                                <span className="fd-chip-meta">{s.app || 'app'}</span>
+                                {s.project && <span className="fd-chip-meta tone-accent">{s.project}</span>}
+                                {s.turns ? <span className="fd-subtle-meta tnum">{s.turns} 轮</span> : null}
+                                {s.archived && <span className="fd-chip-meta">已归档</span>}
+                                {s.updatedAt && <span className="fd-subtle-meta tnum">{formatRelativeTime(s.updatedAt)}</span>}
+                              </div>
                             </div>
-                            <div className="fd-memfw-badges">
-                              <span className="fd-chip-meta">{s.app || 'app'}</span>
-                              {s.project && <span className="fd-chip-meta tone-accent">{s.project}</span>}
-                              {s.turns ? <span className="fd-subtle-meta tnum">{s.turns} 轮</span> : null}
-                              {s.archived && <span className="fd-chip-meta">已归档</span>}
-                              {s.updatedAt && <span className="fd-subtle-meta tnum">{formatRelativeTime(s.updatedAt)}</span>}
-                            </div>
-                          </div>
-                        ))}
+                          )
+                        })}
                       </div>
                     </>
                   )}

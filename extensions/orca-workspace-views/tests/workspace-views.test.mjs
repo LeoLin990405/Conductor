@@ -18,7 +18,7 @@ import {
   upsertGroup
 } from '../worker/views-store.mjs'
 import { parseGitPorcelainV1 } from '../worker/git-probe.mjs'
-import activateDefault, { activate, buildViewSnapshot } from '../worker/main.mjs'
+import activateDefault, { activate, buildOrcaCliEnv, buildViewSnapshot, resolveOrcaCli } from '../worker/main.mjs'
 
 function makeSampleProjects() {
   return [
@@ -340,4 +340,11 @@ test('orca-plugin.json manifest is valid v2 with required capabilities', () => {
   // buildViewSnapshot smoke check
   const snap = buildViewSnapshot({ projects: makeSampleProjects(), workspaces: [], config: createEmptyConfig() })
   assert.equal(snap.stats.total, 5)
+
+  // P1-8: Orca CLI resolution and enriched PATH
+  const cli = resolveOrcaCli()
+  assert.ok(cli === 'orca' || cli.endsWith('/orca'))
+  const env = buildOrcaCliEnv({ PATH: '/usr/bin' })
+  assert.ok(env.PATH.includes('/opt/homebrew/bin'))
+  assert.ok(env.PATH.includes('/usr/local/bin'))
 })

@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { promisify } from 'node:util'
 import {
   BUILTIN_VIEWS,
@@ -27,6 +29,22 @@ import { createGitProbeCache } from './git-probe.mjs'
 import { openWorkspaceCustomEditor } from './workbench-opener.mjs'
 
 const execFileAsync = promisify(execFile)
+
+const ORCA_CLI_PATH = `/opt/homebrew/bin:/usr/local/bin:${path.join(os.homedir(), '.local', 'bin')}:${path.join(os.homedir(), 'bin')}:/usr/bin:/bin:${process.env.PATH || ''}`
+
+export function resolveOrcaCli() {
+  for (const candidate of ['/opt/homebrew/bin/orca', '/usr/local/bin/orca']) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return 'orca'
+}
+
+export function buildOrcaCliEnv(baseEnv = process.env) {
+  return {
+    ...baseEnv,
+    PATH: ORCA_CLI_PATH
+  }
+}
 
 const REFRESH_INTERVAL_MS = 20_000
 const DEBOUNCE_EVENT_MS = 350
@@ -493,7 +511,10 @@ export default async function activate(orca) {
       return { ok: false, error: `目录不存在: ${resolved}` }
     }
     try {
-      await execFileAsync('orca', ['repo', 'add', resolved, '--json'], { timeout: 10_000 })
+      await execFileAsync(resolveOrcaCli(), ['repo', 'add', '--path', resolved, '--json'], {
+        timeout: 10_000,
+        env: buildOrcaCliEnv()
+      })
       const groupId = String(input?.groupId || '').trim()
       if (groupId && groupId !== '__ungrouped__') {
         const settings = await readSettings()
@@ -565,8 +586,9 @@ export default async function activate(orca) {
     const workspaceId = String(input?.workspaceId || '').trim()
     if (!workspaceId) return { ok: false, error: '缺少 workspaceId' }
     try {
-      await execFileAsync('orca', ['worktree', 'rm', '--worktree', `identity:${workspaceId}`, '--json'], {
-        timeout: 15_000
+      await execFileAsync(resolveOrcaCli(), ['worktree', 'rm', '--worktree', `identity:${workspaceId}`, '--json'], {
+        timeout: 15_000,
+        env: buildOrcaCliEnv()
       })
       const snap = await refreshAndBroadcast({ forceGit: false })
       return { ok: true, snapshot: snap }
@@ -580,8 +602,9 @@ export default async function activate(orca) {
     if (!workspaceId) return { ok: false, error: '缺少 workspaceId' }
     const flag = input?.unread ? '--unread' : '--read'
     try {
-      await execFileAsync('orca', ['worktree', 'set', '--worktree', `identity:${workspaceId}`, flag, '--json'], {
-        timeout: 5000
+      await execFileAsync(resolveOrcaCli(), ['worktree', 'set', '--worktree', `identity:${workspaceId}`, flag, '--json'], {
+        timeout: 5000,
+        env: buildOrcaCliEnv()
       })
       const snap = await refreshAndBroadcast({ forceGit: false })
       return { ok: true, snapshot: snap }

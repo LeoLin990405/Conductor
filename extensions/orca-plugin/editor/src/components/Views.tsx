@@ -63,8 +63,12 @@ export function OverviewView({
                   <div className="fd-board-row-body">
                     <div className="fd-board-row-title">{t.title}</div>
                     <div className="fd-board-row-sub">
-                      <span>{t.worktreeName || '工作区'}</span>
-                      {t.attention?.question && <span>· {t.attention.question}</span>}
+                      <span className="fd-board-row-tag">{t.worktreeName || '工作区'}</span>
+                      {t.attention?.question && (
+                        <span className="fd-board-row-tail" title={t.attention.question}>
+                          · {t.attention.question}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <span className="fd-status-pill tone-danger">{t.stage?.label || '需拍板'}</span>
@@ -81,25 +85,33 @@ export function OverviewView({
             <div className="fd-rail-empty">当前没有正在后台运行的专业 Agent。</div>
           ) : (
             <div className="fd-board-list">
-              {activeWorkers.map((w: any, i: number) => (
-                <button
-                  key={`${w.threadId}-${w.pillKey}-${i}`}
-                  type="button"
-                  className="fd-board-row"
-                  onClick={() => onSelectThread(w.threadId)}
-                >
-                  <Loader2 size={14} className="fd-spin fd-accent-icon" />
-                  <div className="fd-board-row-body">
-                    <div className="fd-board-row-title">{w.title}</div>
-                    <div className="fd-board-row-sub">
-                      <span>{w.threadTitle}</span>
-                      {w.progressTail && <span className="mono">· {String(w.progressTail).slice(-60)}</span>}
+              {activeWorkers.map((w: any, i: number) => {
+                const rawTail = String(w.progressTail || '').trim()
+                const tailText = rawTail.length > 60 ? `…${rawTail.slice(-60)}` : rawTail
+                return (
+                  <button
+                    key={`${w.threadId}-${w.pillKey}-${i}`}
+                    type="button"
+                    className="fd-board-row"
+                    onClick={() => onSelectThread(w.threadId)}
+                  >
+                    <Loader2 size={14} className="fd-spin fd-accent-icon" />
+                    <div className="fd-board-row-body">
+                      <div className="fd-board-row-title">{w.title}</div>
+                      <div className="fd-board-row-sub">
+                        <span className="fd-board-row-tag">{w.threadTitle}</span>
+                        {tailText && (
+                          <span className="fd-board-row-tail mono" title={rawTail}>
+                            · {tailText}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  <AgentBadge agentId={w.agentId} agentLabel={w.agentLabel} vendor={w.vendor} size={12} />
-                  <LiveElapsed startedAt={w.startedAt} />
-                </button>
-              ))}
+                    <AgentBadge agentId={w.agentId} agentLabel={w.agentLabel} vendor={w.vendor} size={12} />
+                    <LiveElapsed startedAt={w.startedAt} />
+                  </button>
+                )
+              })}
               {activeWorkers.length === 0 &&
                 working.map((t) => (
                   <button
@@ -112,8 +124,12 @@ export function OverviewView({
                     <div className="fd-board-row-body">
                       <div className="fd-board-row-title">{t.title || '协作工单'}</div>
                       <div className="fd-board-row-sub">
-                        <span>{t.worktreeName || '工作区'}</span>
-                        {t.stage?.actionHint && <span>· {t.stage.actionHint}</span>}
+                        <span className="fd-board-row-tag">{t.worktreeName || '工作区'}</span>
+                        {t.stage?.actionHint && (
+                          <span className="fd-board-row-tail" title={t.stage.actionHint}>
+                            · {t.stage.actionHint}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <span className="fd-status-pill tone-accent">{t.stage?.label || '调度中'}</span>
@@ -180,26 +196,32 @@ export function ExecutionView({
           />
         </div>
 
-        <div className="fd-board-list">
-          {filtered.map((t) => (
-            <button key={t.id} type="button" className="fd-board-row" onClick={() => onSelectThread(t.id)}>
-              <span
-                className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : 'tone-ok'}`}
-              />
-              <div className="fd-board-row-body">
-                <div className="fd-board-row-title">{t.title || '新协作对话'}</div>
-                <div className="fd-board-row-sub">
-                  <FolderGit2 size={11} />
-                  <span>{t.worktreeName || '活跃工作区'}</span>
-                  <span className="tnum">· {Math.ceil((t.messageCount || 0) / 2)} 轮</span>
-                  <span>· {formatRelativeTime(t.updatedAt)}</span>
+        {filtered.length === 0 ? (
+          <div className="fd-rail-empty">
+            {threads.length === 0 ? '暂无协作工单。' : '当前筛选条件下无匹配工单。'}
+          </div>
+        ) : (
+          <div className="fd-board-list">
+            {filtered.map((t) => (
+              <button key={t.id} type="button" className="fd-board-row" onClick={() => onSelectThread(t.id)}>
+                <span
+                  className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : 'tone-ok'}`}
+                />
+                <div className="fd-board-row-body">
+                  <div className="fd-board-row-title">{t.title || '新协作对话'}</div>
+                  <div className="fd-board-row-sub">
+                    <FolderGit2 size={11} />
+                    <span className="fd-board-row-tag">{t.worktreeName || '活跃工作区'}</span>
+                    <span className="tnum">· {Math.ceil((t.messageCount || 0) / 2)} 轮</span>
+                    <span>· {formatRelativeTime(t.updatedAt)}</span>
+                  </div>
                 </div>
-              </div>
-              <span className={`fd-status-pill tone-${t.stage?.tone || 'neutral'}`}>{t.stage?.label || '就绪'}</span>
-              <ArrowUpRight size={13} className="fd-muted-icon" />
-            </button>
-          ))}
-        </div>
+                <span className={`fd-status-pill tone-${t.stage?.tone || 'neutral'}`}>{t.stage?.label || '就绪'}</span>
+                <ArrowUpRight size={13} className="fd-muted-icon" />
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

@@ -625,7 +625,7 @@ export default function App() {
                 {filteredClis.length === 0 ? (
                   <div className="empty-inline">{cliChecking ? '正在扫描本机 CLI…' : '当前筛选无匹配 CLI'}</div>
                 ) : (
-                  filteredClis
+                  [...filteredClis]
                     .sort((a, b) => Number(Boolean(b.outdated)) - Number(Boolean(a.outdated)))
                     .map((item) => {
                       const runInfo = runMap.get(item.id)
@@ -758,19 +758,29 @@ export default function App() {
                   {searching ? (
                     <div className="empty-inline">正在检索并脱敏…</div>
                   ) : searchRes ? (
-                    <div className="flat-list">
-                      {[...(searchRes.memoryHits || []), ...(searchRes.convHits || []), ...(searchRes.orcaHits || [])]
-                        .slice(0, 20)
-                        .map((h: any, idx: number) => (
-                          <div key={idx} className="flat-row static">
-                            <div className="flat-row-top">
-                              <span className="flat-row-title">{h.title || h.project || h.session_id || '命中'}</span>
-                              <span className="mono ch-tag">{h.source || h.app || 'memfw'}</span>
+                    (() => {
+                      const allHits = [
+                        ...(searchRes.memoryHits || []),
+                        ...(searchRes.convHits || []),
+                        ...(searchRes.orcaHits || [])
+                      ]
+                      if (allHits.length === 0) {
+                        return <div className="empty-inline">未找到匹配结果，可尝试更短的关键词</div>
+                      }
+                      return (
+                        <div className="flat-list">
+                          {allHits.slice(0, 20).map((h: any, idx: number) => (
+                            <div key={idx} className="flat-row static">
+                              <div className="flat-row-top">
+                                <span className="flat-row-title">{h.title || h.project || h.session_id || '命中'}</span>
+                                <span className="mono ch-tag">{h.source || h.app || 'memfw'}</span>
+                              </div>
+                              <div className="flat-row-sub">{(h.snippet || h.summary || h.text || '').slice(0, 100)}</div>
                             </div>
-                            <div className="flat-row-sub">{(h.snippet || h.summary || h.text || '').slice(0, 100)}</div>
-                          </div>
-                        ))}
-                    </div>
+                          ))}
+                        </div>
+                      )
+                    })()
                   ) : (
                     <div className="empty-inline">输入关键词回车即可双源检索</div>
                   )}

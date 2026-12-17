@@ -313,12 +313,18 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (document.activeElement as HTMLElement | null)?.tagName
       const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      const hasOpenDialog = Boolean(memoryOpenRef.current || document.querySelector('[role="dialog"]'))
+      const hasOpenOverlay = Boolean(
+        hasOpenDialog || document.querySelector('[data-radix-popper-content-wrapper]')
+      )
       if ((e.metaKey || e.ctrlKey) && (e.key === '.' || e.key === '\\')) {
+        if (hasOpenDialog) return
         e.preventDefault()
         setShowRail((v) => !v)
         return
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (hasOpenDialog) return
         e.preventDefault()
         setShowRail(true)
         setRailTab('tasks')
@@ -329,7 +335,7 @@ export default function App() {
         }, 40)
         return
       }
-      if (e.key === 'Escape' && !memoryOpenRef.current && !inEditable) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !hasOpenOverlay && !inEditable) {
         setShowRail(false)
       }
     }
@@ -751,19 +757,31 @@ export default function App() {
               onProbeFleet={handleProbeFleet}
               probingFleet={probingFleet}
               onDistillExperience={async () => {
-                const res = await callWorker('supervisor.distillExperience', {}, 20000)
-                if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
-                toast(res?.ok ? '已完成编排经验提炼' : res?.error || '样本不足')
+                try {
+                  const res = await callWorker('supervisor.distillExperience', {}, 20000)
+                  if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+                  toast(res?.ok ? '已完成编排经验提炼' : res?.error || '样本不足')
+                } catch (err: any) {
+                  toast(`经验提炼失败：${err?.message || err}`)
+                }
               }}
               onPromoteRule={async (ruleId) => {
-                const res = await callWorker('supervisor.promoteRule', { ruleId, syncToMemfw: true }, 12000)
-                if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
-                toast('规则已晋升并同步 memfw')
+                try {
+                  const res = await callWorker('supervisor.promoteRule', { ruleId, syncToMemfw: true }, 12000)
+                  if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+                  toast(res?.ok === false ? res?.error || '晋升规则失败' : '规则已晋升并同步 memfw')
+                } catch (err: any) {
+                  toast(`晋升规则失败：${err?.message || err}`)
+                }
               }}
               onRejectRule={async (ruleId) => {
-                const res = await callWorker('supervisor.rejectRule', { ruleId }, 10000)
-                if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
-                toast('规则已退役')
+                try {
+                  const res = await callWorker('supervisor.rejectRule', { ruleId }, 10000)
+                  if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+                  toast(res?.ok === false ? res?.error || '退役规则失败' : '规则已退役')
+                } catch (err: any) {
+                  toast(`退役规则失败：${err?.message || err}`)
+                }
               }}
               onJumpToLogMatch={async (match) => {
                 const key = match.msgId && match.pillKey ? `${match.msgId}:${match.pillKey}` : match.jobId || null

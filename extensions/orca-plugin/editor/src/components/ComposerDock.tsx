@@ -77,6 +77,8 @@ export function ComposerDock({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
+      if (document.querySelector('[role="dialog"]')) return
       const tag = (document.activeElement as HTMLElement | null)?.tagName
       if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
         if (taRef.current && !taRef.current.disabled) {
@@ -96,6 +98,8 @@ export function ComposerDock({
   const activeThread = snap.activeThread
   const isPinned = Boolean(activeThread?.worktreePath && (activeThread?.messages?.length || 0) > 0)
   const worktrees = snap.worktrees || []
+  const hasWorktreeOption = worktree === 'active' || worktrees.some((w: any) => `id:${w.id}` === worktree)
+  const fallbackWorktreeLabel = activeThread?.worktreeName || worktree.replace(/^(id:|path:)/, '')
   const hosts = snap.fleet?.hosts || []
   const brains = snap.brains || [{ id: 'deepseek-flash', label: 'DeepSeek-1214 (快·省)' }]
   const curConfirm = snap.policy?.confirmBeforeDispatch || 'writes'
@@ -161,12 +165,17 @@ export function ComposerDock({
             <div className={`fd-control-chip${isPinned ? ' is-pinned' : ''}`} title={isPinned ? '本对话已锁定到该仓库工作树，防项目漂移' : '选择目标仓库工作树'}>
               {isPinned ? <Lock size={11} /> : <FolderGit2 size={11} />}
               <select
-                className="fd-chip-select"
+                className="fd-chip-select fd-chip-select--wt"
                 value={worktree}
                 disabled={isPinned}
                 onChange={(e) => onWorktreeChange(e.target.value)}
               >
                 <option value="active">当前工作区</option>
+                {!hasWorktreeOption && worktree && (
+                  <option value={worktree}>
+                    {isPinned ? `锁定: ${fallbackWorktreeLabel}` : fallbackWorktreeLabel}
+                  </option>
+                )}
                 {worktrees.map((w: any) => (
                   <option key={w.id} value={`id:${w.id}`}>
                     {isPinned ? `锁定: ${w.displayName || w.name}` : w.displayName || w.name}
@@ -177,7 +186,7 @@ export function ComposerDock({
 
             <div className="fd-control-chip" title="选择执行主机（本机或已授权 Homelab 节点）">
               <Server size={11} />
-              <select className="fd-chip-select" value={targetHost} onChange={(e) => onTargetHostChange(e.target.value)}>
+              <select className="fd-chip-select fd-chip-select--host" value={targetHost} onChange={(e) => onTargetHostChange(e.target.value)}>
                 {hosts.map((h) => (
                   <option key={h.id} value={h.id}>
                     {h.isLocal ? `本机 ${h.id}` : h.label || h.id}
@@ -189,7 +198,7 @@ export function ComposerDock({
 
             <div className="fd-control-chip" title="选择主管推理大脑">
               <Cpu size={11} />
-              <select className="fd-chip-select" value={brainId} onChange={(e) => onBrainIdChange(e.target.value)}>
+              <select className="fd-chip-select fd-chip-select--brain" value={brainId} onChange={(e) => onBrainIdChange(e.target.value)}>
                 {brains.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.label}

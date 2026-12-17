@@ -110,6 +110,10 @@ function TasksPanel({
   const detail = detailState?.data || null
 
   useEffect(() => {
+    setRawLineFilter('')
+  }, [selKey])
+
+  useEffect(() => {
     if (selectedJob && selKey && !detailState) {
       onLoadStepDetail({
         msgId: selectedJob.turnId || null,
@@ -187,6 +191,7 @@ function TasksPanel({
               if (!e.target.value.trim()) setLogSearchRes(null)
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
               if (e.key === 'Enter') {
                 e.preventDefault()
                 runLogSearch()
@@ -440,7 +445,7 @@ function TasksPanel({
           </div>
 
           <div className="fd-inspector-body">
-            {!detailState || detailState.loading ? (
+            {!detailState || (detailState.loading && !detail) ? (
               <div className="fd-inspector-empty">正在按需加载任务详情…</div>
             ) : detailState.error && !detail ? (
               <div className="fd-err-banner">详情加载失败：{detailState.error}</div>
@@ -544,7 +549,7 @@ function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
     <div className="fd-rail-scroll">
       <div className="fd-rail-section-head">
         <span className="fd-rail-section-title">CodexBar 实时额度池 ({active.length})</span>
-        <span className="fd-subtle-meta">红线 ≤{snap.policy?.quotaHardStopPct ?? 95}%</span>
+        <span className="fd-subtle-meta">已用≥{snap.policy?.quotaHardStopPct ?? 95}%熔断</span>
       </div>
       {breaker.tripped && <div className="fd-err-banner">额度熔断：{breaker.reason || '已触发'}</div>}
       <div className="fd-quota-list">
@@ -574,6 +579,11 @@ function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
                   {!a.available ? offlineLabel : rem !== null ? `${rem}%` : '就绪'}
                 </span>
               </div>
+              {cd && (
+                <div className="fd-quota-cd-note" title={cd.reason || undefined}>
+                  近10分故障 {cd.count} 次 · 派发降权{cd.reason ? ` · ${cd.reason}` : ''}
+                </div>
+              )}
               {wins.length > 0 ? (
                 <div className="fd-quota-wins">
                   {wins.slice(0, 4).map((w: any, wi: number) => {
@@ -688,6 +698,7 @@ function RolesPanel({
                     }
                   }}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return
                     if (e.key === 'Enter') {
                       ;(e.target as HTMLInputElement).blur()
                     }

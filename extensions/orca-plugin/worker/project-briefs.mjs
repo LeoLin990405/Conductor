@@ -165,7 +165,7 @@ export function matchProjectForWorktreePath(worktreePath, storePath = PROJECT_HU
   for (const p of projects) {
     for (const rp of p.repoPaths || []) {
       const nrp = normalizePath(rp)
-      if (nrp && (norm === nrp || norm.startsWith(nrp))) {
+      if (nrp && (norm === nrp || norm.startsWith(`${nrp}/`))) {
         return p
       }
     }

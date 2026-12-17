@@ -243,6 +243,21 @@ function loadThreadsSync(storePath) {
               msg.status = 'error'
               msg.error = msg.error || '插件重启，上轮后台执行已中断（可点「重试本轮」继续）'
             }
+            if (
+              msg.role === 'assistant' &&
+              (msg.status === 'awaiting_dispatch' || (msg.dispatchApproval && !msg.dispatchApproval.resolvedAt))
+            ) {
+              if (msg.dispatchApproval && !msg.dispatchApproval.resolvedAt) {
+                msg.dispatchApproval.resolvedAt = Date.now()
+                msg.dispatchApproval.decision = msg.dispatchApproval.decision || 'expired'
+                msg.dispatchApproval.status = 'expired'
+              }
+              if (msg.status === 'awaiting_dispatch') {
+                msg.status = 'error'
+                msg.error = msg.error || '插件重启，待确认的派发方案已失效（可点「重试本轮」重新规划）'
+                msg.finishedAt = msg.finishedAt || Date.now()
+              }
+            }
             for (const d of msg?.delegations || []) {
               if (d.status === 'working' || d.status === 'pending') {
                 d.status = 'cancelled'
@@ -847,22 +862,23 @@ function slimDelegationForTransport(d, { isRecentMsg = false } = {}) {
 
 function slimDispatchApprovalForTransport(ap) {
   if (!ap || typeof ap !== 'object') return ap
-  const settled = ap.status && ap.status !== 'pending'
+  const settled = Boolean(ap.resolvedAt || ap.decision || (ap.status && ap.status !== 'pending'))
   if (!settled) return ap
   return {
     id: ap.id,
-    status: ap.status,
+    status: ap.status || ap.decision || 'resolved',
     decision: ap.decision || null,
+    resolvedAt: ap.resolvedAt || null,
     items: (ap.items || []).map((it) => ({
       index: it.index,
       isWorker: Boolean(it.isWorker),
       label: it.label,
       role: it.role,
-      agentId: it.agentId,
-      model: it.model,
-      mode: it.mode,
-      effort: it.effort,
-      context: it.context
+      agentId: it.chosen?.agentId || it.agentId,
+      model: it.chosen?.model ?? it.model,
+      mode: it.chosen?.mode || it.mode,
+      effort: it.chosen?.effort || it.effort,
+      context: it.chosen?.context || it.context
     }))
   }
 }
@@ -1954,11 +1970,14 @@ export function createSupervisorChatManager({
       try {
         const res = await fleetProber()
         fleetState = {
+          ...fleetState,
           ok: Boolean(res?.ok),
           checkedAt: res?.checkedAt || Date.now(),
           elapsedSec: res?.elapsedSec ?? null,
           error: res?.error || null,
-          hosts: Array.isArray(res?.hosts) ? res.hosts : fleetState.hosts
+          hosts: Array.isArray(res?.hosts) ? res.hosts : fleetState.hosts,
+          localHostId: res?.localHostId || fleetState.localHostId,
+          blockedHosts: Array.isArray(res?.blockedHosts) ? res.blockedHosts : fleetState.blockedHosts
         }
       } catch (err) {
         fleetState = {
@@ -3383,7 +3402,7 @@ export function createSupervisorChatManager({
                 command: act.command,
                 cwd: effectiveCwd,
                 timeoutSec: act.timeoutSec,
-                stepIndex: isParallelBatch ? Number(`${step}${idx + 1}`) : step,
+                stepIndex: isParallelBatch ? `${step}_${idx + 1}` : step,
                 turnTag: assistantMsg.id,
                 memoryFile: ws.memoryFile,
                 scratchDir: ws.scratchDir,
@@ -3826,7 +3845,7 @@ export function createSupervisorChatManager({
         const endParsed = parseFreehandAction(rawEnd)
         if (endParsed?.action === 'reply' && endParsed.content) {
           finalReply = endParsed.content
-        } else if (rawEnd && !String(rawEnd).trim().startsWith('{')) {
+        } else if (rawEnd && !String(rawEnd).trim().startsWith('{') && !looksLikeMalformedProtocolOutput(rawEnd)) {
           finalReply = String(rawEnd).trim()
         }
       } catch {
@@ -3883,7 +3902,9 @@ export function createSupervisorChatManager({
       persistAndNotify()
     } finally {
       activeExtenders.delete(thread.id)
-      activeAborts.delete(thread.id)
+      if (!signal || activeAborts.get(thread.id)?.signal === signal) {
+        activeAborts.delete(thread.id)
+      }
       persistAndNotify()
     }
   }
@@ -3955,10 +3976,12 @@ export function createSupervisorChatManager({
       thread.title = clean.slice(0, 32)
     }
 
-    // Resolve any pending Attention card on this thread when the user replies
+    // Resolve any pending Attention card or stale DispatchApproval on this thread when the user replies
+    pendingDispatches.delete(thread.id)
+    let resolvedAttention = false
     for (let i = thread.messages.length - 1; i >= 0; i -= 1) {
       const prev = thread.messages[i]
-      if (prev?.role === 'assistant' && prev.attention && !prev.attention.answeredAt) {
+      if (!resolvedAttention && prev?.role === 'assistant' && prev.attention && !prev.attention.answeredAt) {
         prev.attention.answeredAt = Date.now()
         prev.attention.answer = clean
         if (prev.status === 'awaiting_answer') prev.status = 'done'
@@ -3969,7 +3992,21 @@ export function createSupervisorChatManager({
           type: 'attention.answered',
           payload: { answer: clean.slice(0, 260) }
         })
-        break
+        resolvedAttention = true
+      }
+      if (
+        prev?.role === 'assistant' &&
+        (prev.status === 'awaiting_dispatch' || (prev.dispatchApproval && !prev.dispatchApproval.resolvedAt))
+      ) {
+        if (prev.dispatchApproval && !prev.dispatchApproval.resolvedAt) {
+          prev.dispatchApproval.resolvedAt = Date.now()
+          prev.dispatchApproval.decision = 'superseded'
+          prev.dispatchApproval.status = 'superseded'
+        }
+        if (prev.status === 'awaiting_dispatch') {
+          prev.status = 'cancelled'
+          prev.finishedAt = prev.finishedAt || Date.now()
+        }
       }
     }
 
@@ -4241,35 +4278,51 @@ export function createSupervisorChatManager({
         ? `已从断点续跑（保留 ${preservedDoneCount} 个已完成步骤，跳过重复派发）…`
         : '正从事件库断点续跑…'
 
+    pendingDispatches.delete(th.id)
+    if (lastAsst.dispatchApproval && !lastAsst.dispatchApproval.resolvedAt) {
+      lastAsst.dispatchApproval.resolvedAt = Date.now()
+      lastAsst.dispatchApproval.decision = 'superseded'
+      lastAsst.dispatchApproval.status = 'superseded'
+    }
+
     th.updatedAt = Date.now()
     threads = [th, ...threads.filter((t) => t.id !== th.id)]
 
-    const ac = new AbortController()
-    activeAborts.set(th.id, ac)
-    recordThreadEvent(th.id, {
-      turnId: lastAsst.id,
-      worktreePath: worktreeInfo.path,
-      worktreeName: worktreeInfo.displayName,
-      type: 'turn.started',
-      payload: {
-        userText: String(userText || '').slice(0, 400),
+    const startResumeTurn = async () => {
+      const ac = new AbortController()
+      activeAborts.set(th.id, ac)
+      recordThreadEvent(th.id, {
+        turnId: lastAsst.id,
+        worktreePath: worktreeInfo.path,
+        worktreeName: worktreeInfo.displayName,
+        type: 'turn.started',
+        payload: {
+          userText: String(userText || '').slice(0, 400),
+          brainId: effectiveBrainId,
+          targetHost: effectiveHost,
+          mode: 'resume',
+          resumeCount: lastAsst.resumeCount,
+          preservedCompletedSteps: preservedDoneCount,
+          reanchoredRepo: !sameRepo
+        }
+      })
+      persistAndNotify()
+
+      await runTurnInBackground(th, userText, lastAsst, {
+        worktreeInfo,
         brainId: effectiveBrainId,
         targetHost: effectiveHost,
-        mode: 'resume',
-        resumeCount: lastAsst.resumeCount,
-        preservedCompletedSteps: preservedDoneCount,
-        reanchoredRepo: !sameRepo
-      }
-    })
-    persistAndNotify()
+        signal: ac.signal,
+        resumeFromBreakpoint: true
+      })
+    }
 
-    void runTurnInBackground(th, userText, lastAsst, {
-      worktreeInfo,
-      brainId: effectiveBrainId,
-      targetHost: effectiveHost,
-      signal: ac.signal,
-      resumeFromBreakpoint: true
-    })
+    if (isThreadAsyncEnabled(th)) {
+      persistAndNotify()
+      void enqueueThreadBrainTurn(th.id, startResumeTurn)
+    } else {
+      void startResumeTurn()
+    }
 
     return { ok: true, threadId: th.id, messageId: lastAsst.id, resumed: true, preservedDoneCount, snapshot: getSnapshot(th.id) }
   }
@@ -4607,24 +4660,34 @@ export function createSupervisorChatManager({
     if (pending.assistantMsg.dispatchApproval) {
       pending.assistantMsg.dispatchApproval.resolvedAt = Date.now()
       pending.assistantMsg.dispatchApproval.decision = 'approved'
+      pending.assistantMsg.dispatchApproval.status = 'approved'
     }
     pending.assistantMsg.status = 'delegating'
     pending.thread.updatedAt = Date.now()
 
-    const ac = new AbortController()
-    activeAborts.set(pending.thread.id, ac)
-    persistAndNotify()
+    const startConfirmedTurn = async () => {
+      const ac = new AbortController()
+      activeAborts.set(pending.thread.id, ac)
+      persistAndNotify()
 
-    void runTurnInBackground(pending.thread, pending.userText, pending.assistantMsg, {
-      worktreeInfo: pending.worktreeInfo,
-      brainId: pending.brainId,
-      targetHost: pending.targetHost,
-      signal: ac.signal,
-      resumeState: {
-        ...pending,
-        approvedBashActions
-      }
-    })
+      await runTurnInBackground(pending.thread, pending.userText, pending.assistantMsg, {
+        worktreeInfo: pending.worktreeInfo,
+        brainId: pending.brainId,
+        targetHost: pending.targetHost,
+        signal: ac.signal,
+        resumeState: {
+          ...pending,
+          approvedBashActions
+        }
+      })
+    }
+
+    if (isThreadAsyncEnabled(pending.thread)) {
+      persistAndNotify()
+      void enqueueThreadBrainTurn(pending.thread.id, startConfirmedTurn)
+    } else {
+      void startConfirmedTurn()
+    }
 
     return { ok: true, threadId: pending.thread.id, snapshot: getSnapshot(pending.thread.id) }
   }
@@ -4640,6 +4703,7 @@ export function createSupervisorChatManager({
           if (m.dispatchApproval) {
             m.dispatchApproval.resolvedAt = Date.now()
             m.dispatchApproval.decision = 'rejected'
+            m.dispatchApproval.status = 'rejected'
           }
           m.status = 'cancelled'
           m.finishedAt = Date.now()

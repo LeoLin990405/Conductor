@@ -4,7 +4,7 @@
    ============================================================================ */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* Light Palette — Clean Swiss Technical Instrument */
   --bg-canvas: #F7F8FA;
@@ -58,7 +58,12 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg-canvas: #0F1115;
   --bg-surface: #161920;
   --bg-recessed: #1C2029;
@@ -100,6 +105,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg-canvas: #0F1115;
     --bg-surface: #161920;
     --bg-recessed: #1C2029;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Dialog, Switch, Tabs, Tooltip } from 'radix-ui'
 import {
   AlertCircle,
@@ -72,7 +72,15 @@ export default function App() {
   const [schedGoal, setSchedGoal] = useState('')
   const [schedKind, setSchedKind] = useState<'interval' | 'daily'>('interval')
   const [schedValue, setSchedValue] = useState('60')
+  const [confirmSchedDel, setConfirmSchedDel] = useState<string | null>(null)
+  const schedDelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [toasts, setToasts] = useState<{ id: number; text: string; err?: boolean }[]>([])
+
+  useEffect(() => {
+    return () => {
+      if (schedDelTimerRef.current) clearTimeout(schedDelTimerRef.current)
+    }
+  }, [])
 
   const toast = useCallback((text: string, err = false) => {
     const id = Date.now() + Math.random()
@@ -278,7 +286,11 @@ export default function App() {
                           <span className="sp-row-title">{t.title || '待决工单'}</span>
                           <span className="sp-chip tone-danger">{t.stage?.label || '待处理'}</span>
                         </div>
-                        {t.attention?.question && <div className="sp-row-sub">{t.attention.question.slice(0, 88)}</div>}
+                        {t.attention?.question && (
+                          <div className="sp-row-sub sp-clamp-2" title={t.attention.question}>
+                            {t.attention.question}
+                          </div>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -299,6 +311,7 @@ export default function App() {
                     disabled={sending}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return
                       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                         e.preventDefault()
                         sendQuickTask()
@@ -367,9 +380,13 @@ export default function App() {
                     className="sp-switch"
                     checked={!paused}
                     onCheckedChange={async () => {
-                      const res = await callWorker('super.togglePause', {}, 10000)
-                      await refreshAll(false)
-                      toast(res?.autoPaused ? '已暂停自动调度' : '已恢复自动调度')
+                      try {
+                        const res = await callWorker('super.togglePause', {}, 10000)
+                        await refreshAll(false)
+                        toast(res?.autoPaused ? '已暂停自动调度' : '已恢复自动调度')
+                      } catch (err: any) {
+                        toast(`切换自动调度失败：${err?.message || err}`, true)
+                      }
                     }}
                   >
                     <Switch.Thumb className="sp-switch-thumb" />
@@ -385,8 +402,13 @@ export default function App() {
                     className="sp-switch"
                     checked={Boolean(blurt.enabled)}
                     onCheckedChange={async (checked) => {
-                      await callWorker('sched.blurtConfig', { enabled: checked })
-                      refreshAll(false)
+                      try {
+                        await callWorker('sched.blurtConfig', { enabled: checked })
+                        await refreshAll(false)
+                        toast(checked ? '已开启 Blurt 自动接单' : '已关闭 Blurt 自动接单')
+                      } catch (err: any) {
+                        toast(`更新 Blurt 配置失败：${err?.message || err}`, true)
+                      }
                     }}
                   >
                     <Switch.Thumb className="sp-switch-thumb" />
@@ -405,51 +427,82 @@ export default function App() {
                   <div className="sp-inline-empty">暂无定时任务</div>
                 ) : (
                   <div className="sp-list">
-                    {schedules.map((sc: any) => (
-                      <div key={sc.id} className="sp-row is-static">
-                        <div className="sp-row-top">
-                          <span className="sp-row-title">{sc.goal || sc.id}</span>
-                          <div className="sp-inline-acts">
-                            <button
-                              type="button"
-                              className="sp-ibtn sm"
-                              title="立即执行"
-                              onClick={async () => {
-                                await callWorker('sched.runNow', { id: sc.id })
-                                toast('已触发定时任务')
-                                refreshAll(false)
-                              }}
-                            >
-                              <Play size={11} />
-                            </button>
-                            <Switch.Root
-                              className="sp-switch sm"
-                              checked={Boolean(sc.enabled)}
-                              onCheckedChange={async (checked) => {
-                                await callWorker('sched.toggle', { id: sc.id, enabled: checked })
-                                refreshAll(false)
-                              }}
-                            >
-                              <Switch.Thumb className="sp-switch-thumb" />
-                            </Switch.Root>
-                            <button
-                              type="button"
-                              className="sp-ibtn sm is-danger"
-                              title="删除"
-                              onClick={async () => {
-                                await callWorker('sched.delete', { id: sc.id })
-                                refreshAll(false)
-                              }}
-                            >
-                              <Trash2 size={11} />
-                            </button>
+                    {schedules.map((sc: any) => {
+                      const isConfirmDel = confirmSchedDel === sc.id
+                      return (
+                        <div key={sc.id} className="sp-row is-static">
+                          <div className="sp-row-top">
+                            <span className="sp-row-title">{sc.goal || sc.id}</span>
+                            <div className="sp-inline-acts">
+                              <button
+                                type="button"
+                                className="sp-ibtn sm"
+                                title="立即执行"
+                                onClick={async () => {
+                                  try {
+                                    await callWorker('sched.runNow', { id: sc.id })
+                                    toast('已触发定时任务')
+                                    refreshAll(false)
+                                  } catch (err: any) {
+                                    toast(`触发失败：${err?.message || err}`, true)
+                                  }
+                                }}
+                              >
+                                <Play size={11} />
+                              </button>
+                              <Switch.Root
+                                className="sp-switch sm"
+                                checked={Boolean(sc.enabled)}
+                                onCheckedChange={async (checked) => {
+                                  try {
+                                    await callWorker('sched.toggle', { id: sc.id, enabled: checked })
+                                    refreshAll(false)
+                                  } catch (err: any) {
+                                    toast(`切换任务失败：${err?.message || err}`, true)
+                                  }
+                                }}
+                              >
+                                <Switch.Thumb className="sp-switch-thumb" />
+                              </Switch.Root>
+                              <button
+                                type="button"
+                                className={`sp-ibtn sm is-danger${isConfirmDel ? ' is-confirm' : ''}`}
+                                title={isConfirmDel ? '再点一次确认删除定时任务' : '删除定时任务'}
+                                onClick={async () => {
+                                  if (confirmSchedDel !== sc.id) {
+                                    setConfirmSchedDel(sc.id)
+                                    if (schedDelTimerRef.current) clearTimeout(schedDelTimerRef.current)
+                                    schedDelTimerRef.current = setTimeout(() => {
+                                      setConfirmSchedDel((cur) => (cur === sc.id ? null : cur))
+                                      schedDelTimerRef.current = null
+                                    }, 3200)
+                                    return
+                                  }
+                                  if (schedDelTimerRef.current) {
+                                    clearTimeout(schedDelTimerRef.current)
+                                    schedDelTimerRef.current = null
+                                  }
+                                  setConfirmSchedDel(null)
+                                  try {
+                                    await callWorker('sched.delete', { id: sc.id })
+                                    toast('已删除定时任务')
+                                    refreshAll(false)
+                                  } catch (err: any) {
+                                    toast(`删除失败：${err?.message || err}`, true)
+                                  }
+                                }}
+                              >
+                                <Trash2 size={11} />
+                                {isConfirmDel && <span>删？</span>}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="sp-row-meta mono">
+                            {sc.kind === 'daily' ? `每日 ${sc.timeOfDay}` : `每 ${sc.intervalMinutes} 分钟`}
                           </div>
                         </div>
-                        <div className="sp-row-meta mono">
-                          {sc.kind === 'daily' ? `每日 ${sc.timeOfDay}` : `每 ${sc.intervalMinutes} 分钟`}
-                        </div>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
               </section>
@@ -470,8 +523,13 @@ export default function App() {
                               className="sp-ibtn sm"
                               title="重试"
                               onClick={async () => {
-                                await callWorker('sched.retryBlurt', { uid: it.uid })
-                                refreshAll(false)
+                                try {
+                                  await callWorker('sched.retryBlurt', { uid: it.uid })
+                                  toast('已重新入队')
+                                  refreshAll(false)
+                                } catch (err: any) {
+                                  toast(`重试失败：${err?.message || err}`, true)
+                                }
                               }}
                             >
                               <RotateCcw size={11} />
@@ -481,15 +539,21 @@ export default function App() {
                               className="sp-ibtn sm"
                               title="忽略"
                               onClick={async () => {
-                                await callWorker('sched.dismissBlurt', { uid: it.uid })
-                                refreshAll(false)
+                                try {
+                                  await callWorker('sched.dismissBlurt', { uid: it.uid })
+                                  refreshAll(false)
+                                } catch (err: any) {
+                                  toast(`忽略失败：${err?.message || err}`, true)
+                                }
                               }}
                             >
                               <X size={11} />
                             </button>
                           </div>
                         </div>
-                        <div className="sp-row-sub">{(it.error || '派发失败').slice(0, 64)}</div>
+                        <div className="sp-row-sub sp-clamp-2" title={it.error || '派发失败'}>
+                          {it.error || '派发失败'}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -517,7 +581,7 @@ export default function App() {
                   <span className="sp-sec-title">
                     <Cpu size={12} /> 额度池 ({readyCount}/{roster.length})
                   </span>
-                  <span className="sp-meta-txt mono">红线 ≤{policy.quotaHardStopPct ?? 95}%</span>
+                  <span className="sp-meta-txt mono">已用≥{policy.quotaHardStopPct ?? 95}%熔断</span>
                 </div>
                 <div className="sp-list">
                   {[...roster]
@@ -525,16 +589,31 @@ export default function App() {
                     .map((a: any) => {
                       const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : null
                       const wins: any[] = Array.isArray(a.quotaWindows) ? a.quotaWindows : []
-                      const tone = a.depleted ? 'danger' : rem !== null && rem <= 20 ? 'warn' : 'ok'
+                      const cd = s.infraCooldowns?.[String(a.id || '').toLowerCase()]
+                      const cdMins = cd ? Math.max(1, Math.ceil(Number(cd.remainingSec || 60) / 60)) : 0
+                      const tone = a.depleted ? 'danger' : cd || (rem !== null && rem <= 20) ? 'warn' : 'ok'
                       return (
                         <div key={a.id} className="sp-quota-card">
                           <div className="sp-row-top">
                             <VendorIcon agentId={a.id} vendor={a.vendor} size={13} />
                             <span className="sp-row-title">{a.label}</span>
+                            {cd && (
+                              <span
+                                className="sp-chip tone-warn"
+                                title={`近 10 分钟基础故障 ${cd.count} 次（剩余冷却约 ${cdMins} 分钟，派发自动降权）${cd.reason ? `：${cd.reason}` : ''}`}
+                              >
+                                冷却 {cdMins}m
+                              </span>
+                            )}
                             <span className={`sp-qpct tone-${tone} mono tnum`}>
                               {rem !== null ? `${rem}%` : '可用'}
                             </span>
                           </div>
+                          {cd && (
+                            <div className="sp-quota-cd-note" title={cd.reason || undefined}>
+                              近10分故障 {cd.count} 次 · 派发降权{cd.reason ? ` · ${cd.reason}` : ''}
+                            </div>
+                          )}
                           {wins.length > 0 ? (
                             <div className="sp-qwins">
                               {wins.slice(0, 4).map((w: any, i: number) => {
@@ -607,7 +686,7 @@ export default function App() {
         <Dialog.Root open={addSchedOpen} onOpenChange={setAddSchedOpen}>
           <Dialog.Portal>
             <Dialog.Overlay className="sp-overlay" />
-            <Dialog.Content className="sp-dialog">
+            <Dialog.Content className="sp-dialog" aria-describedby={undefined}>
               <div className="sp-dialog-head">
                 <Dialog.Title className="sp-dialog-title">新建定时任务</Dialog.Title>
                 <Dialog.Close asChild>

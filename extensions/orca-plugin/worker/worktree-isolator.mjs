@@ -7,6 +7,28 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 const DEFAULT_WORKTREES_DIR = path.join(os.homedir(), '.conductor', 'worktrees')
+const repoMergeLocks = new Map()
+
+function resolveRepoLockKey(repoPath) {
+  if (!repoPath) return ''
+  try {
+    return fs.realpathSync(repoPath)
+  } catch {
+    return path.resolve(repoPath)
+  }
+}
+
+function withRepoMergeLock(repoPath, fn) {
+  const key = resolveRepoLockKey(repoPath)
+  if (!key) return fn()
+  const prev = repoMergeLocks.get(key) || Promise.resolve()
+  const run = prev.catch(() => {}).then(() => fn())
+  const tail = run.catch(() => {}).finally(() => {
+    if (repoMergeLocks.get(key) === tail) repoMergeLocks.delete(key)
+  })
+  repoMergeLocks.set(key, tail)
+  return run
+}
 
 function sanitizeToken(raw, maxLen = 32) {
   return String(raw || 'wt').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxLen) || 'wt'
@@ -108,28 +130,53 @@ export async function mergeAndCleanupIsolatedWorktree({
       .filter((l) => l.length >= 4 && !isWorkbenchNoise(l.slice(3).trim()))
     if (dirtyFiles.length > 0) {
       await execFileAsync('git', ['-C', worktreePath, 'add', '-A'], { timeout: 5000 })
-      await execFileAsync(
+      // Unstage any workbench noise (.orca/, *.superagent, *.memhub) that co-exists with real edits
+      try {
+        const { stdout: stagedOut } = await execFileAsync(
+          'git',
+          ['-C', worktreePath, 'diff', '--cached', '--name-only', '-z'],
+          { timeout: 4000 }
+        )
+        const noisePaths = String(stagedOut || '')
+          .split('\0')
+          .filter((p) => p && isWorkbenchNoise(p))
+        if (noisePaths.length > 0) {
+          await execFileAsync('git', ['-C', worktreePath, 'reset', '-q', 'HEAD', '--', ...noisePaths], { timeout: 5000 })
+        }
+      } catch {
+        // best-effort unstage noise
+      }
+      const { stdout: remainingStaged } = await execFileAsync(
         'git',
-        [
-          '-C',
-          worktreePath,
-          '-c',
-          'user.name=Conductor Super-Agent',
-          '-c',
-          'user.email=super-agent@local',
-          'commit',
-          '-m',
-          commitMessage
-        ],
-        { timeout: 10000 }
+        ['-C', worktreePath, 'diff', '--cached', '--name-only'],
+        { timeout: 4000 }
       )
+      if (String(remainingStaged || '').trim()) {
+        await execFileAsync(
+          'git',
+          [
+            '-C',
+            worktreePath,
+            '-c',
+            'user.name=Conductor Super-Agent',
+            '-c',
+            'user.email=super-agent@local',
+            'commit',
+            '-m',
+            commitMessage
+          ],
+          { timeout: 10000 }
+        )
+      }
     }
 
     // 2. Check whether the isolated branch actually has new commits vs baseSha
     const { stdout: branchHeadOut } = await execFileAsync('git', ['-C', worktreePath, 'rev-parse', 'HEAD'], { timeout: 3000 })
     const branchHead = String(branchHeadOut || '').trim()
     if (baseSha && branchHead === baseSha) {
-      await cleanupIsolatedWorktree({ repoPath, worktreePath, branchName, keepBranch: false })
+      await withRepoMergeLock(repoPath, () =>
+        cleanupIsolatedWorktree({ repoPath, worktreePath, branchName, keepBranch: false })
+      )
       return { ok: true, merged: false, noChanges: true, changedFiles: [] }
     }
 
@@ -152,44 +199,68 @@ export async function mergeAndCleanupIsolatedWorktree({
       }
     }
 
-    // 3. Merge temp branch cleanly back into main worktree; on conflict, abort cleanly & keep branch intact!
-    try {
-      await execFileAsync(
-        'git',
-        [
-          '-C',
-          repoPath,
-          '-c',
-          'user.name=Conductor Super-Agent',
-          '-c',
-          'user.email=super-agent@local',
-          'merge',
-          '--no-ff',
-          '--no-edit',
-          branchName
-        ],
-        { timeout: 15000 }
-      )
-    } catch (mergeErr) {
+    // 3. Serialize merge + cleanup per repository so concurrent batches never race on .git/index.lock
+    return await withRepoMergeLock(repoPath, async () => {
       try {
-        await execFileAsync('git', ['-C', repoPath, 'merge', '--abort'], { timeout: 5000 })
-      } catch {
-        // ignore
+        await execFileAsync(
+          'git',
+          [
+            '-C',
+            repoPath,
+            '-c',
+            'user.name=Conductor Super-Agent',
+            '-c',
+            'user.email=super-agent@local',
+            'merge',
+            '--no-ff',
+            '--no-edit',
+            branchName
+          ],
+          { timeout: 15000 }
+        )
+      } catch (mergeErr) {
+        let hasMergeHead = false
+        try {
+          await execFileAsync('git', ['-C', repoPath, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'], { timeout: 3000 })
+          hasMergeHead = true
+        } catch {
+          hasMergeHead = false
+        }
+        if (hasMergeHead) {
+          try {
+            await execFileAsync('git', ['-C', repoPath, 'merge', '--abort'], { timeout: 5000 })
+          } catch {
+            // ignore
+          }
+        }
+        // Keep the temp branch intact for inspection, and remove the clean worktree dir so mounts never leak
+        await cleanupIsolatedWorktree({ repoPath, worktreePath, branchName, keepBranch: true })
+        if (hasMergeHead) {
+          return {
+            ok: false,
+            merged: false,
+            conflict: true,
+            branchName,
+            worktreePath,
+            changedFiles,
+            error: `并行分支 ${branchName} 合并冲突，已自动中止合并并保留该分支供人工确认（主工作区未被污染）。`
+          }
+        }
+        const detail = String(mergeErr?.stderr || mergeErr?.message || mergeErr).replace(/\s+/g, ' ').trim().slice(0, 200)
+        return {
+          ok: false,
+          merged: false,
+          conflict: false,
+          branchName,
+          worktreePath,
+          changedFiles,
+          error: `并行分支 ${branchName} 合并失败（已保留该分支，未污染主工作区）：${detail}`
+        }
       }
-      // Keep the temp branch intact for user inspection, only remove the worktree dir if clean
-      return {
-        ok: false,
-        merged: false,
-        conflict: true,
-        branchName,
-        worktreePath,
-        changedFiles,
-        error: `并行分支 ${branchName} 合并冲突，已自动中止合并并保留该分支供人工确认（主工作区未被污染）。`
-      }
-    }
 
-    await cleanupIsolatedWorktree({ repoPath, worktreePath, branchName, keepBranch: false })
-    return { ok: true, merged: true, noChanges: false, changedFiles }
+      await cleanupIsolatedWorktree({ repoPath, worktreePath, branchName, keepBranch: false })
+      return { ok: true, merged: true, noChanges: false, changedFiles }
+    })
   } catch (err) {
     return {
       ok: false,

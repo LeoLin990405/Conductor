@@ -24,7 +24,12 @@ import {
   pickNewerVersion
 } from '../worker/cli-catalog.mjs'
 import { runUpgradeCommand, sanitizeLogLine } from '../worker/cli-runner.mjs'
-import { buildBlurtAgentPrompt, queryBlurtItems } from '../worker/blurt-service.mjs'
+import {
+  buildBlurtAgentPrompt,
+  dispatchBlurtItemToConductor,
+  enqueueConductorHandoff,
+  queryBlurtItems
+} from '../worker/blurt-service.mjs'
 import { buildSafeHubPostPayload } from '../worker/main.mjs'
 
 test('memory-service: resolveMemfwBinaries follows active symlink and redactTextsViaMemfw works', async () => {
@@ -186,6 +191,33 @@ test('blurt-service: read-only index.db query and prompt builder work cleanly', 
   assert.ok(prompt.includes('get_item(uid="u-test-1")'))
   assert.ok(prompt.includes('mark_fixed(uid="u-test-1", state="fixing")'))
   assert.ok(prompt.includes('mark_fixed(uid="u-test-1", state="fixed"'))
+
+  // P1-8: Orca-native handoff inbox replaces retired :8092 gateway
+  const tmpInbox = fs.mkdtempSync(`${os.tmpdir()}/toolkit-handoff-`)
+  let openedWorkbench = false
+  try {
+    const dis = await dispatchBlurtItemToConductor(
+      { uid: 'u-test-1', item_id: 'OR-1', kind: 'issue', title: 'Fix spacing', project_path: '/tmp/demo' },
+      {
+        inboxDir: tmpInbox,
+        openWorkbench: () => {
+          openedWorkbench = true
+        }
+      }
+    )
+    assert.equal(dis.ok, true)
+    assert.equal(openedWorkbench, true)
+    assert.ok(fs.existsSync(dis.filePath))
+    const saved = JSON.parse(fs.readFileSync(dis.filePath, 'utf8'))
+    assert.equal(saved.source, 'blurt')
+    assert.equal(saved.worktreePath, '/tmp/demo')
+    assert.ok(saved.prompt.includes('get_item(uid="u-test-1")'))
+
+    const emptyRes = await enqueueConductorHandoff({ prompt: '   ', inboxDir: tmpInbox })
+    assert.equal(emptyRes.ok, false)
+  } finally {
+    fs.rmSync(tmpInbox, { recursive: true, force: true })
+  }
 })
 
 test('main: buildSafeHubPostPayload stays strictly under 200 KiB and marks oversized projectHub stale', () => {

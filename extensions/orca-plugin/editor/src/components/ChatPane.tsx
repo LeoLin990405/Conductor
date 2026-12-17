@@ -196,6 +196,7 @@ function AttentionCard({
               disabled={answering}
               onChange={(e) => setCustom(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return
                 if (e.key === 'Enter' && custom.trim()) {
                   e.preventDefault()
                   onSubmit(custom.trim(), saveMem)
@@ -260,7 +261,7 @@ function DispatchApprovalCard({
     }
     return init
   })
-  const settled = approval.status && approval.status !== 'pending'
+  const settled = Boolean(approval.resolvedAt || approval.decision || (approval.status && approval.status !== 'pending'))
 
   return (
     <div className={`fd-decision-card fd-dispatch-card${settled ? ' is-answered' : ''}`}>
@@ -423,7 +424,11 @@ export function ChatPane({
 
   const scrollToMessage = (msgId: string) => {
     const el = document.querySelector(`[data-msg-id="${CSS.escape(msgId)}"]`)
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    } else {
+      onToast('该拍板卡位于较早历史轮次，可在「记忆 → 事件库」查看或点击「跳过」')
+    }
   }
 
   const isEmpty = messages.length === 0 && !optimisticTurn

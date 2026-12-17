@@ -315,6 +315,9 @@ export function createWorkerRuntime(orca, options = {}) {
 
   const superAgent = createSuperAgentManager({
     ...(options.superAgentStorePath ? { storePath: options.superAgentStorePath } : {}),
+    ...(options.projectStorePath ? { projectStorePath: options.projectStorePath } : {}),
+    ...(options.briefsDir ? { briefsDir: options.briefsDir } : {}),
+    ...(options.memfwVaultRoot ? { memfwVaultRoot: options.memfwVaultRoot } : {}),
     getFocusedWorkspace: () => state.orcaContext?.focusedWorkspace || null,
     onChange: (snap) => {
       syncSuperStatus(snap, autoScheduler?.getSnapshot?.())
@@ -331,6 +334,7 @@ export function createWorkerRuntime(orca, options = {}) {
 
   supervisorChat = createSupervisorChatManager({
     ...(options.supervisorThreadsPath ? { storePath: options.supervisorThreadsPath } : {}),
+    ...(options.supervisorChatOptions || {}),
     asyncWorkers: options.asyncWorkers !== undefined ? Boolean(options.asyncWorkers) : true,
     superAgent,
     getFocusedWorkspace: () => state.orcaContext?.focusedWorkspace || null,
@@ -402,6 +406,95 @@ export function createWorkerRuntime(orca, options = {}) {
     return supSnap
   }
 
+  const resolveFocusedProjectId = (explicitId = null) => {
+    const cleanExplicit = typeof explicitId === 'string' ? explicitId.trim() : ''
+    if (cleanExplicit) return cleanExplicit
+    const snap = superAgent.getSnapshot()
+    const projects = Array.isArray(snap?.projects) ? snap.projects : []
+    if (projects.length === 0) return null
+    const focused = state.orcaContext?.focusedWorkspace || null
+    const normFocusedPath = normalizePath(focused?.path || '')
+    if (normFocusedPath) {
+      const byPath = projects.find((p) =>
+        (p?.repoPaths || []).some((rp) => {
+          const nrp = normalizePath(rp)
+          return nrp && (normFocusedPath === nrp || normFocusedPath.startsWith(`${nrp}/`))
+        })
+      )
+      if (byPath?.id) return byPath.id
+    }
+    const focusedName = String(focused?.project || focused?.displayName || '').trim().toLowerCase()
+    if (focusedName) {
+      const byName = projects.find((p) => String(p?.name || '').trim().toLowerCase() === focusedName)
+      if (byName?.id) return byName.id
+    }
+    return projects[0]?.id || null
+  }
+
+  const handoffInboxDir =
+    options.handoffInboxDir ||
+    (options.supervisorThreadsPath
+      ? path.join(path.dirname(options.supervisorThreadsPath), 'handoff-inbox')
+      : path.join(os.homedir(), '.conductor', 'handoff-inbox'))
+  let handoffInboxTimer = null
+  let drainingHandoffInbox = false
+
+  const drainHandoffInbox = async () => {
+    if (disposed || drainingHandoffInbox) return 0
+    if (!fs.existsSync(handoffInboxDir)) return 0
+    drainingHandoffInbox = true
+    let handled = 0
+    try {
+      const files = fs
+        .readdirSync(handoffInboxDir)
+        .filter((f) => f.endsWith('.json'))
+        .sort()
+      for (const name of files) {
+        if (disposed) break
+        const full = path.join(handoffInboxDir, name)
+        const claimed = `${full}.processing.${process.pid}`
+        try {
+          fs.renameSync(full, claimed)
+        } catch {
+          continue
+        }
+        let payload = null
+        try {
+          payload = JSON.parse(fs.readFileSync(claimed, 'utf8'))
+        } catch {
+          payload = null
+        } finally {
+          try {
+            fs.unlinkSync(claimed)
+          } catch {
+            // ignore
+          }
+        }
+        const prompt = String(payload?.prompt || '').trim()
+        if (!prompt) continue
+        const wtSel = payload?.worktreePath ? `path:${payload.worktreePath}` : 'active'
+        try {
+          const sent = await supervisorChat.sendMessage({
+            text: prompt,
+            worktreeSelector: wtSel,
+            newThread: true
+          })
+          handled += 1
+          if (sent?.threadId) {
+            void openSuperWorkbench({ threadId: sent.threadId }).catch(() => {})
+          }
+        } catch {
+          // fail-open
+        }
+      }
+    } catch {
+      // fail-open
+    } finally {
+      drainingHandoffInbox = false
+    }
+    return handled
+  }
+
   const registerPanelHandlers = () => {
     trackDisposable(
       orca.panels.handle('conductor.workbench.open', async (input) => openSuperWorkbench(input || {}))
@@ -430,7 +523,8 @@ export function createWorkerRuntime(orca, options = {}) {
 
     trackDisposable(
       orca.panels.handle('super.refreshBrief', async (input) => {
-        return superAgent.refreshBriefAsync(input?.projectId || null, { force: true })
+        const targetId = resolveFocusedProjectId(input?.projectId || null)
+        return superAgent.refreshBrief(targetId, { force: true })
       })
     )
 
@@ -793,8 +887,11 @@ export function createWorkerRuntime(orca, options = {}) {
     )
     trackDisposable(
       orca.commands.register('conductor.brief.refresh', async () => {
-        await superAgent.refreshBriefAsync(null, { force: true })
-        return '已触发当前项目简报异步刷新'
+        await refreshOrcaContext().catch(() => {})
+        const targetId = resolveFocusedProjectId(null)
+        const res = await superAgent.refreshBrief(targetId, { force: true })
+        if (!res?.ok) return res?.error || '刷新项目简报失败'
+        return '已刷新当前项目简报'
       })
     )
   }
@@ -860,6 +957,9 @@ export function createWorkerRuntime(orca, options = {}) {
     if (!options.disablePoller) {
       superAgent.startAsyncBriefScheduler()
       autoScheduler.start(30_000)
+      void drainHandoffInbox()
+      handoffInboxTimer = setInterval(() => void drainHandoffInbox(), 3000)
+      handoffInboxTimer.unref?.()
     }
     syncSuperStatus(superAgent.getSnapshot(), autoScheduler.getSnapshot())
     await updateStatusBar()
@@ -867,6 +967,10 @@ export function createWorkerRuntime(orca, options = {}) {
 
   const stop = async () => {
     disposed = true
+    if (handoffInboxTimer) {
+      clearInterval(handoffInboxTimer)
+      handoffInboxTimer = null
+    }
     autoScheduler.stop()
     supervisorChat.stop()
     superAgent.stop()
@@ -884,6 +988,7 @@ export function createWorkerRuntime(orca, options = {}) {
     start,
     stop,
     refresh,
+    drainHandoffInbox,
     getState: () => structuredClone(state)
   }
 }

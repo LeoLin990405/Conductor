@@ -381,18 +381,66 @@ function emitWorkerMeta(line) {
   if (res.ok) {
     const cleanOut = String(res.output || '').trim()
     if (opts.outputFile && cleanOut) {
-      const resolvedOut = path.resolve(opts.outputFile)
-      const scratchBase = process.env.SA_SCRATCH_DIR ? path.resolve(process.env.SA_SCRATCH_DIR) : ''
-      const inScratch = scratchBase && (resolvedOut === scratchBase || resolvedOut.startsWith(`${scratchBase}${path.sep}`))
-      const inTmp = resolvedOut.startsWith('/tmp/') || resolvedOut.startsWith('/private/tmp/')
-      if (inScratch || inTmp) {
+      const resolveRealPathThroughAncestor = (targetPath) => {
+        const abs = path.resolve(targetPath)
+        const tail = []
+        let cur = abs
+        while (!fs.existsSync(cur)) {
+          const parent = path.dirname(cur)
+          if (parent === cur) return null
+          tail.unshift(path.basename(cur))
+          cur = parent
+        }
         try {
-          fs.mkdirSync(path.dirname(resolvedOut), { recursive: true, mode: 0o700 })
-          const tmp = `${resolvedOut}.${process.pid}.tmp`
+          const realAnc = fs.realpathSync(cur)
+          return path.join(realAnc, ...tail)
+        } catch {
+          return null
+        }
+      }
+      const isStrictDescendant = (childPath, rootPath) => {
+        if (!childPath || !rootPath) return false
+        const prefix = rootPath.endsWith(path.sep) ? rootPath : `${rootPath}${path.sep}`
+        return childPath.startsWith(prefix)
+      }
+      const resolvedOut = path.resolve(opts.outputFile)
+      let targetIsSymlinkOrDir = false
+      try {
+        const st = fs.lstatSync(resolvedOut)
+        if (st.isSymbolicLink() || st.isDirectory()) targetIsSymlinkOrDir = true
+      } catch {
+        // target does not exist yet
+      }
+      const realOut = targetIsSymlinkOrDir ? null : resolveRealPathThroughAncestor(resolvedOut)
+      const allowedRoots = []
+      if (process.env.SA_SCRATCH_DIR) {
+        const realScratch = resolveRealPathThroughAncestor(process.env.SA_SCRATCH_DIR)
+        if (realScratch) allowedRoots.push(realScratch)
+      }
+      const realTmp = resolveRealPathThroughAncestor('/tmp')
+      if (realTmp) allowedRoots.push(realTmp)
+      const isAllowed = Boolean(realOut && allowedRoots.some((root) => isStrictDescendant(realOut, root)))
+      if (isAllowed) {
+        try {
+          fs.mkdirSync(path.dirname(realOut), { recursive: true, mode: 0o700 })
+          // Re-verify final parent after mkdir and reject symlink target
+          const finalParent = fs.realpathSync(path.dirname(realOut))
+          const finalPath = path.join(finalParent, path.basename(realOut))
+          if (!allowedRoots.some((root) => isStrictDescendant(finalPath, root))) {
+            throw new Error('output path escaped sandbox')
+          }
+          try {
+            if (fs.lstatSync(finalPath).isSymbolicLink()) {
+              throw new Error('output target is symlink')
+            }
+          } catch (e) {
+            if (e?.code !== 'ENOENT') throw e
+          }
+          const tmp = `${finalPath}.${process.pid}.tmp`
           fs.writeFileSync(tmp, `${cleanOut}\n`, { encoding: 'utf8', mode: 0o600 })
           try { fs.chmodSync(tmp, 0o600) } catch {}
-          fs.renameSync(tmp, resolvedOut)
-          emitWorkerMeta(`[sa-worker] saved_output=${resolvedOut}`)
+          fs.renameSync(tmp, finalPath)
+          emitWorkerMeta(`[sa-worker] saved_output=${finalPath}`)
         } catch (err) {
           emitWorkerMeta(`[sa-worker] warn: failed to write --output-file (${err?.message || err})`)
         }
