@@ -32,19 +32,48 @@ export const DEFAULT_OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/complet
 export const DEFAULT_CONFIDENCE_THRESHOLD = 0.72
 
 /**
+ * Relative API unit-cost & pricing tier profiles across the 13-agent roster:
+ * - `free` (0): local self-hosted inference (e.g. local Qwen4-35B)
+ * - `economy` (1–2): high-value domestic / lightweight APIs & plans (GLM, MiniMax, Doubao 2.2, Qwen, DeepSeek, MiMo, Step-5)
+ * - `standard` (3–4): mid-tier balanced global models (Grok, Antigravity, Codex default)
+ * - `flagship` (6): premium flagship models (Claude Opus/Fable, Codex high) — reserved for high-complexity/high-risk work
+ */
+export const AGENT_COST_PROFILES = Object.freeze({
+  'local-qwen': { tier: 'free', unitCost: 0, label: '本地免费' },
+  'glm-53': { tier: 'economy', unitCost: 1, label: '国产经济档' },
+  'minimax-m3': { tier: 'economy', unitCost: 1, label: '国产经济档' },
+  'mimo-code': { tier: 'economy', unitCost: 1, label: '国产经济档' },
+  'doubao-21': { tier: 'economy', unitCost: 1.2, label: '国产经济档' },
+  'qwen-code': { tier: 'economy', unitCost: 1.2, label: '国产经济档' },
+  dsh: { tier: 'economy', unitCost: 1.5, label: '国产经济档' },
+  'kimi-k31': { tier: 'economy', unitCost: 1.8, label: '国产经济档' },
+  'step-5': { tier: 'economy', unitCost: 2, label: '国产主力档' },
+  grok: { tier: 'standard', unitCost: 3, label: '均衡档' },
+  antigravity: { tier: 'standard', unitCost: 3, label: '均衡档' },
+  cursor: { tier: 'standard', unitCost: 3.5, label: '均衡档' },
+  codex: { tier: 'standard', unitCost: 4, label: '中高端档' },
+  claude: { tier: 'flagship', unitCost: 6, label: '旗舰高价档' }
+})
+
+export function getAgentCostProfile(agentId = '') {
+  const key = String(agentId || '').trim().toLowerCase()
+  return AGENT_COST_PROFILES[key] || { tier: 'standard', unitCost: 3, label: '均衡档' }
+}
+
+/**
  * Training-free task-feature affinity table (Sakana-Fugu style lightweight prior):
  * biases each agent slightly toward task kinds where its native toolchain excels.
  */
 const TASK_KIND_AFFINITY = Object.freeze({
-  ui: { claude: 4, codex: 3, cursor: 3, 'step-5': 2 },
-  backend: { codex: 4, claude: 4, dsh: 3, 'step-5': 2 },
-  refactor: { claude: 5, codex: 4, 'step-5': 4 },
-  test: { codex: 5, claude: 3, dsh: 2 },
-  debug: { codex: 5, dsh: 4, claude: 3 },
-  docs: { claude: 3, grok: 3, 'kimi-k31': 3, 'doubao-21': 2 },
-  ops: { codex: 4, claude: 3, dsh: 3 },
-  research: { grok: 5, claude: 4, 'step-5': 4, 'doubao-21': 3 },
-  general: { codex: 2, claude: 2 }
+  ui: { claude: 4, codex: 3, cursor: 3, 'step-5': 3, 'glm-53': 3, 'minimax-m3': 2 },
+  backend: { codex: 4, claude: 4, dsh: 4, 'step-5': 3, 'glm-53': 3, 'minimax-m3': 3 },
+  refactor: { claude: 5, codex: 4, 'step-5': 4, 'glm-53': 3 },
+  test: { codex: 5, 'glm-53': 4, 'minimax-m3': 4, dsh: 3, claude: 3 },
+  debug: { codex: 5, dsh: 4, 'glm-53': 3, claude: 3 },
+  docs: { 'glm-53': 4, 'minimax-m3': 4, 'doubao-21': 4, 'kimi-k31': 4, grok: 3, claude: 2 },
+  ops: { 'glm-53': 4, 'minimax-m3': 4, dsh: 4, codex: 4, 'qwen-code': 3, claude: 2 },
+  research: { grok: 5, 'doubao-21': 4, 'step-5': 4, 'glm-53': 3, claude: 3 },
+  general: { 'glm-53': 3, 'minimax-m3': 3, codex: 2, claude: 2 }
 })
 
 export function sanitizeDecisionBackend(raw, fallback = DEFAULT_DECISION_BACKEND) {
@@ -105,6 +134,7 @@ export function scoreWithLocalBandit({
   trustedRule = null,
   memfwHints = [],
   excludeVendors = [],
+  recentVendors = [],
   now = Date.now(),
   confidenceThreshold = DEFAULT_CONFIDENCE_THRESHOLD
 } = {}) {
@@ -112,6 +142,8 @@ export function scoreWithLocalBandit({
   const cleanRole = String(role || 'implement').trim().toLowerCase()
   const taskKind = String(features?.taskKind || 'general').toLowerCase()
   const scopeSize = String(features?.scopeSize || 'medium').toLowerCase()
+  const riskLevel = String(features?.riskLevel || 'medium').toLowerCase()
+  const effortHint = String(features?.effort || 'auto').toLowerCase()
   const excludedSet = new Set((excludeVendors || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean))
 
   const usable = (roster || []).filter((a) => {
@@ -167,23 +199,80 @@ export function scoreWithLocalBandit({
     }
   }
 
+  // Determine task complexity tier & whether an abundant economy pool is available
+  const isLowComplexity =
+    effortHint === 'low' ||
+    scopeSize === 'small' ||
+    (riskLevel === 'low' && ['docs', 'ops', 'general'].includes(taskKind) && cleanRole !== 'architect' && cleanRole !== 'review')
+  const isHighComplexity =
+    !isLowComplexity &&
+    (cleanRole === 'architect' ||
+      cleanRole === 'review' ||
+      riskLevel === 'high' ||
+      scopeSize === 'large' ||
+      ['high', 'xhigh', 'max', 'ultra'].includes(effortHint))
+  const hasHighQuotaEconomy = usable.some((a) => {
+    const cp = getAgentCostProfile(a.id)
+    const pct = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : 65
+    return (cp.tier === 'free' || cp.tier === 'economy') && pct >= 80
+  })
+
+  // Count trailing consecutive calls to each vendor within the current turn (anti-monopoly cooldown)
+  const trailingVendorStreak = (vendor) => {
+    const v = String(vendor || '').trim().toLowerCase()
+    if (!v || !Array.isArray(recentVendors) || recentVendors.length === 0) return 0
+    let streak = 0
+    for (let i = recentVendors.length - 1; i >= 0; i -= 1) {
+      if (String(recentVendors[i] || '').trim().toLowerCase() === v) streak += 1
+      else break
+    }
+    return streak
+  }
+
   const scored = usable.map((a) => {
+    const costProf = getAgentCostProfile(a.id)
     const rolePrior = FUGUNANO_ROLE_PRIORS[cleanRole]?.[a.id] || 0
     const kindAffinity = TASK_KIND_AFFINITY[taskKind]?.[a.id] || 0
     const stat = bestStatByAgent.get(a.id) || null
-    const posteriorScore = stat ? stat.posterior * 36 : 14 // neutral beta prior for unseen agents
-    const verifiedBonus = stat ? Math.min(12, stat.verifiedRuns * 4) : 0
-    const taskMatchBonus = stat && stat.taskKindMatches > 0 ? 5 : 0
+    const posteriorScore = stat ? stat.posterior * 32 : 14 // neutral beta prior for unseen agents
+    const verifiedBonus = stat ? Math.min(10, stat.verifiedRuns * 3.5) : 0
+    const taskMatchBonus = stat && stat.taskKindMatches > 0 ? 4 : 0
     const trustedBoost = trustedRule && trustedRule.agentId === a.id ? 14 : 0
     const memfwBoost = memfwRuleBoostByAgent.get(a.id.toLowerCase()) || 0
     const quotaPct = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : 65
-    const quotaMargin = (Math.max(0, Math.min(100, quotaPct)) / 100) * 6
+    // Stronger quota headroom signal (0..12) so 100%-quota domestic pools naturally offload busy flagships
+    const quotaMargin = (Math.max(0, Math.min(100, quotaPct)) / 100) * 12
+    // Cost × Complexity alignment: reserve flagship (Claude Opus) for genuinely high-complexity work;
+    // steer low/medium routine work to high-value domestic economy / balanced models.
+    let costScore = 0
+    if (isLowComplexity) {
+      if (costProf.tier === 'free' || costProf.tier === 'economy') costScore = 20
+      else if (costProf.tier === 'standard') costScore = 6
+      else if (costProf.tier === 'flagship') costScore = -24
+    } else if (!isHighComplexity) {
+      // Medium routine task
+      if (costProf.tier === 'economy') costScore = 11
+      else if (costProf.tier === 'standard') costScore = 6
+      else if (costProf.tier === 'flagship') costScore = -7
+    } else {
+      // High complexity: flagship unrestricted, mild bonus for healthy economy/standard on low-quota flagship
+      if (costProf.tier === 'flagship' && quotaPct < 70 && hasHighQuotaEconomy) costScore = -5
+    }
+    if (costProf.tier === 'flagship' && quotaPct < 75 && hasHighQuotaEconomy && !isHighComplexity) {
+      costScore -= 6
+    }
+
+    // Consecutive flagship-vendor cooldown prevents one turn from burning 7 consecutive calls on one expensive provider
+    const vStreak = trailingVendorStreak(a.vendor)
+    const streakPenalty =
+      costProf.tier === 'flagship' && vStreak >= 2 ? -(vStreak >= 3 ? 15 : 8) : costProf.tier === 'standard' && vStreak >= 3 ? -5 : 0
+
     // Bounded UCB exploration bonus: mild boost for untested agents when we have history
     const agentRuns = stat ? stat.runs : 0
     const ucbBonus = totalRoleRuns >= 3 ? Math.min(4.5, 2.2 * Math.sqrt(Math.log(totalRoleRuns + 1) / (agentRuns + 1))) : 0
     // Prefer high-context models slightly for large multi-file tasks
     const largeScopeBonus =
-      scopeSize === 'large' && ['claude', 'step-5', 'codex'].includes(a.id) ? 3 : 0
+      isHighComplexity && scopeSize === 'large' && ['claude', 'step-5', 'codex'].includes(a.id) ? 3 : 0
 
     const rawScore =
       rolePrior +
@@ -194,28 +283,41 @@ export function scoreWithLocalBandit({
       trustedBoost +
       memfwBoost +
       quotaMargin +
+      costScore +
+      streakPenalty +
       ucbBonus +
       largeScopeBonus
+
+    // Cap flagship model tier on low/medium complexity so Claude never defaults to Opus for routine tasks
+    let pickedModel = (trustedRule?.agentId === a.id && trustedRule.model) || stat?.model || ''
+    if (a.id === 'claude' && !isHighComplexity && (!pickedModel || /opus|fable/i.test(pickedModel))) {
+      pickedModel = 'sonnet'
+    }
 
     return {
       agentId: a.id,
       label: a.label || a.id,
       vendor: a.vendor || '',
-      model: (trustedRule?.agentId === a.id && trustedRule.model) || stat?.model || '',
+      costTier: costProf.tier,
+      costLabel: costProf.label,
+      unitCost: costProf.unitCost,
+      model: pickedModel,
       effort:
         (trustedRule?.agentId === a.id && trustedRule.effort && trustedRule.effort !== 'auto'
           ? trustedRule.effort
-          : stat?.effort && stat.effort !== 'auto'
+          : stat?.effort && stat.effort !== 'auto' && isHighComplexity
             ? stat.effort
-            : scopeSize === 'large'
-              ? 'high'
-              : 'auto'),
+            : isLowComplexity
+              ? 'low'
+              : isHighComplexity && scopeSize === 'large'
+                ? 'high'
+                : 'auto'),
       context:
         (trustedRule?.agentId === a.id && trustedRule.context && trustedRule.context !== 'auto'
           ? trustedRule.context
-          : stat?.context && stat.context !== 'auto'
+          : stat?.context && stat.context !== 'auto' && isHighComplexity
             ? stat.context
-            : scopeSize === 'large'
+            : isHighComplexity && scopeSize === 'large'
               ? 'large'
               : 'auto'),
       rawScore: Number(rawScore.toFixed(2)),
@@ -318,6 +420,7 @@ export async function runDecisionModel({
   trustedRule = null,
   memfwHints = [],
   excludeVendors = [],
+  recentVendors = [],
   timeoutMs = 2500,
   fetchImpl = globalThis.fetch,
   env = process.env,
@@ -334,6 +437,7 @@ export async function runDecisionModel({
     trustedRule,
     memfwHints,
     excludeVendors,
+    recentVendors,
     now,
     confidenceThreshold: cleanThreshold
   })

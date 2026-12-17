@@ -6,12 +6,14 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import {
+  appendBrainTrace,
   appendThreadEvent,
   backfillThreadEventsIfNeeded,
   buildEventCheckpointContext,
   listScratchArtifacts,
   readThreadEvents,
-  upsertMemoryLedgerEntry
+  upsertMemoryLedgerEntry,
+  writeStepDigest
 } from './event-store.mjs'
 import {
   getBlockedFleetHosts,
@@ -33,6 +35,7 @@ import {
   extractPartialReplyStream,
   extractStructuredTraceEvents,
   formatMeter,
+  looksLikeMalformedProtocolOutput,
   parseFreehandAction,
   parseFreehandActions,
   parseSaWorkerCommandSpec,
@@ -48,10 +51,11 @@ import {
 import {
   CLI_CAPABILITIES,
   CONTEXT_PRESETS,
+  resolveEffectiveModelLabel,
   resolveWorkerExecutionProfile,
   runHeadlessWorker
 } from './headless-runner.mjs'
-import { probeDecisionEndpoint, runDecisionModel } from './decision-model.mjs'
+import { getAgentCostProfile, probeDecisionEndpoint, runDecisionModel } from './decision-model.mjs'
 import {
   DEFAULT_DATASET_PATH,
   DEFAULT_EXPERIENCE_PATH,
@@ -493,18 +497,34 @@ export function resolveUnifiedWorkerDispatch({
     authority = 'codexbar-fallback'
   }
 
+  const requestedAgentLower = String(spec?.agent || '').trim().toLowerCase()
+  const resolvedAgentMatchesSpec =
+    !requestedAgentLower ||
+    requestedAgentLower === 'auto' ||
+    String(agent?.id || '').toLowerCase() === requestedAgentLower ||
+    String(agent?.orcaAgent || '').toLowerCase() === requestedAgentLower ||
+    String(agent?.vendor || '').toLowerCase() === requestedAgentLower
+  // Never leak a foreign vendor's --model (e.g. Brain's --model opus) onto a rerouted economy agent,
+  // and honor cost-aware model tier down-shifts (e.g. sonnet for medium tasks) unless user explicitly named it.
+  const effectiveModelInput =
+    authority === 'user-explicit'
+      ? spec?.model || suggestedModel
+      : !resolvedAgentMatchesSpec
+        ? suggestedModel
+        : suggestedModel || spec?.model
+
   const profile = resolveWorkerExecutionProfile({
     agent,
     role: spec?.role || 'implement',
     mode: spec?.mode,
     effort: spec?.effort || suggestedEffort,
     tier: spec?.tier,
-    model: spec?.model || suggestedModel,
+    model: effectiveModelInput,
     context: spec?.context || suggestedContext,
     roleProfile: livePolicy?.roleProfiles?.[spec?.role] || null
   })
 
-  return { agent, authority, profile }
+  return { agent, authority, profile, costProfile: getAgentCostProfile(agent?.id) }
 }
 
 async function readOpenAiSseStream(resp, onChunk) {
@@ -1512,6 +1532,8 @@ export function createSupervisorChatManager({
           pendingApprovedBatch = null
           skipConfirmThisStep = true
         } else {
+          const brainStartMs = Date.now()
+          const brainPromptChars = totalCtxChars()
           try {
             raw = await callSupervisorBrain({
               brainId,
@@ -1536,6 +1558,19 @@ export function createSupervisorChatManager({
               }
             })
           } catch (err) {
+            appendBrainTrace(
+              thread.id,
+              {
+                turnId: assistantMsg.id,
+                step,
+                brainId,
+                latencyMs: Date.now() - brainStartMs,
+                promptChars: brainPromptChars,
+                outcome: signal?.aborted ? 'aborted' : 'error',
+                note: String(err?.message || err).slice(0, 180)
+              },
+              threadsBaseDir
+            )
             if (signal?.aborted) throw err
             if (step === 1 && bashCalls === 0) {
               await runOfflineSaWorkerFallback(thread, userText, assistantMsg, {
@@ -1553,19 +1588,40 @@ export function createSupervisorChatManager({
 
           if (signal?.aborted) throw new Error('已取消')
           parsedActions = parseFreehandActions(raw)
+          appendBrainTrace(
+            thread.id,
+            {
+              turnId: assistantMsg.id,
+              step,
+              brainId,
+              latencyMs: Date.now() - brainStartMs,
+              promptChars: brainPromptChars,
+              outputChars: String(raw || '').length,
+              parsedActions: parsedActions.map((a) => `${a.action}${a.label ? `:${a.label.slice(0, 28)}` : ''}`),
+              outcome: parsedActions.length > 0 ? 'parsed' : looksLikeMalformedProtocolOutput(raw) ? 'malformed_protocol' : 'raw_reply'
+            },
+            threadsBaseDir
+          )
         }
         const bashActions = parsedActions.filter((a) => a.action === 'bash')
         const parsed = bashActions[0] || parsedActions[0] || null
 
-        // Guard against malformed protocol JSON leaking into the chat bubble as a finished reply
-        if (
-          parsedActions.length === 0 &&
-          formatRetries < 2 &&
-          (/"action"\s*:/.test(String(raw || '')) || String(raw || '').trim().startsWith('{'))
-        ) {
+        // Guard against malformed protocol JSON or leaked DSML/XML tool tags appearing in the chat bubble
+        if (parsedActions.length === 0 && formatRetries < 2 && looksLikeMalformedProtocolOutput(raw)) {
           formatRetries += 1
           const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
-          assistantMsg.intro = '检测到主管输出协议 JSON 异常，正在自动纠偏重试…'
+          assistantMsg.intro = '检测到主管输出协议格式异常（JSON/DSML），正在自动纠偏重试…'
+          recordThreadEvent(thread.id, {
+            turnId: assistantMsg.id,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            type: 'step.format_retry',
+            payload: {
+              step,
+              retryCount: formatRetries,
+              preview: String(raw || '').slice(0, 160)
+            }
+          })
           emitDelta(
             {
               type: 'intro',
@@ -1580,7 +1636,7 @@ export function createSupervisorChatManager({
           loopMessages.push({ role: 'assistant', content: String(raw || '').slice(0, 2000) })
           loopMessages.push({
             role: 'user',
-            content: `[FORMAT_ERROR] 上一步输出的 JSON 无法解析。请严格输出合法 JSON 对象（单条 {"action":"bash","command":"...","timeout_s":"auto","label":"..."} 或 {"action":"reply","content":"..."}），不要包含未转义引号或截断括号。\n\n${nextMeter}`
+            content: `[FORMAT_ERROR] 上一步输出了无法解析的协议标签或残缺 JSON（禁止输出 <DSML> XML 标签）。请严格输出合法 JSON 对象（单条 {"action":"bash","command":"...","timeout_s":"auto","label":"..."} 或 {"action":"reply","content":"..."}），不要包含未转义引号或截断括号。\n\n${nextMeter}`
           })
           continue
         }
@@ -1624,7 +1680,7 @@ export function createSupervisorChatManager({
           if (
             assistantMsg.intro &&
             (assistantMsg.intro.startsWith('已拦截直接读/改操作') ||
-              assistantMsg.intro.startsWith('检测到主管输出协议 JSON 异常'))
+              assistantMsg.intro.startsWith('检测到主管输出协议'))
           ) {
             assistantMsg.intro = ''
           }
@@ -1669,6 +1725,18 @@ export function createSupervisorChatManager({
           if (blocked && blockedAction) {
             const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
             assistantMsg.intro = `已拦截直接读/改操作（${blocked.blockedVerb || 'shell'}），正在引导主管改派专业 Agent…`
+            recordThreadEvent(thread.id, {
+              turnId: assistantMsg.id,
+              worktreePath: worktreeInfo.path,
+              worktreeName: worktreeInfo.displayName,
+              type: 'step.blocked',
+              payload: {
+                step,
+                blockedVerb: blocked.blockedVerb || 'shell',
+                reason: String(blocked.reason || '').slice(0, 220),
+                commandPreview: String(blockedAction.command || '').slice(0, 180)
+              }
+            })
             emitDelta(
               {
                 type: 'intro',
@@ -1700,7 +1768,7 @@ export function createSupervisorChatManager({
           if (
             assistantMsg.intro &&
             (assistantMsg.intro.startsWith('已拦截直接读/改操作') ||
-              assistantMsg.intro.startsWith('检测到主管输出协议 JSON 异常'))
+              assistantMsg.intro.startsWith('检测到主管输出协议'))
           ) {
             assistantMsg.intro = ''
           }
@@ -1722,7 +1790,9 @@ export function createSupervisorChatManager({
               const spec = parsedSpecs[idx]
               if (!spec) return null
               const features = extractTaskFeatures({
-                prompt: `${userText || ''} ${spec.briefPreview || act.label || ''}`,
+                prompt: userText || '',
+                stepPrompt: `${act.label || ''} ${spec.briefPreview || ''}`.trim(),
+                effort: spec.effort || '',
                 role: spec.role,
                 repo: repoKey,
                 worktreePath: worktreeInfo.path
@@ -1755,6 +1825,7 @@ export function createSupervisorChatManager({
                 trustedRule: learnedRec?.status === 'trusted' ? learnedRec : null,
                 memfwHints,
                 excludeVendors,
+                recentVendors: Array.isArray(assistantMsg._recentVendors) ? assistantMsg._recentVendors : [],
                 fetchImpl
               })
               const unified = resolveUnifiedWorkerDispatch({
@@ -1779,6 +1850,10 @@ export function createSupervisorChatManager({
               })
               act._features = features
               act._routingAuthority = unified.authority
+              act._costTier = unified.costProfile?.tier || 'standard'
+              act._requestedAgent = spec.agent || 'auto'
+              act._resolvedAgent = unified.agent?.id || ''
+              act._resolvedModel = resolveEffectiveModelLabel(unified.agent, unified.profile).model || ''
               act._decisionScore = decision
                 ? {
                     engine: decision.engine,
@@ -2047,8 +2122,13 @@ export function createSupervisorChatManager({
                 pillKey: pill.key,
                 title: pill.title,
                 role: pill.role,
-                agentId: pill.agentId,
+                agentId: act._resolvedAgent || pill.agentId,
                 agentLabel: pill.agentLabel,
+                requestedAgent: act._requestedAgent || null,
+                resolvedModel: act._resolvedModel || null,
+                routingAuthority: act._routingAuthority || null,
+                costTier: act._costTier || null,
+                decisionConfidence: act._decisionScore?.confidence ?? null,
                 commandPreview: String(act.command || '').slice(0, 220)
               }
             })
@@ -2204,6 +2284,24 @@ export function createSupervisorChatManager({
               const verdict = parseReviewVerdict(pill.output)
               if (verdict) pill.reviewVerdict = verdict
             }
+            if (meta.isWorker && pill.vendor) {
+              if (!Array.isArray(assistantMsg._recentVendors)) assistantMsg._recentVendors = []
+              assistantMsg._recentVendors.push(pill.vendor)
+              if (assistantMsg._recentVendors.length > 10) assistantMsg._recentVendors = assistantMsg._recentVendors.slice(-10)
+            }
+            const digestPath =
+              res.ok && (meta.isWorker || meta.isFleet)
+                ? writeStepDigest({
+                    scratchDir: ws.scratchDir,
+                    pillKey: pill.key,
+                    title: pill.title,
+                    agentLabel: pill.agentLabel,
+                    modelUsed: pill.modelUsed || act._resolvedModel || '',
+                    output: pill.output,
+                    changedFiles: pill.changedFiles || []
+                  })
+                : null
+            if (digestPath) pill.digestPath = digestPath
             recordThreadEvent(thread.id, {
               turnId: assistantMsg.id,
               worktreePath: worktreeInfo.path,
@@ -2217,13 +2315,16 @@ export function createSupervisorChatManager({
                 agentId: pill.agentId,
                 agentLabel: pill.agentLabel,
                 vendor: pill.vendor,
-                modelUsed: pill.modelUsed || null,
+                modelUsed: pill.modelUsed || act._resolvedModel || null,
+                routingAuthority: act._routingAuthority || null,
+                costTier: act._costTier || null,
                 execMode: pill.execMode || null,
                 effort: pill.effort || null,
                 elapsedMs: pill.elapsedMs,
                 exitCode: pill.exitCode,
                 error: pill.error,
                 logPath: pill.logPath || null,
+                digestPath: digestPath || null,
                 changedFiles: pill.changedFiles || [],
                 reviewVerdict: pill.reviewVerdict || null,
                 summary: String(pill.output || pill.progressTail || '').slice(0, 280)
@@ -2236,11 +2337,11 @@ export function createSupervisorChatManager({
                   title: pill.title,
                   agentId: pill.agentId,
                   agentLabel: pill.agentLabel,
-                  modelUsed: pill.modelUsed || null,
+                  modelUsed: pill.modelUsed || act._resolvedModel || null,
                   elapsedMs: pill.elapsedMs,
                   worktreeName: worktreeInfo.displayName,
                   changedFiles: pill.changedFiles || [],
-                  output: pill.output || pill.progressTail || ''
+                  output: digestPath ? `摘要: ${path.basename(digestPath)} — ${pill.output || pill.progressTail || ''}` : pill.output || pill.progressTail || ''
                 }
               })
             }
@@ -2259,6 +2360,7 @@ export function createSupervisorChatManager({
                   effort: pill.effort || cmdSpec?.effort || '',
                   context: pill.contextPreset || cmdSpec?.context || 'auto',
                   ok: Boolean(res.ok),
+                  errorText: pill.error || (!res.ok ? pill.output : ''),
                   failover: Boolean(pill.failoverNote),
                   reviewVerdict: pill.reviewVerdict || null,
                   testsPassed,

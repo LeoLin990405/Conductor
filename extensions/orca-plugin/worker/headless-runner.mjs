@@ -22,9 +22,54 @@ export const ROLE_EXECUTION_DEFAULTS = Object.freeze({
 })
 
 // Verified local CLI tier aliases (only map vendors with guaranteed official aliases)
+// Keep `balanced` on `sonnet` so routine implement/debug tasks do not burn Opus/Fable by default.
 export const VENDOR_TIER_MODELS = Object.freeze({
-  claude: { fast: 'sonnet', balanced: 'opus', deep: 'fable' }
+  claude: { fast: 'sonnet', balanced: 'sonnet', deep: 'fable' }
 })
+
+function readCodexDefaultModel() {
+  try {
+    const cfgPath = path.join(os.homedir(), '.codex', 'config.toml')
+    if (!fs.existsSync(cfgPath)) return ''
+    const raw = fs.readFileSync(cfgPath, 'utf8')
+    const m = raw.match(/^\s*model\s*=\s*["']([^"'\n]+)["']/m)
+    return m?.[1]?.trim() || ''
+  } catch {
+    return ''
+  }
+}
+
+function readClaudeDefaultModel() {
+  try {
+    const cfgPath = path.join(os.homedir(), '.claude', 'settings.json')
+    if (!fs.existsSync(cfgPath)) return ''
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+    return typeof parsed?.model === 'string' ? parsed.model.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Resolve the effective model name for UI badges, dispatch logs, and event store
+ * even when `--model` was not passed explicitly (never returns inner parens).
+ */
+export function resolveEffectiveModelLabel(agent = null, profile = null) {
+  const explicit = String(profile?.model || '').trim()
+  if (explicit) return { model: explicit, isDefault: false }
+  const orcaAgent = String(agent?.orcaAgent || agent?.id || '').trim().toLowerCase()
+  const agentDefault = String(agent?.defaultModel || '').trim()
+  let fallback = agentDefault
+  if (!fallback && orcaAgent === 'codex') fallback = readCodexDefaultModel()
+  if (!fallback && orcaAgent === 'claude') fallback = readClaudeDefaultModel()
+  if (!fallback) {
+    const cap = CLI_CAPABILITIES[orcaAgent]
+    if (Array.isArray(cap?.fallbackModels) && cap.fallbackModels.length > 0) {
+      fallback = cap.fallbackModels[0]
+    }
+  }
+  return { model: fallback || '', isDefault: Boolean(fallback) }
+}
 
 export const CONTEXT_PRESETS = Object.freeze({
   auto: { id: 'auto', label: '上下文: 默认', nativeTokens: null, memoryBudgetChars: 2600 },

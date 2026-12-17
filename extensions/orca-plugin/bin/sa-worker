@@ -17,7 +17,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { resolveAdaptiveTimeoutPolicy } from '../worker/freehand-runtime.mjs'
-import { CONTEXT_PRESETS, resolveWorkerExecutionProfile, runHeadlessWorker } from '../worker/headless-runner.mjs'
+import {
+  CONTEXT_PRESETS,
+  resolveEffectiveModelLabel,
+  resolveWorkerExecutionProfile,
+  runHeadlessWorker
+} from '../worker/headless-runner.mjs'
 import {
   CODEXBAR_SNAPSHOT_PATH,
   ROUTING_POLICY_PATH,
@@ -278,8 +283,10 @@ function emitWorkerMeta(line) {
       context: opts.context,
       roleProfile: isFailover ? { ...(savedRoleProfile || {}), model: '' } : savedRoleProfile
     })
+    const effModel = resolveEffectiveModelLabel(agent, profile)
+    const modelTag = effModel.model ? `, model=${effModel.model}${effModel.isDefault ? '·默认' : ''}` : ''
     emitWorkerMeta(
-      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${profile.model ? `, model=${profile.model}` : ''}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}, idle=${idleSec}s, max=${maxSec}s)`
+      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}, idle=${idleSec}s, max=${maxSec}s)`
     )
     if (agent.kind === 'direct-bridge' && agent.bridgeUrl) {
       return runDirectBridge(agent, prompt, timeoutMs)

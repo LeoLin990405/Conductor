@@ -480,3 +480,104 @@ export function upsertMemoryLedgerEntry({ memoryFile, entry, maxEntries = 16 } =
     return false
   }
 }
+
+/**
+ * Append a sanitized per-call Supervisor Brain telemetry record to
+ * `~/.conductor/threads/<threadId>/brain-trace.jsonl` (0600) so wasted steps,
+ * format retries, and dispatcher blocks are diagnosable post-run.
+ */
+export function appendBrainTrace(threadId, entry = {}, baseDir = DEFAULT_THREADS_BASE_DIR) {
+  if (!threadId || !entry || typeof entry !== 'object') return null
+  const safeId = sanitizeThreadId(threadId)
+  const tracePath = path.join(baseDir, safeId, 'brain-trace.jsonl')
+  try {
+    fs.mkdirSync(path.dirname(tracePath), { recursive: true, mode: 0o700 })
+    const rec = {
+      ts: Number(entry.ts || Date.now()),
+      threadId: String(threadId),
+      turnId: entry.turnId ? String(entry.turnId) : null,
+      step: Number(entry.step || 0),
+      brainId: String(entry.brainId || ''),
+      latencyMs: Math.max(0, Math.round(Number(entry.latencyMs || 0))),
+      promptChars: Math.max(0, Math.round(Number(entry.promptChars || 0))),
+      outputChars: Math.max(0, Math.round(Number(entry.outputChars || 0))),
+      parsedActions: Array.isArray(entry.parsedActions) ? entry.parsedActions.slice(0, 8) : [],
+      outcome: String(entry.outcome || 'ok'),
+      note: entry.note ? String(entry.note).slice(0, 200) : ''
+    }
+    fs.appendFileSync(tracePath, `${JSON.stringify(rec)}\n`, { encoding: 'utf8', mode: 0o600 })
+    try {
+      fs.chmodSync(tracePath, 0o600)
+    } catch {
+      // ignore
+    }
+    return rec
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Auto-distill large worker outputs (> 1500 chars) into a clean, compact markdown digest
+ * inside `$SA_SCRATCH_DIR/digest-<pillKey>.md` so downstream workers don't waste time
+ * reading 50KB+ raw terminal logs.
+ */
+export function writeStepDigest({
+  scratchDir,
+  pillKey = 'step',
+  title = '',
+  agentLabel = '',
+  modelUsed = '',
+  output = '',
+  changedFiles = [],
+  minOutputChars = 1500,
+  maxDigestChars = 2400
+} = {}) {
+  const raw = String(output || '')
+  if (!scratchDir || raw.length < minOutputChars) return null
+  try {
+    fs.mkdirSync(scratchDir, { recursive: true, mode: 0o700 })
+    const safeKey = String(pillKey || 'step').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)
+    const digestPath = path.join(scratchDir, `digest-${safeKey}.md`)
+    const cleanedLines = raw
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((l) => l.trimEnd())
+      .filter((l) => {
+        const t = l.trim()
+        if (!t) return false
+        if (t.startsWith('[sa-worker]') || t.startsWith('[sa-worker:')) return false
+        if (/^执行命令:|^thinking\b|^Reading\b/i.test(t)) return false
+        return true
+      })
+
+    const head = cleanedLines.slice(0, 18)
+    const tail = cleanedLines.length > 36 ? cleanedLines.slice(-18) : cleanedLines.slice(18)
+    const body =
+      cleanedLines.length > 36
+        ? [...head, '', `... (omitted ${cleanedLines.length - 36} middle lines; full output in step log) ...`, '', ...tail].join('\n')
+        : cleanedLines.join('\n')
+
+    const header = [
+      `# Step Digest: ${title || safeKey}`,
+      `- Worker: ${[agentLabel, modelUsed].filter(Boolean).join(' / ') || 'worker'}`,
+      Array.isArray(changedFiles) && changedFiles.length > 0
+        ? `- Changed files: ${changedFiles.slice(0, 12).map((f) => f.path || f).join(', ')}`
+        : null,
+      ''
+    ]
+      .filter((x) => x !== null)
+      .join('\n')
+
+    const content = `${header}${body.slice(0, maxDigestChars)}\n`
+    fs.writeFileSync(digestPath, content, { encoding: 'utf8', mode: 0o600 })
+    try {
+      fs.chmodSync(digestPath, 0o600)
+    } catch {
+      // ignore
+    }
+    return digestPath
+  } catch {
+    return null
+  }
+}

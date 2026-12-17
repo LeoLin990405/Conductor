@@ -4661,6 +4661,8 @@ function render() {
       'step.completed': { label: '步骤完成', cls: 'wb-tag--ok' },
       'step.failed': { label: '步骤失败', cls: 'wb-tag--err' },
       'step.cancelled': { label: '步骤停止', cls: 'wb-tag--warn' },
+      'step.blocked': { label: '策略拦截', cls: 'wb-tag--warn' },
+      'step.format_retry': { label: '协议纠偏', cls: 'wb-tag--warn' },
       'attention.asked': { label: '待你拍板', cls: 'wb-tag--warn' },
       'attention.answered': { label: '已拍板', cls: 'wb-tag--ok' },
       'turn.completed': { label: '本轮完成', cls: 'wb-tag--ok' },

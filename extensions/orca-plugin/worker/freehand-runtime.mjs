@@ -340,23 +340,48 @@ function unescapeXmlEntities(str) {
 }
 
 /**
- * Parse one or more DeepSeek-1214 native DSML (`<｜｜DSML｜｜ invoke name="bash">...`)
+ * Detect raw/broken protocol output (malformed JSON or leaked DSML/XML tool tags)
+ * so the supervisor loop triggers a format-correction retry instead of leaking raw
+ * protocol syntax into the user-facing chat bubble.
+ */
+export function looksLikeMalformedProtocolOutput(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return false
+  if (/"action"\s*:/.test(s) || s.startsWith('{')) return true
+  if (/[｜|]+\s*DSML\s*[｜|]+/i.test(s)) return true
+  if (/<\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?(?:calls|invoke|parameter|function_calls)\b/i.test(s)) return true
+  return false
+}
+
+/**
+ * Parse one or more DeepSeek-1214 native DSML (`<｜DSML｜invoke name="bash">...`,
+ * including double-pipe/spaced variants like `<｜｜DSML｜｜ invoke name="action">bash</｜｜DSML｜｜ parameter>`)
  * or generic XML `<invoke name="bash">` tool calls.
  */
 function parseDsmlToolCalls(txt) {
   const invokeRe =
-    /<(?:[｜|]+DSML[｜|]+\s*)?invoke\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/(?:[｜|]+DSML[｜|]+\s*)?invoke>/gi
+    /<\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?invoke\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?invoke\s*>/gi
   const results = []
   let invokeMatch
   while ((invokeMatch = invokeRe.exec(txt)) !== null) {
-    const fnName = String(invokeMatch[1] || '').trim().toLowerCase()
+    let fnName = String(invokeMatch[1] || '').trim().toLowerCase()
     const body = invokeMatch[2] || ''
+    // Handle DeepSeek-1214 mutated DSML: `<invoke name="action" string="true">bash</parameter>`
+    if (fnName === 'action') {
+      const lead = body.match(/^\s*([a-zA-Z0-9_-]+)\s*<\s*\/\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?(?:parameter|invoke)\s*>/i)
+      if (lead?.[1]) {
+        fnName = lead[1].trim().toLowerCase()
+      }
+    }
     const params = {}
     const paramRe =
-      /<(?:[｜|]+DSML[｜|]+\s*)?parameter\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/(?:[｜|]+DSML[｜|]+\s*)?parameter>/gi
+      /<\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?parameter\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?parameter\s*>/gi
     let m
     while ((m = paramRe.exec(body)) !== null) {
       params[m[1]] = unescapeXmlEntities(m[2]).trim()
+    }
+    if (fnName === 'action' && typeof params.action === 'string' && params.action.trim()) {
+      fnName = params.action.trim().toLowerCase()
     }
     if ((fnName === 'bash' || fnName === 'shell' || fnName === 'run_shell') && params.command) {
       const rawT = params.timeout_s ?? params.timeoutSec

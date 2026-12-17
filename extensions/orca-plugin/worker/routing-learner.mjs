@@ -67,16 +67,46 @@ function makePacketId() {
 }
 
 /**
+ * Classify whether a worker failure was caused by wrapper/CLI/auth/quota infrastructure
+ * rather than model capability, so infra bugs never poison FuguNano win-rate stats.
+ */
+export function classifyFailureKind(errorText = '', { model = '' } = {}) {
+  const err = String(errorText || '')
+  const mod = String(model || '').trim().toLowerCase()
+  if (mod === 'pytest' || /^--?[a-z]/.test(mod)) return 'infra_error'
+  if (
+    /unrecognized_model|unknown\s+flag|unknown\s+option|cli_arg_error|took\s+"--dangerously-skip-permissions"|auth_error|unauthorized|invalid[_\s-]*api[_\s-]*key|quota[_\s-]*exhausted|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|ENOENT|spawn\s+\S+\s+ENOENT|aborted|cancelled/i.test(
+      err
+    )
+  ) {
+    return 'infra_error'
+  }
+  return 'task_failure'
+}
+
+/**
  * Deterministic, zero-secret structured task feature extractor for Sakana-Fugu /
  * Nemotron 3.5 Decision routing & offline training dataset generation.
  * Never persists raw prompt text, code snippets, or credentials.
+ *
+ * When `stepPrompt` is provided, step-level taskKind & scopeSize are evaluated from
+ * the current step rather than being polluted by a long parent turn prompt.
  */
-export function extractTaskFeatures({ prompt = '', role = 'implement', repo = '', worktreePath = '' } = {}) {
-  const txt = String(prompt || '').toLowerCase()
+export function extractTaskFeatures({ prompt = '', stepPrompt = '', effort = '', role = 'implement', repo = '', worktreePath = '' } = {}) {
+  const stepTxt = String(stepPrompt || '').trim().toLowerCase()
+  const fallbackTxt = String(prompt || '').toLowerCase()
+  const txt = stepTxt || fallbackTxt
   const cleanRole = cleanToken(role || 'implement', 24).toLowerCase()
+  const cleanEffort = cleanToken(effort || '', 16).toLowerCase()
+
+  const isTrivialChore =
+    /(?:搬运|移动文件|移动\s+\S+|清理.*残留|删除残留|删掉残留|重命名|复制文件|列出|查看目录|mv\s+|cp\s+|rm\s+|整理说明|改一下文案)/.test(
+      txt
+    )
 
   let taskKind = 'general'
   if (cleanRole === 'research') taskKind = 'research'
+  else if (isTrivialChore) taskKind = 'ops'
   else if (cleanRole === 'debug' || /(?:bug|报错|异常|崩溃|修复|fix|crash|trace|error|失败|卡死|停不掉)/.test(txt)) taskKind = 'debug'
   else if (/(?:重构|重写|架构|迁移|拆模块|refactor|rewrite|architecture|migrate)/.test(txt)) taskKind = 'refactor'
   else if (/(?:前端|界面|样式|动画|布局|按钮|面板|css|ui|ux|component|design|logo|icon|react|svelte)/.test(txt)) taskKind = 'ui'
@@ -86,19 +116,24 @@ export function extractTaskFeatures({ prompt = '', role = 'implement', repo = ''
   else if (/(?:api|rpc|数据库|sql|worker|server|backend|接口|路由|协议|gateway|auth|cache)/.test(txt)) taskKind = 'backend'
 
   let scopeSize = 'medium'
-  if (/(?:整仓|全量|全面|重写|重构|架构|所有|全部|多文件|跨模块|pipeline|end-to-end|系统)/.test(txt) || txt.length > 260) {
+  if (cleanEffort === 'low' || isTrivialChore) {
+    scopeSize = 'small'
+  } else if (['high', 'xhigh', 'max', 'ultra'].includes(cleanEffort)) {
+    scopeSize = 'large'
+  } else if (/(?:整仓|全量|全面|重写|重构|架构|所有|全部|多文件|跨模块|pipeline|end-to-end|系统)/.test(txt) || txt.length > 260) {
     scopeSize = 'large'
   } else if (/(?:微调|改一下|小修|加一个|文案|按钮|字段|typo|rename|bump)/.test(txt) && txt.length < 90) {
     scopeSize = 'small'
   }
 
+  const langSource = `${txt} ${fallbackTxt}`
   const langs = new Set()
-  if (/(?:\.mjs|\.js|node|javascript|npm|electron|orca-plugin)/.test(txt)) langs.add('js')
-  if (/(?:\.ts|\.tsx|typescript|react|next\.js|vite)/.test(txt)) langs.add('ts')
-  if (/(?:\.py|python|pytest|fastapi|uv\s|django|mlflow)/.test(txt)) langs.add('py')
-  if (/(?:\.go\b|golang|go test)/.test(txt)) langs.add('go')
-  if (/(?:\.rs\b|rust|cargo)/.test(txt)) langs.add('rust')
-  if (/(?:\.css|scss|tailwind|样式)/.test(txt)) langs.add('css')
+  if (/(?:\.mjs|\.js|node|javascript|npm|electron|orca-plugin)/.test(langSource)) langs.add('js')
+  if (/(?:\.ts|\.tsx|typescript|react|next\.js|vite)/.test(langSource)) langs.add('ts')
+  if (/(?:\.py|python|pytest|fastapi|uv\s|django|mlflow)/.test(langSource)) langs.add('py')
+  if (/(?:\.go\b|golang|go test)/.test(langSource)) langs.add('go')
+  if (/(?:\.rs\b|rust|cargo)/.test(langSource)) langs.add('rust')
+  if (/(?:\.css|scss|tailwind|样式)/.test(langSource)) langs.add('css')
   if (worktreePath && fs.existsSync(worktreePath)) {
     try {
       if (fs.existsSync(path.join(worktreePath, 'package.json'))) langs.add('js')
@@ -113,7 +148,9 @@ export function extractTaskFeatures({ prompt = '', role = 'implement', repo = ''
 
   const needsCrossFile = scopeSize === 'large' || /(?:前后端|跨文件|多模块|联动|全链路|集成)/.test(txt)
   let riskLevel = 'low'
-  if (/(?:删除|清空|重写|迁移|权限|认证|支付|生产|push|force|reset|schema|migration)/.test(txt)) {
+  if (cleanEffort === 'low' || isTrivialChore) {
+    riskLevel = 'low'
+  } else if (/(?:删除|清空|重写|迁移|权限|认证|支付|生产|push|force|reset|schema|migration)/.test(txt)) {
     riskLevel = 'high'
   } else if (['implement', 'architect', 'debug'].includes(cleanRole)) {
     riskLevel = scopeSize === 'large' ? 'high' : 'medium'
@@ -122,6 +159,7 @@ export function extractTaskFeatures({ prompt = '', role = 'implement', repo = ''
   return {
     taskKind,
     scopeSize,
+    effort: cleanEffort || 'auto',
     languages: Array.from(langs).slice(0, 4),
     needsCrossFile,
     riskLevel,
@@ -180,6 +218,14 @@ export function recordRoutingExperience(entry, { ledgerPath = DEFAULT_EXPERIENCE
     return { ok: false, skipped: true }
   }
   const reviewVerdict = cleanToken(entry.reviewVerdict, 24) || null
+  const failureKind = !entry.ok
+    ? entry.failureKind || classifyFailureKind(entry.errorText || entry.error || '', { model: entry.model })
+    : null
+  const infraError = Boolean(!entry.ok && failureKind === 'infra_error')
+  if (infraError) {
+    // Never pollute model capability posteriors with CLI wrapper / auth / quota infra errors
+    return { ok: true, skipped: true, reason: 'infra_error', failureKind }
+  }
   const verifierStatus =
     entry.verifierStatus && Object.prototype.hasOwnProperty.call(VERIFIER_WEIGHTS, entry.verifierStatus)
       ? entry.verifierStatus
@@ -325,6 +371,40 @@ export function attachReviewOutcomeToLastImplement({
     return { ok: true, updated: false }
   } catch (err) {
     return { ok: false, updated: false, error: String(err?.message || err) }
+  }
+}
+
+export function pruneInfraPollutedExperience({ ledgerPath = DEFAULT_EXPERIENCE_PATH } = {}) {
+  try {
+    if (!fs.existsSync(ledgerPath)) return { ok: true, removed: 0, kept: 0 }
+    const rawLines = fs
+      .readFileSync(ledgerPath, 'utf8')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+    const keptLines = []
+    let removed = 0
+    for (const line of rawLines) {
+      try {
+        const obj = JSON.parse(line)
+        const isPolluted =
+          Boolean(obj?.infraError) ||
+          (!obj?.ok && classifyFailureKind(obj?.error || '', { model: obj?.model }) === 'infra_error')
+        if (isPolluted) {
+          removed += 1
+          continue
+        }
+        keptLines.push(line)
+      } catch {
+        removed += 1
+      }
+    }
+    if (removed > 0) {
+      writeFileAtomic0600(ledgerPath, keptLines.length > 0 ? `${keptLines.join('\n')}\n` : '')
+    }
+    return { ok: true, removed, kept: keptLines.length }
+  } catch (err) {
+    return { ok: false, removed: 0, kept: 0, error: String(err?.message || err) }
   }
 }
 
@@ -620,6 +700,7 @@ export function summarizeComboStats(
 
   for (const e of entries || []) {
     if (!e || !e.agentId || !e.role) continue
+    if (e.infraError || (!e.ok && classifyFailureKind(e.error || '', { model: e.model }) === 'infra_error')) continue
     if (cleanRole && e.role !== cleanRole) continue
     const vStatus =
       e.verifierStatus ||
