@@ -30,12 +30,15 @@ const ui = {
   dispatchDrafts: new Map(), // approvalId -> { rememberRole, items: Map<idx, draft> }
   showInactiveRoster: false,
   memoryOpen: false,
-  memoryTab: 'thread', // 'thread' | 'memfw'
+  memoryTab: 'thread', // 'thread' | 'events' | 'memfw'
   memoryContent: '',
   memoryDirty: false,
   memorySaving: false,
   memoryPath: '',
   memoryLoading: false,
+  eventsLoading: false,
+  eventsData: null,
+  eventsWorktreeOnly: false,
   memfwQuery: '',
   memfwSearching: false,
   memfwResults: [],
@@ -252,6 +255,7 @@ function computeSnapSig(snap) {
     msgs: snap.activeThread?.messages?.length,
     last: snap.activeThread?.messages?.at(-1),
     mem: snap.activeMemory?.bytes,
+    evTotal: snap.activeEventStore?.stats?.totalAll || 0,
     running: snap.runningThreadIds,
     att: snap.overview?.attentionCount ?? 0,
     workers: (snap.overview?.activeWorkers || []).map((w) => [w.threadId, w.pillKey, w.agentId, w.activityState, w.maxSec]),
@@ -372,22 +376,63 @@ async function deleteActiveThread() {
   await deleteThreadById(ui.activeThreadId)
 }
 
-async function toggleMemoryDrawer() {
+async function loadThreadEvents({ worktreeOnly = ui.eventsWorktreeOnly } = {}) {
+  ui.eventsLoading = true
+  render()
+  try {
+    const res = await callWorker(
+      'supervisor.events',
+      { threadId: ui.activeThreadId || null, limit: 120, worktreeOnly: Boolean(worktreeOnly) },
+      8000
+    )
+    if (res?.ok) ui.eventsData = res
+  } catch (err) {
+    showToast(`读取事件库失败：${err?.message || err}`)
+  } finally {
+    ui.eventsLoading = false
+    render()
+  }
+}
+
+async function toggleMemoryDrawer(initialTab = null) {
+  const tab = typeof initialTab === 'string' ? initialTab : null
+  if (tab && ui.memoryOpen && ui.memoryTab !== tab) {
+    ui.memoryTab = tab
+    if (tab === 'events') {
+      await loadThreadEvents()
+      return
+    }
+    render()
+    return
+  }
   ui.memoryOpen = !ui.memoryOpen
   if (!ui.memoryOpen) {
     render()
     return
   }
+  if (tab) ui.memoryTab = tab
   ui.animateMemory = true
   ui.memoryLoading = true
   render()
   try {
-    const res = await callWorker('supervisor.readMemory', { threadId: ui.activeThreadId || null }, 8000)
-    ui.memoryContent = res?.content || ''
-    ui.memoryDirty = false
-    ui.memoryPath = res?.path || ''
+    const [memRes, evRes] = await Promise.all([
+      callWorker('supervisor.readMemory', { threadId: ui.activeThreadId || null }, 8000).catch(() => null),
+      callWorker(
+        'supervisor.events',
+        { threadId: ui.activeThreadId || null, limit: 120, worktreeOnly: Boolean(ui.eventsWorktreeOnly) },
+        8000
+      ).catch(() => null),
+    ])
+    if (memRes) {
+      ui.memoryContent = memRes.content || ''
+      ui.memoryDirty = false
+      ui.memoryPath = memRes.path || ''
+    }
+    if (evRes?.ok) {
+      ui.eventsData = evRes
+    }
   } catch (err) {
-    showToast(`读取记忆文件失败：${err?.message || err}`)
+    showToast(`读取记忆与事件库失败：${err?.message || err}`)
   } finally {
     ui.memoryLoading = false
     render()
@@ -428,7 +473,7 @@ async function clearThreadMemory() {
   }
 }
 
-async function retryLastTurn() {
+async function retryLastTurn({ mode = 'resume' } = {}) {
   if (ui.retrying || !ui.activeThreadId) return
   ui.retrying = true
   ui.shouldScrollBottom = true
@@ -440,13 +485,20 @@ async function retryLastTurn() {
         threadId: ui.activeThreadId,
         brainId: ui.brainId || 'deepseek-flash',
         targetHost: ui.targetHost || getLocalHostId(ui.snap),
+        mode: mode === 'restart' ? 'restart' : 'resume',
       },
       20000
     )
     if (res?.snapshot) applySnapshot(res.snapshot, { preserveLocalPickers: true })
-    showToast('已重新发起本轮执行')
+    if (mode === 'restart') {
+      showToast('已从头重跑本轮（原记录仍保留在事件库）')
+    } else if (res?.preservedDoneCount > 0) {
+      showToast(`已从断点续跑（保留 ${res.preservedDoneCount} 个已完成步骤）`)
+    } else {
+      showToast('已从事件库断点续跑')
+    }
   } catch (err) {
-    showToast(`重试失败：${err?.message || err}`)
+    showToast(`续跑失败：${err?.message || err}`)
   } finally {
     ui.retrying = false
     render()
@@ -2668,13 +2720,24 @@ function renderMessage(msg, { isLast = false, isRunning = false, threadId = null
                 text: '已存 memfw',
               })
             : null,
+          isLast && !isRunning && (msg.status === 'cancelled' || msg.status === 'error' || delegations.length > 0)
+            ? el('button', {
+                className: 'wb-btn wb-btn--xs wb-btn--primary',
+                type: 'button',
+                disabled: ui.retrying,
+                title: '保留已完成步骤与 scratch 产物，直接从事件库断点继续',
+                text: ui.retrying ? '续跑中…' : '从断点续跑',
+                onClick: () => retryLastTurn({ mode: 'resume' }),
+              })
+            : null,
           isLast && !isRunning
             ? el('button', {
                 className: 'wb-ghost-btn wb-ghost-btn--xs',
                 type: 'button',
                 disabled: ui.retrying,
-                text: ui.retrying ? '重试中…' : '重试本轮',
-                onClick: retryLastTurn,
+                title: '清空本轮卡片从 Step 0 重跑（事件库历史仍完整保留）',
+                text: ui.retrying ? '处理中…' : '从头重跑',
+                onClick: () => retryLastTurn({ mode: 'restart' }),
               })
             : null,
         ])
@@ -2844,12 +2907,12 @@ function renderDshOverview(snap) {
                       : null,
                     t.stage?.code === 'blocked'
                       ? el('button', {
-                          className: 'wb-ghost-btn wb-ghost-btn--xs',
+                          className: 'wb-btn wb-btn--xs wb-btn--primary',
                           type: 'button',
-                          text: '重试本轮',
+                          text: '从断点续跑',
                           onClick: async () => {
                             await openTicketInChat(t.id)
-                            await retryLastTurn()
+                            await retryLastTurn({ mode: 'resume' })
                           },
                         })
                       : null,
@@ -4587,6 +4650,125 @@ function render() {
     )
   }
 
+  const activeEvStats = snap?.activeEventStore?.stats || ui.eventsData?.stats || null
+  const eventCountBadge = Number(activeEvStats?.totalAll || activeEvStats?.total || 0)
+
+  const formatEventMeta = (ev) => {
+    const t = String(ev?.type || '')
+    const map = {
+      'turn.started': { label: ev?.payload?.mode === 'resume' ? '断点续跑' : '轮次开始', cls: 'wb-tag--accent' },
+      'step.dispatched': { label: '派发步骤', cls: '' },
+      'step.completed': { label: '步骤完成', cls: 'wb-tag--ok' },
+      'step.failed': { label: '步骤失败', cls: 'wb-tag--err' },
+      'step.cancelled': { label: '步骤停止', cls: 'wb-tag--warn' },
+      'attention.asked': { label: '待你拍板', cls: 'wb-tag--warn' },
+      'attention.answered': { label: '已拍板', cls: 'wb-tag--ok' },
+      'turn.completed': { label: '本轮完成', cls: 'wb-tag--ok' },
+      'turn.interrupted': { label: '本轮中断', cls: 'wb-tag--err' },
+      'turn.restarted': { label: '从头重跑', cls: 'wb-tag--warn' },
+    }
+    return map[t] || { label: t || '事件', cls: '' }
+  }
+
+  const renderEventStorePane = () => {
+    if (ui.eventsLoading && !ui.eventsData) {
+      return el('div', { className: 'wb-sub', text: '正在加载事件库…' })
+    }
+    const data = ui.eventsData || {}
+    const stats = data.stats || activeEvStats || {}
+    const evs = Array.isArray(data.events) ? [...data.events].reverse() : []
+    const arts = Array.isArray(data.artifacts) ? data.artifacts : []
+    const pinnedPath = String(activeThread?.worktreePath || data.worktreePath || '').replace(/\/+$/, '')
+
+    return el('div', { className: 'wb-ev-pane' }, [
+      el('div', { className: 'wb-row wb-row--between wb-ev-summary' }, [
+        el('span', {
+          className: 'wb-sub mono',
+          text: `共 ${stats.total || 0} 条事件 · ${stats.turns || 0} 轮 · 完成 ${stats.completedSteps || 0} 步 · 失败/停止 ${(stats.failedSteps || 0) + (stats.cancelledSteps || 0)} 步 · 产物 ${arts.length} 份`,
+        }),
+        el('div', { className: 'wb-row' }, [
+          el('label', { className: 'wb-ev-toggle' }, [
+            el('input', {
+              type: 'checkbox',
+              checked: Boolean(ui.eventsWorktreeOnly),
+              onChange: (e) => {
+                ui.eventsWorktreeOnly = Boolean(e.target.checked)
+                loadThreadEvents({ worktreeOnly: ui.eventsWorktreeOnly })
+              },
+            }),
+            el('span', { text: '仅看当前锁定项目' }),
+          ]),
+          el('button', {
+            className: 'wb-ghost-btn wb-ghost-btn--xs',
+            type: 'button',
+            text: ui.eventsLoading ? '刷新中…' : '刷新',
+            onClick: () => loadThreadEvents(),
+          }),
+        ]),
+      ]),
+      arts.length > 0
+        ? el('div', { className: 'wb-ev-artifacts' }, [
+            el('span', { className: 'wb-sub', text: '可复用产物：' }),
+            ...arts.slice(0, 8).map((a) =>
+              el('span', {
+                className: 'wb-tag mono',
+                title: a.path || a.name,
+                text: `${a.name} (${formatBytes(a.bytes || 0)})`,
+              })
+            ),
+          ])
+        : null,
+      evs.length === 0
+        ? el('div', { className: 'wb-sub', text: '当前工单暂无事件记录，发起第一轮执行后会自动落盘到 events.jsonl。' })
+        : el(
+            'div',
+            { className: 'wb-ev-list' },
+            evs.slice(0, 40).map((ev) => {
+              const meta = formatEventMeta(ev)
+              const p = ev.payload || {}
+              const evPath = String(ev.worktreePath || '').replace(/\/+$/, '')
+              const isOtherRepo = Boolean(pinnedPath && evPath && pinnedPath !== evPath)
+              const mainText =
+                p.title ||
+                p.userText ||
+                p.question ||
+                p.answer ||
+                p.contentPreview ||
+                p.error ||
+                (ev.type === 'turn.restarted' ? `保留历史后从头重跑（原完成 ${p.previousCompletedSteps || 0} 步）` : '')
+              const detailText = [
+                p.agentLabel || p.agentId || null,
+                p.modelUsed || null,
+                p.elapsedMs ? `${Math.round(p.elapsedMs / 1000)}s` : null,
+                Array.isArray(p.changedFiles) && p.changedFiles.length > 0 ? `改动 ${p.changedFiles.length} 文件` : null,
+                p.error && p.title ? p.error : null,
+                p.summary && !p.error ? p.summary : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+              return el('div', { className: `wb-ev-row${isOtherRepo ? ' is-other-repo' : ''}` }, [
+                el('div', { className: 'wb-row wb-row--between' }, [
+                  el('div', { className: 'wb-row' }, [
+                    el('span', { className: 'wb-ev-seq mono', text: `#${ev.seq || ''}` }),
+                    el('span', { className: `wb-tag ${meta.cls}`, text: meta.label }),
+                    ev.worktreeName
+                      ? el('span', {
+                          className: `wb-tag mono${isOtherRepo ? ' wb-tag--warn' : ''}`,
+                          title: isOtherRepo ? '非当前锁定仓库事件，续跑时会自动隔离不复用' : evPath,
+                          text: isOtherRepo ? `隔离 · ${ev.worktreeName}` : ev.worktreeName,
+                        })
+                      : null,
+                  ]),
+                  el('span', { className: 'wb-sub mono', text: ev.ts ? new Date(ev.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '' }),
+                ]),
+                mainText ? el('div', { className: 'wb-ev-title', text: String(mainText).slice(0, 180) }) : null,
+                detailText ? el('div', { className: 'wb-ev-detail mono', text: detailText.slice(0, 260) }) : null,
+              ])
+            })
+          ),
+    ])
+  }
+
   const memoryDrawer = ui.memoryOpen
     ? el('div', { className: `wb-memory-drawer${ui.animateMemory ? ' is-opening' : ''}` }, [
         el('div', { className: 'wb-memory-inner' }, [
@@ -4599,6 +4781,15 @@ function render() {
                 onClick: () => {
                   ui.memoryTab = 'thread'
                   render()
+                },
+              }),
+              el('button', {
+                className: `wb-nav-tab${ui.memoryTab === 'events' ? ' is-active' : ''}`,
+                type: 'button',
+                text: eventCountBadge > 0 ? `事件库 (${eventCountBadge})` : '事件库',
+                onClick: () => {
+                  ui.memoryTab = 'events'
+                  loadThreadEvents()
                 },
               }),
               el('button', {
@@ -4647,7 +4838,7 @@ function render() {
                   className: 'wb-memory-editor mono',
                   rows: '5',
                   'data-field-id': 'wb-memory-editor',
-                  placeholder: '在此写下项目约束或背景，下一轮对话立即生效；主管也会在长任务中自行维护此文件。',
+                  placeholder: '在此写下项目约束或背景，下一轮对话立即生效；每步完成的子 Agent 也会自动沉淀到此文件。',
                   value: ui.memoryContent,
                   onInput: (e) => {
                     ui.memoryContent = e.target.value
@@ -4656,7 +4847,9 @@ function render() {
                     if (saveBtn) saveBtn.disabled = false
                   },
                 })
-            : el('div', { className: 'wb-mem-list' }, [
+            : ui.memoryTab === 'events'
+              ? renderEventStorePane()
+              : el('div', { className: 'wb-mem-list' }, [
                 el('div', { className: 'wb-mem-search-row' }, [
                   el('input', {
                     className: 'wb-mem-search-input',
@@ -4716,14 +4909,30 @@ function render() {
             el('span', { className: stageTagClass(activeStage.tone), text: activeStage.label }),
             el('span', { className: 'wb-stage-hint', text: activeStage.actionHint || '' }),
           ]),
-          activeStage.code === 'needs_review'
-            ? el('button', {
-                className: 'wb-ghost-btn wb-ghost-btn--xs',
-                type: 'button',
-                text: '标记已阅',
-                onClick: () => markTicketReviewed(activeThread.id),
-              })
-            : null,
+          activeStage.code === 'blocked' && !isRunning
+            ? el('div', { className: 'wb-row' }, [
+                el('button', {
+                  className: 'wb-btn wb-btn--xs wb-btn--primary',
+                  type: 'button',
+                  disabled: ui.retrying,
+                  text: ui.retrying ? '续跑中…' : '从断点续跑',
+                  onClick: () => retryLastTurn({ mode: 'resume' }),
+                }),
+                el('button', {
+                  className: 'wb-ghost-btn wb-ghost-btn--xs',
+                  type: 'button',
+                  text: '查看事件库',
+                  onClick: () => toggleMemoryDrawer('events'),
+                }),
+              ])
+            : activeStage.code === 'needs_review'
+              ? el('button', {
+                  className: 'wb-ghost-btn wb-ghost-btn--xs',
+                  type: 'button',
+                  text: '标记已阅',
+                  onClick: () => markTicketReviewed(activeThread.id),
+                })
+              : null,
         ])
       )
     }

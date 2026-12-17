@@ -3181,6 +3181,75 @@ html.light .wb-agent-chip.ag-fleet { color: #0e7490; }
   gap: 3px;
 }
 
+.wb-ev-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-ev-summary {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-ev-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.wb-ev-artifacts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-ev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.wb-ev-row {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wb-ev-row.is-other-repo {
+  opacity: 0.65;
+  border-style: dashed;
+}
+
+.wb-ev-seq {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.wb-ev-title {
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.wb-ev-detail {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
 .wb-toast {
   position: fixed;
   right: 18px;

@@ -1,0 +1,482 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const DEFAULT_THREADS_BASE_DIR = path.join(os.homedir(), '.conductor', 'threads')
+const LEDGER_START = '<!-- SA_EVENT_LEDGER_START -->'
+const LEDGER_END = '<!-- SA_EVENT_LEDGER_END -->'
+
+const SCRATCH_INTERNAL_PATTERNS = [
+  /^roster\.json$/i,
+  /^step-\d+\.log$/i,
+  /^\.sa-meta-/i,
+  /^\./
+]
+
+function sanitizeThreadId(threadId) {
+  return String(threadId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default'
+}
+
+function normalizePath(p) {
+  return String(p || '').trim().replace(/\/+$/, '')
+}
+
+function sameWorktreePath(a, b) {
+  const na = normalizePath(a)
+  const nb = normalizePath(b)
+  if (!na || !nb) return false
+  return na === nb
+}
+
+function summarizeText(raw, maxLen = 220) {
+  const clean = String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('[sa-worker]') && !l.startsWith('[sa-worker:'))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!clean) return ''
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean
+}
+
+export function getThreadEventsPath(threadId, baseDir = DEFAULT_THREADS_BASE_DIR) {
+  const safeId = sanitizeThreadId(threadId)
+  return path.join(baseDir, safeId, 'events.jsonl')
+}
+
+function readAllEventsRaw(eventsPath) {
+  if (!eventsPath || !fs.existsSync(eventsPath)) return []
+  try {
+    const raw = fs.readFileSync(eventsPath, 'utf8')
+    const out = []
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (parsed && typeof parsed === 'object' && parsed.type) {
+          out.push(parsed)
+        }
+      } catch {
+        // skip truncated/corrupt tail line safely
+      }
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+export function appendThreadEvent(threadId, event = {}, baseDir = DEFAULT_THREADS_BASE_DIR) {
+  if (!threadId || !event?.type) return null
+  const eventsPath = getThreadEventsPath(threadId, baseDir)
+  try {
+    fs.mkdirSync(path.dirname(eventsPath), { recursive: true, mode: 0o700 })
+    const existing = readAllEventsRaw(eventsPath)
+    const lastSeq = existing.length > 0 ? Number(existing[existing.length - 1].seq || existing.length) : 0
+    const record = {
+      seq: lastSeq + 1,
+      ts: Number(event.ts || Date.now()),
+      threadId: String(threadId),
+      turnId: event.turnId ? String(event.turnId) : null,
+      worktreePath: normalizePath(event.worktreePath) || null,
+      worktreeName: event.worktreeName ? String(event.worktreeName).slice(0, 120) : '',
+      type: String(event.type),
+      payload: event.payload && typeof event.payload === 'object' ? event.payload : {}
+    }
+    fs.appendFileSync(eventsPath, `${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: 0o600 })
+    try {
+      fs.chmodSync(eventsPath, 0o600)
+    } catch {
+      // ignore chmod failures on restricted fs
+    }
+    return record
+  } catch {
+    return null
+  }
+}
+
+export function backfillThreadEventsIfNeeded(thread, baseDir = DEFAULT_THREADS_BASE_DIR) {
+  if (!thread?.id || !Array.isArray(thread.messages) || thread.messages.length === 0) return false
+  const eventsPath = getThreadEventsPath(thread.id, baseDir)
+  if (fs.existsSync(eventsPath)) return false
+
+  const records = []
+  let seq = 0
+  const push = (ev) => {
+    seq += 1
+    records.push({
+      seq,
+      ts: Number(ev.ts || Date.now()),
+      threadId: String(thread.id),
+      turnId: ev.turnId ? String(ev.turnId) : null,
+      worktreePath: normalizePath(ev.worktreePath) || null,
+      worktreeName: ev.worktreeName ? String(ev.worktreeName).slice(0, 120) : '',
+      type: String(ev.type),
+      payload: ev.payload || {}
+    })
+  }
+
+  let pendingUser = null
+  for (const m of thread.messages) {
+    if (!m) continue
+    if (m.role === 'user') {
+      pendingUser = m
+      continue
+    }
+    if (m.role !== 'assistant') continue
+    const wtPath = normalizePath(m.worktreePath) || null
+    const wtName = String(m.worktreeName || '')
+    const turnId = m.id || `turn_${seq + 1}`
+    push({
+      ts: pendingUser?.createdAt || m.createdAt || Date.now(),
+      turnId,
+      worktreePath: wtPath,
+      worktreeName: wtName,
+      type: 'turn.started',
+      payload: {
+        userText: String(pendingUser?.content || '').slice(0, 400),
+        brainId: m.brainId || thread.brainId || '',
+        targetHost: m.targetHost || thread.targetHost || '',
+        mode: 'backfill'
+      }
+    })
+    pendingUser = null
+
+    for (const d of m.delegations || []) {
+      if (!d) continue
+      const st = String(d.status || '')
+      const type =
+        st === 'done'
+          ? 'step.completed'
+          : st === 'cancelled'
+            ? 'step.cancelled'
+            : st === 'failed'
+              ? 'step.failed'
+              : 'step.dispatched'
+      push({
+        ts: d.finishedAt || d.startedAt || m.createdAt || Date.now(),
+        turnId,
+        worktreePath: wtPath,
+        worktreeName: wtName,
+        type,
+        payload: {
+          pillKey: d.key || '',
+          title: String(d.title || '').slice(0, 140),
+          role: d.role || 'worker',
+          agentId: d.agentId || '',
+          agentLabel: d.agentLabel || d.agentId || '',
+          vendor: d.vendor || '',
+          modelUsed: d.modelUsed || null,
+          execMode: d.execMode || null,
+          effort: d.effort || null,
+          elapsedMs: Number(d.elapsedMs || 0),
+          exitCode: d.exitCode ?? null,
+          error: d.error ? String(d.error).slice(0, 260) : null,
+          logPath: d.logPath || null,
+          changedFiles: Array.isArray(d.changedFiles) ? d.changedFiles.slice(0, 20) : [],
+          reviewVerdict: d.reviewVerdict || null,
+          summary: summarizeText(d.output || d.progressTail || '', 260)
+        }
+      })
+    }
+
+    if (m.attention?.question) {
+      push({
+        ts: m.attention.createdAt || m.finishedAt || m.createdAt || Date.now(),
+        turnId,
+        worktreePath: wtPath,
+        worktreeName: wtName,
+        type: 'attention.asked',
+        payload: {
+          question: String(m.attention.question || '').slice(0, 260),
+          context: String(m.attention.context || '').slice(0, 260)
+        }
+      })
+      if (m.attention.answeredAt) {
+        push({
+          ts: m.attention.answeredAt,
+          turnId,
+          worktreePath: wtPath,
+          worktreeName: wtName,
+          type: 'attention.answered',
+          payload: {
+            answer: String(m.attention.answer || '').slice(0, 260)
+          }
+        })
+      }
+    }
+
+    if (m.status === 'done') {
+      push({
+        ts: m.finishedAt || m.createdAt || Date.now(),
+        turnId,
+        worktreePath: wtPath,
+        worktreeName: wtName,
+        type: 'turn.completed',
+        payload: {
+          status: 'done',
+          stepCount: Number(m.meter?.step || (m.delegations || []).length || 0),
+          workerCalls: Number(m.meter?.workerCalls || 0),
+          contentPreview: summarizeText(m.content || '', 300),
+          diffStat: String(m.diffStat || '').slice(0, 300)
+        }
+      })
+    } else if (m.status === 'cancelled' || m.status === 'error') {
+      push({
+        ts: m.finishedAt || m.createdAt || Date.now(),
+        turnId,
+        worktreePath: wtPath,
+        worktreeName: wtName,
+        type: 'turn.interrupted',
+        payload: {
+          status: m.status,
+          error: m.error ? String(m.error).slice(0, 240) : null,
+          completedSteps: (m.delegations || []).filter((d) => d?.status === 'done').length,
+          failedSteps: (m.delegations || []).filter((d) => d?.status === 'failed' || d?.status === 'cancelled').length
+        }
+      })
+    }
+  }
+
+  if (records.length === 0) return false
+  try {
+    fs.mkdirSync(path.dirname(eventsPath), { recursive: true, mode: 0o700 })
+    const tmp = `${eventsPath}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, `${records.map((r) => JSON.stringify(r)).join('\n')}\n`, { encoding: 'utf8', mode: 0o600 })
+    fs.chmodSync(tmp, 0o600)
+    fs.renameSync(tmp, eventsPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function listScratchArtifacts(scratchDir, { maxFiles = 20 } = {}) {
+  if (!scratchDir || !fs.existsSync(scratchDir)) return []
+  try {
+    const entries = fs.readdirSync(scratchDir, { withFileTypes: true })
+    const out = []
+    for (const ent of entries) {
+      if (!ent.isFile()) continue
+      if (SCRATCH_INTERNAL_PATTERNS.some((re) => re.test(ent.name))) continue
+      const full = path.join(scratchDir, ent.name)
+      try {
+        const st = fs.statSync(full)
+        out.push({
+          name: ent.name,
+          path: full,
+          bytes: st.size,
+          mtimeMs: st.mtimeMs
+        })
+      } catch {
+        // ignore vanished file
+      }
+    }
+    out.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    return out.slice(0, maxFiles)
+  } catch {
+    return []
+  }
+}
+
+export function readThreadEvents(
+  threadId,
+  { baseDir = DEFAULT_THREADS_BASE_DIR, limit = 200, worktreePath = null, types = null } = {}
+) {
+  const eventsPath = getThreadEventsPath(threadId, baseDir)
+  let all = readAllEventsRaw(eventsPath)
+  const totalAll = all.length
+  if (worktreePath) {
+    all = all.filter((e) => !e.worktreePath || sameWorktreePath(e.worktreePath, worktreePath))
+  }
+  if (Array.isArray(types) && types.length > 0) {
+    const typeSet = new Set(types)
+    all = all.filter((e) => typeSet.has(e.type))
+  }
+  const stats = {
+    total: all.length,
+    totalAll,
+    turns: all.filter((e) => e.type === 'turn.started').length,
+    completedSteps: all.filter((e) => e.type === 'step.completed').length,
+    failedSteps: all.filter((e) => e.type === 'step.failed').length,
+    cancelledSteps: all.filter((e) => e.type === 'step.cancelled').length
+  }
+  const sliced = limit > 0 && all.length > limit ? all.slice(-limit) : all
+  return { path: eventsPath, total: all.length, events: sliced, stats }
+}
+
+/**
+ * Build a concise, repo-scoped checkpoint block from the append-only event store
+ * and scratch directory so both Breakpoint Resume and follow-up turns ("请继续")
+ * inherit finished worker results without repeating expensive work or mixing repos.
+ */
+export function buildEventCheckpointContext({
+  threadId,
+  worktreePath = null,
+  scratchDir = null,
+  baseDir = DEFAULT_THREADS_BASE_DIR,
+  resumeTurnId = null,
+  maxCompleted = 10,
+  maxFailed = 4,
+  maxChars = 2800
+} = {}) {
+  const eventsPath = getThreadEventsPath(threadId, baseDir)
+  const rawEvents = readAllEventsRaw(eventsPath)
+  const targetWt = normalizePath(worktreePath)
+
+  // Strictly scope to current repository when known, preventing drifted-repo contamination
+  const scopedEvents = targetWt
+    ? rawEvents.filter((e) => sameWorktreePath(e.worktreePath, targetWt))
+    : rawEvents
+  const ignoredOtherRepoSteps = targetWt
+    ? rawEvents.filter(
+        (e) =>
+          (e.type === 'step.completed' || e.type === 'step.failed' || e.type === 'step.cancelled') &&
+          e.worktreePath &&
+          !sameWorktreePath(e.worktreePath, targetWt)
+      ).length
+    : 0
+
+  const completed = scopedEvents.filter((e) => e.type === 'step.completed').slice(-maxCompleted)
+  const interrupted = scopedEvents
+    .filter((e) => {
+      if (e.type !== 'step.failed' && e.type !== 'step.cancelled') return false
+      if (resumeTurnId) return e.turnId === resumeTurnId
+      return true
+    })
+    .slice(-maxFailed)
+  const artifacts = listScratchArtifacts(scratchDir, { maxFiles: 12 })
+
+  if (completed.length === 0 && interrupted.length === 0 && artifacts.length === 0) {
+    return {
+      block: '',
+      completedCount: 0,
+      interruptedCount: 0,
+      artifactCount: 0,
+      ignoredOtherRepoSteps
+    }
+  }
+
+  const lines = []
+  lines.push(
+    resumeTurnId
+      ? `[Resume Checkpoint from Durable Event Store — repo: ${targetWt || 'workspace'}]`
+      : `[Durable Event Ledger & Scratch Artifacts — repo: ${targetWt || 'workspace'}]`
+  )
+  if (resumeTurnId) {
+    lines.push(
+      'RESUME RULE: You are resuming an interrupted turn from a durable breakpoint. NEVER re-dispatch already-completed steps listed below; reuse their summaries, changed files, and scratch artifacts directly, and continue from the interrupted/remaining work.'
+    )
+  } else {
+    lines.push(
+      'CONTINUITY RULE: Completed steps & scratch files below already ran on this repository in this thread. Reuse them directly instead of repeating completed research or setup.'
+    )
+  }
+
+  if (completed.length > 0) {
+    lines.push(`Completed steps (${completed.length}):`)
+    for (const ev of completed) {
+      const p = ev.payload || {}
+      const sec = p.elapsedMs ? `${Math.round(p.elapsedMs / 1000)}s` : ''
+      const who = [p.agentLabel || p.agentId, p.modelUsed].filter(Boolean).join('/')
+      const files =
+        Array.isArray(p.changedFiles) && p.changedFiles.length > 0
+          ? ` | files: ${p.changedFiles.slice(0, 5).map((f) => f.path || f).join(', ')}`
+          : ''
+      const logHint = p.logPath ? ` | log: ${p.logPath}` : ''
+      const digest = p.summary ? ` — ${p.summary}` : ''
+      lines.push(`- [DONE #${ev.seq}] ${p.title || p.pillKey || 'step'} (${[who, sec].filter(Boolean).join(', ')})${files}${logHint}${digest}`)
+    }
+  }
+
+  if (interrupted.length > 0) {
+    lines.push(`Interrupted / failed steps (${interrupted.length}):`)
+    for (const ev of interrupted) {
+      const p = ev.payload || {}
+      const tag = ev.type === 'step.cancelled' ? 'CANCELLED' : 'FAILED'
+      const err = p.error ? ` — ${p.error}` : ''
+      lines.push(`- [${tag} #${ev.seq}] ${p.title || p.pillKey || 'step'} (${p.agentLabel || p.agentId || 'worker'})${err}`)
+    }
+  }
+
+  if (artifacts.length > 0) {
+    lines.push(`Existing $SA_SCRATCH_DIR artifacts (${artifacts.length}):`)
+    for (const a of artifacts) {
+      const kb = a.bytes >= 1024 ? `${(a.bytes / 1024).toFixed(1)}KB` : `${a.bytes}B`
+      lines.push(`- ${a.name} (${kb}) -> ${a.path}`)
+    }
+  }
+
+  if (ignoredOtherRepoSteps > 0) {
+    lines.push(`(Note: ${ignoredOtherRepoSteps} step(s) from another repository were isolated and excluded.)`)
+  }
+
+  return {
+    block: lines.join('\n').slice(0, maxChars),
+    completedCount: completed.length,
+    interruptedCount: interrupted.length,
+    artifactCount: artifacts.length,
+    ignoredOtherRepoSteps
+  }
+}
+
+/**
+ * Auto-record a completed step into a managed section of `memory.md` without
+ * disturbing any human-written notes outside the markers.
+ */
+export function upsertMemoryLedgerEntry({ memoryFile, entry, maxEntries = 16 } = {}) {
+  if (!memoryFile || !entry?.title) return false
+  try {
+    fs.mkdirSync(path.dirname(memoryFile), { recursive: true, mode: 0o700 })
+    const existing = fs.existsSync(memoryFile) ? fs.readFileSync(memoryFile, 'utf8') : ''
+    const who = [entry.agentLabel || entry.agentId, entry.modelUsed].filter(Boolean).join('/')
+    const sec = entry.elapsedMs ? `${Math.round(entry.elapsedMs / 1000)}s` : ''
+    const repo = entry.worktreeName ? `[${entry.worktreeName}] ` : ''
+    const files =
+      Array.isArray(entry.changedFiles) && entry.changedFiles.length > 0
+        ? ` | 改动: ${entry.changedFiles.slice(0, 4).map((f) => f.path || f).join(', ')}`
+        : ''
+    const digest = summarizeText(entry.summary || entry.output || '', 180)
+    const line = `- ✅ ${repo}**${String(entry.title).slice(0, 90)}** (${[who, sec].filter(Boolean).join(', ')})${files}${digest ? ` — ${digest}` : ''}`
+
+    const startIdx = existing.indexOf(LEDGER_START)
+    const endIdx = existing.indexOf(LEDGER_END)
+    let userBody = existing
+    let ledgerLines = []
+
+    if (startIdx >= 0 && endIdx > startIdx) {
+      const before = existing.slice(0, startIdx).trimEnd()
+      const after = existing.slice(endIdx + LEDGER_END.length).trimStart()
+      userBody = [before, after].filter(Boolean).join('\n\n')
+      const inside = existing.slice(startIdx + LEDGER_START.length, endIdx)
+      ledgerLines = inside
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith('- ✅ '))
+    }
+
+    ledgerLines.push(line)
+    if (ledgerLines.length > maxEntries) {
+      ledgerLines = ledgerLines.slice(-maxEntries)
+    }
+
+    const managedBlock = [
+      LEDGER_START,
+      '## 自动沉淀 · 已完成步骤账本（断点续跑依据）',
+      ...ledgerLines,
+      LEDGER_END
+    ].join('\n')
+
+    const next = userBody.trim() ? `${userBody.trimEnd()}\n\n${managedBlock}\n` : `${managedBlock}\n`
+    const tmp = `${memoryFile}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, next, { encoding: 'utf8', mode: 0o600 })
+    fs.chmodSync(tmp, 0o600)
+    fs.renameSync(tmp, memoryFile)
+    return true
+  } catch {
+    return false
+  }
+}

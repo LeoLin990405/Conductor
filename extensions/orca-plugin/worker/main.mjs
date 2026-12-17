@@ -488,7 +488,17 @@ export function createWorkerRuntime(orca, options = {}) {
       orca.panels.handle('supervisor.retry', async (input) =>
         supervisorChat.retryLastTurn(input?.threadId || null, {
           brainId: input?.brainId || null,
-          targetHost: input?.targetHost || null
+          targetHost: input?.targetHost || null,
+          mode: input?.mode === 'restart' ? 'restart' : 'resume'
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.events', async (input) =>
+        supervisorChat.readEvents(input?.threadId || null, {
+          limit: Number(input?.limit || 120),
+          worktreeOnly: Boolean(input?.worktreeOnly)
         })
       )
     )

@@ -6,6 +6,14 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import {
+  appendThreadEvent,
+  backfillThreadEventsIfNeeded,
+  buildEventCheckpointContext,
+  listScratchArtifacts,
+  readThreadEvents,
+  upsertMemoryLedgerEntry
+} from './event-store.mjs'
+import {
   getBlockedFleetHosts,
   getFleetHosts,
   getLocalHostId,
@@ -728,7 +736,14 @@ export function createSupervisorChatManager({
     getHandoff: memfwBridge?.getHandoff || getMemfwHandoff
   }
   let threads = loadThreadsSync(storePath)
+  for (const th of threads) {
+    backfillThreadEventsIfNeeded(th, threadsBaseDir)
+  }
   const activeAborts = new Map() // threadId -> AbortController
+
+  function recordThreadEvent(threadId, ev) {
+    return appendThreadEvent(threadId, ev, threadsBaseDir)
+  }
   const activeExtenders = new Map() // threadId -> Set<{ extend, pill }>
   const pendingDispatches = new Map() // threadId -> resume context awaiting user dispatch confirmation
 
@@ -1008,6 +1023,15 @@ export function createSupervisorChatManager({
       threads[0] ||
       ensureDefaultThread()
     const memMeta = current?.id ? statThreadMemoryFile(current.id, threadsBaseDir) : { path: '', bytes: 0 }
+    if (current?.id) {
+      backfillThreadEventsIfNeeded(current, threadsBaseDir)
+    }
+    const evSnap = current?.id
+      ? readThreadEvents(current.id, { baseDir: threadsBaseDir, limit: 1 })
+      : { path: '', total: 0, stats: { total: 0, totalAll: 0, turns: 0, completedSteps: 0, failedSteps: 0, cancelledSteps: 0 } }
+    const scratchArts = current?.id
+      ? listScratchArtifacts(path.join(threadsBaseDir, String(current.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64), 'scratch'), { maxFiles: 12 })
+      : []
     const nowMs = Date.now()
     const cutoff24h = nowMs - 24 * 60 * 60 * 1000
     const last24h = { turns: 0, workerCalls: 0, fleetCalls: 0, questionsAsked: 0 }
@@ -1100,6 +1124,11 @@ export function createSupervisorChatManager({
       activeMemory: {
         path: memMeta.path,
         bytes: memMeta.bytes
+      },
+      activeEventStore: {
+        path: evSnap.path,
+        stats: evSnap.stats,
+        artifactCount: scratchArts.length
       },
       overview: {
         attentionCount,
@@ -1277,7 +1306,7 @@ export function createSupervisorChatManager({
     thread,
     userText,
     assistantMsg,
-    { worktreeInfo, brainId, targetHost = null, signal, resumeState = null }
+    { worktreeInfo, brainId, targetHost = null, signal, resumeState = null, resumeFromBreakpoint = false }
   ) {
     const startedAt = resumeState?.startedAt || Date.now()
     const saSnap = superAgent?.getSnapshot?.() || { roster: [], policy: {} }
@@ -1393,6 +1422,17 @@ export function createSupervisorChatManager({
         }
         if (initialMem.content.trim()) {
           groundingParts.push(`[Editable Memory File: ${ws.memoryFile}]\n${initialMem.content.trim()}`)
+        }
+        backfillThreadEventsIfNeeded(thread, threadsBaseDir)
+        const checkpoint = buildEventCheckpointContext({
+          threadId: thread.id,
+          worktreePath: worktreeInfo.path,
+          scratchDir: ws.scratchDir,
+          baseDir: threadsBaseDir,
+          resumeTurnId: resumeFromBreakpoint ? assistantMsg.id : null
+        })
+        if (checkpoint.block) {
+          groundingParts.push(checkpoint.block)
         }
         if (groundingParts.length > 0) {
           loopMessages.push({
@@ -1562,6 +1602,17 @@ export function createSupervisorChatManager({
           assistantMsg.brainLabel = brain.label
           assistantMsg.finishedAt = Date.now()
           updateMeter(step)
+          recordThreadEvent(thread.id, {
+            turnId: assistantMsg.id,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            type: 'attention.asked',
+            payload: {
+              question: String(parsed.question || '').slice(0, 260),
+              context: String(parsed.context || '').slice(0, 260),
+              options: Array.isArray(parsed.options) ? parsed.options.slice(0, 6) : []
+            }
+          })
           thread.updatedAt = Date.now()
           persistAndNotify()
           return
@@ -1582,6 +1633,19 @@ export function createSupervisorChatManager({
           assistantMsg.brainLabel = brain.label
           assistantMsg.finishedAt = Date.now()
           updateMeter(step)
+          recordThreadEvent(thread.id, {
+            turnId: assistantMsg.id,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            type: 'turn.completed',
+            payload: {
+              status: 'done',
+              stepCount: step,
+              workerCalls,
+              contentPreview: String(assistantMsg.content || '').slice(0, 300),
+              diffStat: String(assistantMsg.diffStat || '').slice(0, 300)
+            }
+          })
           thread.updatedAt = Date.now()
           persistAndNotify()
           return
@@ -1934,6 +1998,7 @@ export function createSupervisorChatManager({
           }
 
           const isParallelBatch = bashActions.length > 1
+          const keyPrefix = assistantMsg.resumeCount ? `fh_r${assistantMsg.resumeCount}_` : 'fh_'
           const batchEntries = bashActions.map((act, idx) => {
             bashCalls += 1
             const meta = classifyBashStep(act.command, act.label)
@@ -1942,7 +2007,7 @@ export function createSupervisorChatManager({
 
             const timeoutPolicy = resolveAdaptiveTimeoutPolicy(act.command, act.timeoutSec)
             const pill = {
-              key: isParallelBatch ? `fh_${step}_${idx + 1}` : `fh_${step}`,
+              key: isParallelBatch ? `${keyPrefix}${step}_${idx + 1}` : `${keyPrefix}${step}`,
               title: meta.title,
               role: meta.isFleet ? 'fleet' : meta.isWorker ? 'worker' : 'shell',
               agentId: meta.isFleet ? 'sa-fleet' : meta.isWorker ? 'sa-worker' : 'shell',
@@ -1972,6 +2037,21 @@ export function createSupervisorChatManager({
               startedAt: Date.now()
             }
             assistantMsg.delegations.push(pill)
+            recordThreadEvent(thread.id, {
+              turnId: assistantMsg.id,
+              worktreePath: worktreeInfo.path,
+              worktreeName: worktreeInfo.displayName,
+              type: 'step.dispatched',
+              payload: {
+                step,
+                pillKey: pill.key,
+                title: pill.title,
+                role: pill.role,
+                agentId: pill.agentId,
+                agentLabel: pill.agentLabel,
+                commandPreview: String(act.command || '').slice(0, 220)
+              }
+            })
             return { act, idx, meta, pill }
           })
 
@@ -2123,6 +2203,46 @@ export function createSupervisorChatManager({
             if (isReviewWorker && pill.output) {
               const verdict = parseReviewVerdict(pill.output)
               if (verdict) pill.reviewVerdict = verdict
+            }
+            recordThreadEvent(thread.id, {
+              turnId: assistantMsg.id,
+              worktreePath: worktreeInfo.path,
+              worktreeName: worktreeInfo.displayName,
+              type: res.ok ? 'step.completed' : res.cancelled ? 'step.cancelled' : 'step.failed',
+              payload: {
+                step,
+                pillKey: pill.key,
+                title: pill.title,
+                role: pill.role,
+                agentId: pill.agentId,
+                agentLabel: pill.agentLabel,
+                vendor: pill.vendor,
+                modelUsed: pill.modelUsed || null,
+                execMode: pill.execMode || null,
+                effort: pill.effort || null,
+                elapsedMs: pill.elapsedMs,
+                exitCode: pill.exitCode,
+                error: pill.error,
+                logPath: pill.logPath || null,
+                changedFiles: pill.changedFiles || [],
+                reviewVerdict: pill.reviewVerdict || null,
+                summary: String(pill.output || pill.progressTail || '').slice(0, 280)
+              }
+            })
+            if (res.ok && (meta.isWorker || meta.isFleet)) {
+              upsertMemoryLedgerEntry({
+                memoryFile: ws.memoryFile,
+                entry: {
+                  title: pill.title,
+                  agentId: pill.agentId,
+                  agentLabel: pill.agentLabel,
+                  modelUsed: pill.modelUsed || null,
+                  elapsedMs: pill.elapsedMs,
+                  worktreeName: worktreeInfo.displayName,
+                  changedFiles: pill.changedFiles || [],
+                  output: pill.output || pill.progressTail || ''
+                }
+              })
             }
             if (meta.isWorker && !res.cancelled) {
               const cmdSpec = parseSaWorkerCommandSpec(act.command)
@@ -2299,6 +2419,21 @@ export function createSupervisorChatManager({
       assistantMsg.brainLabel = brain.label
       assistantMsg.finishedAt = Date.now()
       updateMeter(maxSteps)
+      recordThreadEvent(thread.id, {
+        turnId: assistantMsg.id,
+        worktreePath: worktreeInfo.path,
+        worktreeName: worktreeInfo.displayName,
+        type: 'turn.completed',
+        payload: {
+          status: 'done',
+          stepCount: maxSteps,
+          workerCalls,
+          contentPreview: String(assistantMsg.content || '').slice(0, 300),
+          diffStat: String(assistantMsg.diffStat || '').slice(0, 300),
+          budgetReached: true,
+          trippedLoopGuard
+        }
+      })
       thread.updatedAt = Date.now()
       persistAndNotify()
     } catch (err) {
@@ -2308,6 +2443,18 @@ export function createSupervisorChatManager({
         assistantMsg.content = signal?.aborted ? '已停止本轮后台执行。' : `执行中断：${assistantMsg.error}`
       }
       assistantMsg.finishedAt = Date.now()
+      recordThreadEvent(thread.id, {
+        turnId: assistantMsg.id,
+        worktreePath: worktreeInfo.path,
+        worktreeName: worktreeInfo.displayName,
+        type: 'turn.interrupted',
+        payload: {
+          status: assistantMsg.status,
+          error: assistantMsg.error,
+          completedSteps: (assistantMsg.delegations || []).filter((d) => d?.status === 'done').length,
+          failedSteps: (assistantMsg.delegations || []).filter((d) => d?.status === 'failed' || d?.status === 'cancelled').length
+        }
+      })
       thread.updatedAt = Date.now()
       persistAndNotify()
     } finally {
@@ -2391,6 +2538,13 @@ export function createSupervisorChatManager({
         prev.attention.answeredAt = Date.now()
         prev.attention.answer = clean
         if (prev.status === 'awaiting_answer') prev.status = 'done'
+        recordThreadEvent(thread.id, {
+          turnId: prev.id,
+          worktreePath: prev.worktreePath || thread.worktreePath || null,
+          worktreeName: prev.worktreeName || thread.worktreeName || '',
+          type: 'attention.answered',
+          payload: { answer: clean.slice(0, 260) }
+        })
         break
       }
     }
@@ -2451,6 +2605,18 @@ export function createSupervisorChatManager({
 
     const ac = new AbortController()
     activeAborts.set(thread.id, ac)
+    recordThreadEvent(thread.id, {
+      turnId: assistantMsg.id,
+      worktreePath: worktreeInfo.path,
+      worktreeName: worktreeInfo.displayName,
+      type: 'turn.started',
+      payload: {
+        userText: clean.slice(0, 400),
+        brainId: thread.brainId,
+        targetHost: thread.targetHost,
+        mode: 'new'
+      }
+    })
     persistAndNotify()
 
     void runTurnInBackground(thread, clean, assistantMsg, {
@@ -2482,7 +2648,26 @@ export function createSupervisorChatManager({
     return { ...res, threadId: th.id, snapshot: getSnapshot(th.id) }
   }
 
-  async function retryLastTurn(threadId, { brainId = null, targetHost = null } = {}) {
+  function readEvents(threadId, { limit = 120, worktreeOnly = false } = {}) {
+    const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0] || ensureDefaultThread()
+    backfillThreadEventsIfNeeded(th, threadsBaseDir)
+    const saSnap = superAgent?.getSnapshot?.() || { worktrees: [] }
+    syncThreadPinnedWorktree(th, saSnap)
+    const filterPath = worktreeOnly && th.worktreePath ? th.worktreePath : null
+    const res = readThreadEvents(th.id, { baseDir: threadsBaseDir, limit, worktreePath: filterPath })
+    const ws = ensureThreadWorkspace(th.id, threadsBaseDir)
+    const artifacts = listScratchArtifacts(ws.scratchDir, { maxFiles: 20 })
+    return {
+      ok: true,
+      threadId: th.id,
+      worktreePath: th.worktreePath || null,
+      worktreeName: th.worktreeName || '',
+      ...res,
+      artifacts
+    }
+  }
+
+  async function retryLastTurn(threadId, { brainId = null, targetHost = null, mode = 'resume' } = {}) {
     const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
     if (!th || !Array.isArray(th.messages) || th.messages.length === 0) {
       throw new Error('当前对话没有可重试的消息')
@@ -2499,15 +2684,132 @@ export function createSupervisorChatManager({
     }
     if (lastUserIdx < 0) throw new Error('未找到上一条用户消息')
     const userText = th.messages[lastUserIdx].content
-    th.messages = th.messages.slice(0, lastUserIdx)
-    persistAndNotify()
-    return sendMessage({
-      threadId: th.id,
-      text: userText,
-      worktreeSelector: th.worktreeSelector,
-      brainId: brainId || th.brainId,
-      targetHost: targetHost || th.targetHost || getLocalHostId()
+    const lastAsst = th.messages[lastUserIdx + 1]?.role === 'assistant' ? th.messages[lastUserIdx + 1] : null
+
+    if (superAgent?.refreshEnvironment) {
+      await superAgent.refreshEnvironment(false).catch(() => {})
+    }
+    const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
+    syncThreadPinnedWorktree(th, saSnap)
+    backfillThreadEventsIfNeeded(th, threadsBaseDir)
+
+    // Explicit full restart: log audit event in event store, then start cleanly from Step 0
+    if (mode === 'restart' || !lastAsst) {
+      if (lastAsst) {
+        recordThreadEvent(th.id, {
+          turnId: lastAsst.id,
+          worktreePath: th.worktreePath || lastAsst.worktreePath || null,
+          worktreeName: th.worktreeName || lastAsst.worktreeName || '',
+          type: 'turn.restarted',
+          payload: {
+            previousStatus: lastAsst.status || null,
+            previousCompletedSteps: (lastAsst.delegations || []).filter((d) => d?.status === 'done').length
+          }
+        })
+      }
+      th.messages = th.messages.slice(0, lastUserIdx)
+      persistAndNotify()
+      return sendMessage({
+        threadId: th.id,
+        text: userText,
+        worktreeSelector: th.worktreeSelector,
+        brainId: brainId || th.brainId,
+        targetHost: targetHost || th.targetHost || getLocalHostId()
+      })
+    }
+
+    // Default: Resume from Durable Breakpoint in-place, preserving all completed same-repo steps
+    const effectiveBrainId =
+      brainId && SUPERVISOR_BRAINS.some((b) => b.id === brainId) ? brainId : th.brainId || 'deepseek-flash'
+    const effectiveHost =
+      targetHost && String(targetHost).trim()
+        ? validateFleetHostId(targetHost, { allowAuto: true })
+        : th.targetHost || getLocalHostId()
+    th.brainId = effectiveBrainId
+    th.targetHost = effectiveHost
+
+    const worktreeInfo = resolveWorktreeInfo(th.worktreeSelector, userText, saSnap, {
+      fallbackPath: th.worktreePath,
+      fallbackName: th.worktreeName
     })
+    if (worktreeInfo.path) {
+      const canonicalSel = worktreeInfo.id
+        ? `id:${worktreeInfo.id}`
+        : isConcreteWorktreeSelector(worktreeInfo.selector)
+          ? worktreeInfo.selector
+          : `path:${worktreeInfo.path}`
+      th.worktreeSelector = canonicalSel
+      th.worktreePath = worktreeInfo.path
+      th.worktreeName = worktreeInfo.displayName || th.worktreeName || ''
+    }
+
+    const sameRepo =
+      !lastAsst.worktreePath ||
+      !worktreeInfo.path ||
+      normalizeFsPath(lastAsst.worktreePath) === normalizeFsPath(worktreeInfo.path)
+    if (!sameRepo) {
+      // Turn had drifted onto another repo: re-anchor this turn onto the pinned repo & exclude wrong-repo pills
+      lastAsst.delegations = []
+      lastAsst.worktreePath = worktreeInfo.path
+      lastAsst.worktreeName = worktreeInfo.displayName
+    }
+    const preservedDoneCount = (lastAsst.delegations || []).filter((d) => d?.status === 'done').length
+
+    const brain = SUPERVISOR_BRAINS.find((b) => b.id === effectiveBrainId) || SUPERVISOR_BRAINS[0]
+    const liveFleetHosts = getFleetHosts()
+    const hostMeta =
+      effectiveHost === 'auto'
+        ? { id: 'auto', label: '机队自动选机' }
+        : liveFleetHosts.find((h) => h.id === effectiveHost) || liveFleetHosts[0]
+
+    lastAsst.resumeCount = Number(lastAsst.resumeCount || 0) + 1
+    lastAsst.status = 'thinking'
+    lastAsst.brainId = brain.id
+    lastAsst.brainLabel = brain.label
+    lastAsst.targetHost = effectiveHost
+    lastAsst.targetHostLabel = hostMeta.label
+    lastAsst.worktreePath = worktreeInfo.path
+    lastAsst.worktreeName = worktreeInfo.displayName
+    lastAsst.error = null
+    lastAsst.content = ''
+    lastAsst.finishedAt = null
+    lastAsst.intro = !sameRepo
+      ? `已切回锁定项目 ${worktreeInfo.displayName}，正从事件库断点续跑…`
+      : preservedDoneCount > 0
+        ? `已从断点续跑（保留 ${preservedDoneCount} 个已完成步骤，跳过重复派发）…`
+        : '正从事件库断点续跑…'
+
+    th.updatedAt = Date.now()
+    threads = [th, ...threads.filter((t) => t.id !== th.id)]
+
+    const ac = new AbortController()
+    activeAborts.set(th.id, ac)
+    recordThreadEvent(th.id, {
+      turnId: lastAsst.id,
+      worktreePath: worktreeInfo.path,
+      worktreeName: worktreeInfo.displayName,
+      type: 'turn.started',
+      payload: {
+        userText: String(userText || '').slice(0, 400),
+        brainId: effectiveBrainId,
+        targetHost: effectiveHost,
+        mode: 'resume',
+        resumeCount: lastAsst.resumeCount,
+        preservedCompletedSteps: preservedDoneCount,
+        reanchoredRepo: !sameRepo
+      }
+    })
+    persistAndNotify()
+
+    void runTurnInBackground(th, userText, lastAsst, {
+      worktreeInfo,
+      brainId: effectiveBrainId,
+      targetHost: effectiveHost,
+      signal: ac.signal,
+      resumeFromBreakpoint: true
+    })
+
+    return { ok: true, threadId: th.id, messageId: lastAsst.id, resumed: true, preservedDoneCount, snapshot: getSnapshot(th.id) }
   }
 
   function extendTurnTimeout(threadId, extraSec = 900) {
@@ -2973,6 +3275,7 @@ export function createSupervisorChatManager({
     readMemory,
     writeMemory,
     clearMemory,
+    readEvents,
     searchMemfw,
     showMemfw,
     saveToMemfw,
