@@ -324,7 +324,9 @@ test('orca-plugin.json manifest is valid v2 with required capabilities', () => {
   const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
   assert.equal(m.manifestVersion, 2)
   assert.equal(m.id, 'workspace-views')
-  assert.equal(m.version, '2.0.0')
+  assert.equal(m.version, '3.0.0')
+  assert.ok(fs.existsSync(new URL('../panel/dist/app.js', import.meta.url)), 'panel/dist/app.js bundle must exist')
+  assert.ok(fs.existsSync(new URL('../panel/dist/styles.css', import.meta.url)), 'panel/dist/styles.css must exist')
   assert.equal(m.execution, 'trusted-worker')
   const capKinds = m.capabilities.map((c) => c.kind)
   for (const required of ['workspace:read', 'workspace:write', 'workspace:create', 'terminal:send', 'agent:read', 'agent:launch', 'history:read', 'automation:read', 'automation:write']) {

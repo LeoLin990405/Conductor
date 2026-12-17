@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Orca Desktop native plugin suite — DSH Super-Agent (local.conductor), Agent Toolkit (local.agent-toolkit), CodexBar Quota Status (local.codexbar-status), and Workspace Views (local.workspace-views).",
   "scripts": {
+    "build:views": "node scripts/build-workspace-views.mjs",
     "test": "npm run test:conductor && npm run test:toolkit && npm run test:codexbar && npm run test:views",
     "test:conductor": "node --test extensions/orca-plugin/tests/*.test.mjs",
     "test:toolkit": "node --test extensions/orca-toolkit/tests/*.test.mjs",
@@ -15,5 +16,12 @@
     "install:toolkit": "orca plugin install extensions/orca-toolkit --json",
     "install:codexbar": "orca plugin install extensions/orca-codexbar-status --json",
     "install:views": "orca plugin install extensions/orca-workspace-views --json"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "lucide-react": "^0.577.0",
+    "radix-ui": "^1.4.3",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
   }
 }

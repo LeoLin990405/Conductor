@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "workspace-views",
   "name": "Workspace Views (Sidebar Replacement & Focus Groups)",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Full right-side workspace navigator replacing Orca's flat left sidebar: one-click Focus Views (via project.setHidden without interrupting agents), collapsible color-coded project groups, create worktree/repo, terminal quick-focus, built-in Tasks/Board/History shortcuts, Automations control, and Agent Session resume.",
   "license": "MIT",
   "engines": {
