@@ -412,21 +412,23 @@ function emitWorkerMeta(line) {
         // target does not exist yet
       }
       const realOut = targetIsSymlinkOrDir ? null : resolveRealPathThroughAncestor(resolvedOut)
-      const allowedRoots = []
-      if (process.env.SA_SCRATCH_DIR) {
-        const realScratch = resolveRealPathThroughAncestor(process.env.SA_SCRATCH_DIR)
-        if (realScratch) allowedRoots.push(realScratch)
-      }
+      const scratchBase = process.env.SA_SCRATCH_DIR ? path.resolve(process.env.SA_SCRATCH_DIR) : ''
+      const realScratch = scratchBase ? resolveRealPathThroughAncestor(scratchBase) : null
       const realTmp = resolveRealPathThroughAncestor('/tmp')
-      if (realTmp) allowedRoots.push(realTmp)
-      const isAllowed = Boolean(realOut && allowedRoots.some((root) => isStrictDescendant(realOut, root)))
+      const allowedRoots = [realScratch, realTmp].filter(Boolean)
+      // If caller targeted inside $SA_SCRATCH_DIR, forbid escaping even into /tmp via symlinks
+      const lexicallyInScratch = Boolean(
+        scratchBase && (resolvedOut === scratchBase || isStrictDescendant(resolvedOut, scratchBase))
+      )
+      const effectiveRoots = lexicallyInScratch ? (realScratch ? [realScratch] : []) : allowedRoots
+      const isAllowed = Boolean(realOut && effectiveRoots.some((root) => isStrictDescendant(realOut, root)))
       if (isAllowed) {
         try {
           fs.mkdirSync(path.dirname(realOut), { recursive: true, mode: 0o700 })
           // Re-verify final parent after mkdir and reject symlink target
           const finalParent = fs.realpathSync(path.dirname(realOut))
           const finalPath = path.join(finalParent, path.basename(realOut))
-          if (!allowedRoots.some((root) => isStrictDescendant(finalPath, root))) {
+          if (!effectiveRoots.some((root) => isStrictDescendant(finalPath, root))) {
             throw new Error('output path escaped sandbox')
           }
           try {

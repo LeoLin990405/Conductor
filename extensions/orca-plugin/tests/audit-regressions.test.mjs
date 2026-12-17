@@ -499,11 +499,14 @@ test('P0-5, P1-2, P1-7: awaiting_dispatch restart recovery, sendMessage supersed
 test('P0-6: sa-worker --output-file blocks symlink parent traversal and root equality', async () => {
   const tmp = mkTmp('sa-out-')
   const scratchDir = path.join(tmp, 'scratch')
-  const outsideDir = path.join(tmp, 'outside')
+  const siblingTmpDir = path.join(tmp, 'sibling-tmp')
+  const outsideDir = fs.mkdtempSync(path.join(os.homedir(), '.sa-out-outside-'))
   fs.mkdirSync(scratchDir, { recursive: true })
-  fs.mkdirSync(outsideDir, { recursive: true })
+  fs.mkdirSync(siblingTmpDir, { recursive: true })
   const symlinkEscape = path.join(scratchDir, 'escape')
   fs.symlinkSync(outsideDir, symlinkEscape)
+  const symlinkTmpEscape = path.join(scratchDir, 'escape-tmp')
+  fs.symlinkSync(siblingTmpDir, symlinkTmpEscape)
   const symlinkTarget = path.join(scratchDir, 'link.txt')
   fs.symlinkSync(path.join(outsideDir, 'target.txt'), symlinkTarget)
 
@@ -530,7 +533,7 @@ test('P0-6: sa-worker --output-file blocks symlink parent traversal and root equ
   }
 
   try {
-    // 1. Symlink parent escape MUST be rejected
+    // 1a. Symlink parent escape outside both scratchDir and /tmp MUST be rejected
     const escapePath = path.join(symlinkEscape, 'pwn.txt')
     const r1 = await execFileAsync(
       process.execPath,
@@ -539,6 +542,16 @@ test('P0-6: sa-worker --output-file blocks symlink parent traversal and root equ
     )
     assert.match(r1.stderr, /--output-file rejected/)
     assert.equal(fs.existsSync(path.join(outsideDir, 'pwn.txt')), false)
+
+    // 1b. Symlink parent inside scratchDir escaping into sibling /tmp dir MUST also be rejected
+    const escapeTmpPath = path.join(symlinkTmpEscape, 'pwn-tmp.txt')
+    const r1b = await execFileAsync(
+      process.execPath,
+      [path.join(BIN_DIR, 'sa-worker'), '--agent', 'step-5', '--output-file', escapeTmpPath, 'ping'],
+      { env: envBase, timeout: 10000 }
+    )
+    assert.match(r1b.stderr, /--output-file rejected/)
+    assert.equal(fs.existsSync(path.join(siblingTmpDir, 'pwn-tmp.txt')), false)
 
     // 2. Direct symlink file target MUST be rejected
     const r2 = await execFileAsync(
@@ -568,6 +581,7 @@ test('P0-6: sa-worker --output-file blocks symlink parent traversal and root equ
     assert.ok(fs.readFileSync(goodPath, 'utf8').trim().length > 0)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
+    fs.rmSync(outsideDir, { recursive: true, force: true })
   }
 })
 
