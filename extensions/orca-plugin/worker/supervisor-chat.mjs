@@ -216,19 +216,55 @@ async function readGitDiffStat(cwd) {
   }
 }
 
+export function isWorkbenchArtifactPath(filePath) {
+  const clean = String(filePath || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/')
+  if (!clean) return true
+  if (clean === '.orca' || clean.startsWith('.orca/') || clean.includes('/.orca/')) return true
+  if (/\.(?:superagent|memhub)$/i.test(clean)) return true
+  return false
+}
+
+export function diffChangedFiles(beforeList = [], afterList = []) {
+  const beforeByPath = new Map()
+  for (const item of beforeList || []) {
+    if (item?.path) beforeByPath.set(item.path, item)
+  }
+  const delta = []
+  for (const item of afterList || []) {
+    if (!item?.path || isWorkbenchArtifactPath(item.path)) continue
+    const prev = beforeByPath.get(item.path)
+    const statusChanged = !prev || prev.status !== item.status
+    const mtimeAdvanced =
+      prev && typeof item.mtimeMs === 'number' && typeof prev.mtimeMs === 'number' && item.mtimeMs > prev.mtimeMs + 1
+    if (statusChanged || mtimeAdvanced) {
+      delta.push({ status: item.status || 'M', path: item.path })
+    }
+  }
+  return delta
+}
+
 async function readGitChangedFiles(cwd) {
   if (!cwd || !fs.existsSync(cwd)) return []
   try {
     const { stdout } = await execFileAsync('git', ['-C', cwd, 'status', '--porcelain'], { timeout: 3500 })
-    return String(stdout || '')
-      .split(/\r?\n/)
-      .filter((l) => l.length >= 4)
-      .slice(0, 40)
-      .map((l) => ({
-        status: l.slice(0, 2).trim() || 'M',
-        path: l.slice(3).trim()
-      }))
-      .filter((f) => Boolean(f.path))
+    const rows = []
+    for (const l of String(stdout || '').split(/\r?\n/)) {
+      if (l.length < 4) continue
+      const status = l.slice(0, 2).trim() || 'M'
+      let rel = l.slice(3).trim()
+      if (rel.includes(' -> ')) rel = rel.split(' -> ').at(-1).trim()
+      rel = rel.replace(/^"(.*)"$/, '$1')
+      if (!rel || isWorkbenchArtifactPath(rel)) continue
+      let mtimeMs = null
+      try {
+        mtimeMs = fs.statSync(path.join(cwd, rel)).mtimeMs
+      } catch {
+        mtimeMs = null
+      }
+      rows.push({ status, path: rel, mtimeMs })
+      if (rows.length >= 60) break
+    }
+    return rows
   } catch {
     return []
   }
@@ -1825,6 +1861,8 @@ export function createSupervisorChatManager({
             }
 
             let extEntry = null
+            const beforeChangedFiles =
+              meta.isWorker && worktreeInfo.path ? await readGitChangedFiles(worktreeInfo.path) : []
             let res
             try {
               res = await bashRunner({
@@ -1919,7 +1957,8 @@ export function createSupervisorChatManager({
               if (pill.traceEvents.length > 50) pill.traceEvents = pill.traceEvents.slice(-50)
             }
             if (meta.isWorker && worktreeInfo.path) {
-              pill.changedFiles = await readGitChangedFiles(worktreeInfo.path)
+              const afterChangedFiles = await readGitChangedFiles(worktreeInfo.path)
+              pill.changedFiles = diffChangedFiles(beforeChangedFiles, afterChangedFiles)
             }
             pill.status = res.ok ? 'done' : res.cancelled ? 'cancelled' : 'failed'
             pill.error = res.ok ? null : String(res.error || `exit ${res.exitCode}`)

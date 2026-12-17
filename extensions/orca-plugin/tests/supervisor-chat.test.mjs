@@ -4,7 +4,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
+import {
+  createSupervisorChatManager,
+  diffChangedFiles,
+  isWorkbenchArtifactPath
+} from '../worker/supervisor-chat.mjs'
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'sa-supervisor-test-'))
@@ -325,4 +329,28 @@ test('v5.1.2 supervisor executes multiple back-to-back JSON bash actions in para
   assert.match(seenUserTurns[2], /\[BASH #1 \(调研微软FreeHand\)/)
   assert.match(seenUserTurns[2], /\[BASH #2 \(梳理现有运行时\)/)
   mgr.stop()
+})
+
+test('isWorkbenchArtifactPath & diffChangedFiles filter workbench noise and isolate per-step file edits', () => {
+  assert.equal(isWorkbenchArtifactPath('untitled.superagent'), true)
+  assert.equal(isWorkbenchArtifactPath('untitled-2.superagent'), true)
+  assert.equal(isWorkbenchArtifactPath('.orca/super-agent.superagent'), true)
+  assert.equal(isWorkbenchArtifactPath('docs/notes.memhub'), true)
+  assert.equal(isWorkbenchArtifactPath('src/runtime.ts'), false)
+
+  const before = [
+    { status: 'M', path: 'src/old-dirty.ts', mtimeMs: 1000 },
+    { status: 'M', path: 'src/re-edited.ts', mtimeMs: 1000 }
+  ]
+  const after = [
+    { status: '??', path: 'untitled-2.superagent', mtimeMs: 2000 },
+    { status: 'M', path: 'src/old-dirty.ts', mtimeMs: 1000 },
+    { status: 'M', path: 'src/re-edited.ts', mtimeMs: 2500 },
+    { status: '??', path: 'src/brand-new.ts', mtimeMs: 2600 }
+  ]
+
+  assert.deepEqual(diffChangedFiles(before, after), [
+    { status: 'M', path: 'src/re-edited.ts' },
+    { status: '??', path: 'src/brand-new.ts' }
+  ])
 })

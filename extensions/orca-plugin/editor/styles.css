@@ -3033,13 +3033,23 @@ html.light .wb-agent-chip.ag-fleet { color: #0e7490; }
   color: var(--text-primary);
 }
 
+.wb-file-dir {
+  color: var(--text-muted);
+}
+
+.wb-file-base {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
 .wb-file-st {
   flex-shrink: 0;
-  width: 18px;
+  min-width: 20px;
+  padding: 0 4px;
   text-align: center;
   font-size: 10px;
   font-weight: 600;
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--bg-elevated);
   color: var(--text-secondary);
 }
@@ -3047,6 +3057,7 @@ html.light .wb-agent-chip.ag-fleet { color: #0e7490; }
 .wb-file-st.is-M { color: var(--accent); background: var(--accent-soft); }
 .wb-file-st.is-A { color: var(--ok); background: var(--ok-soft); }
 .wb-file-st.is-D { color: var(--danger); background: var(--danger-soft); }
+.wb-file-st.is-R { color: var(--warn); background: var(--warn-soft); }
 
 .wb-raw-pane {
   display: flex;

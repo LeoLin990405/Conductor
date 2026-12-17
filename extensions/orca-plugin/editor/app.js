@@ -1913,7 +1913,20 @@ function renderDelegationPill(msgId, d) {
     expanded
       ? (() => {
           const traceEvents = Array.isArray(d.traceEvents) ? d.traceEvents : []
-          const changedFiles = Array.isArray(d.changedFiles) ? d.changedFiles : []
+          const isNoiseFile = (p) => {
+            const clean = String(p || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/')
+            return !clean || clean === '.orca' || clean.startsWith('.orca/') || clean.includes('/.orca/') || /\.(?:superagent|memhub)$/i.test(clean)
+          }
+          const formatFileStatusBadge = (rawStatus) => {
+            const code = String(rawStatus || 'M').trim().toUpperCase()
+            if (code === '??' || code === 'U') return { text: '新', cls: 'is-A', title: '新增未跟踪文件' }
+            if (code.includes('D')) return { text: '删', cls: 'is-D', title: '已删除' }
+            if (code.includes('R')) return { text: '移', cls: 'is-R', title: '已重命名 / 移动' }
+            if (code.includes('A')) return { text: '增', cls: 'is-A', title: '已新增' }
+            if (code.includes('C')) return { text: '复', cls: 'is-M', title: '已复制' }
+            return { text: '改', cls: 'is-M', title: `已修改 (${code})` }
+          }
+          const changedFiles = (Array.isArray(d.changedFiles) ? d.changedFiles : []).filter((f) => !isNoiseFile(f?.path))
           const defaultTab = traceEvents.length > 0 ? 'trace' : changedFiles.length > 0 ? 'files' : 'raw'
           const activeTab = ui.workerComputerTabs.get(key) || defaultTab
           const hasComputerTabs = traceEvents.length > 0 || changedFiles.length > 0
@@ -1963,12 +1976,20 @@ function renderDelegationPill(msgId, d) {
                 ? el(
                     'div',
                     { className: 'wb-files-list mono' },
-                    changedFiles.map((f) =>
-                      el('div', { className: 'wb-file-row' }, [
-                        el('span', { className: `wb-file-st is-${String(f.status || 'M').replace(/[^A-Z]/gi, '')}`, text: f.status || 'M' }),
-                        el('span', { className: 'wb-file-path', text: f.path }),
+                    changedFiles.map((f) => {
+                      const badge = formatFileStatusBadge(f.status)
+                      const cleanPath = String(f.path || '')
+                      const slash = cleanPath.lastIndexOf('/')
+                      const dirPart = slash >= 0 ? cleanPath.slice(0, slash + 1) : ''
+                      const basePart = slash >= 0 ? cleanPath.slice(slash + 1) : cleanPath
+                      return el('div', { className: 'wb-file-row', title: `${badge.title} · ${cleanPath}` }, [
+                        el('span', { className: `wb-file-st ${badge.cls}`, text: badge.text }),
+                        el('span', { className: 'wb-file-path' }, [
+                          dirPart ? el('span', { className: 'wb-file-dir', text: dirPart }) : null,
+                          el('span', { className: 'wb-file-base', text: basePart }),
+                        ]),
                       ])
-                    )
+                    })
                   )
                 : el('div', { className: 'wb-raw-pane' }, [
                     d.command ? el('pre', { className: 'wb-worker-cmd mono', text: `$ ${d.command}` }) : null,
