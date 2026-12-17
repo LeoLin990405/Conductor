@@ -9,6 +9,7 @@ const ui = {
   execFilter: 'all', // 'all' | 'person' | 'working' | 'idle'
   execSearch: '',
   activeThreadId: null,
+  lastSyncedThreadId: null,
   draft: '',
   worktree: 'active',
   brainId: 'deepseek-flash',
@@ -199,6 +200,23 @@ async function callWorker(name, input = {}, timeoutMs = 25000) {
   throw new Error('当前环境缺少 Orca plugin.request 桥接接口')
 }
 
+function isConcreteWorktreeSelector(sel) {
+  const clean = String(sel || '').trim()
+  return Boolean(clean && clean !== 'active' && clean !== 'current')
+}
+
+function normalizeWorktreeSelectorForSelect(selector, snap) {
+  const clean = String(selector || '').trim()
+  if (!clean || clean === 'active' || clean === 'current') return 'active'
+  const list = Array.isArray(snap?.worktrees) ? snap.worktrees : []
+  if (clean.startsWith('path:')) {
+    const targetPath = clean.slice(5).replace(/\/+$/, '')
+    const hit = list.find((w) => String(w?.path || '').replace(/\/+$/, '') === targetPath)
+    if (hit?.id) return `id:${hit.id}`
+  }
+  return clean
+}
+
 function applySnapshot(snap, { preserveLocalPickers = true } = {}) {
   if (!snap) return
   ui.snap = snap
@@ -211,15 +229,18 @@ function applySnapshot(snap, { preserveLocalPickers = true } = {}) {
       ? snap.activeThread
       : snap.activeThread
   const fallbackHost = getLocalHostId(snap)
-  if (active && !preserveLocalPickers) {
-    ui.worktree = active.worktreeSelector || 'active'
-    ui.brainId = active.brainId || 'deepseek-flash'
-    ui.targetHost = active.targetHost || fallbackHost
-  } else if (active && !ui.snapSyncedOnce) {
-    ui.worktree = active.worktreeSelector || 'active'
+  const switchedThread = Boolean(active?.id && active.id !== ui.lastSyncedThreadId)
+  const activeSel = normalizeWorktreeSelectorForSelect(active?.worktreeSelector || 'active', snap)
+  if (active && (!preserveLocalPickers || switchedThread || !ui.snapSyncedOnce)) {
+    ui.worktree = activeSel
     ui.brainId = active.brainId || 'deepseek-flash'
     ui.targetHost = active.targetHost || fallbackHost
     ui.snapSyncedOnce = true
+    ui.lastSyncedThreadId = active.id
+  } else if (active && isConcreteWorktreeSelector(activeSel) && (!isConcreteWorktreeSelector(ui.worktree) || ui.worktree.startsWith('path:'))) {
+    // When backend pins a thread on Turn 1 (active -> id:...) or migrates legacy thread, immediately reflect it in the picker
+    ui.worktree = activeSel
+    ui.lastSyncedThreadId = active.id
   }
 }
 
@@ -227,6 +248,7 @@ function computeSnapSig(snap) {
   if (!snap) return ''
   return JSON.stringify({
     tid: snap.activeThread?.id,
+    wtSel: snap.activeThread?.worktreeSelector || '',
     msgs: snap.activeThread?.messages?.length,
     last: snap.activeThread?.messages?.at(-1),
     mem: snap.activeMemory?.bytes,
@@ -294,7 +316,7 @@ async function createNewThread() {
     const res = await callWorker(
       'supervisor.newThread',
       {
-        worktreeSelector: ui.worktree || 'active',
+        worktreeSelector: 'active',
         brainId: ui.brainId || 'deepseek-flash',
         targetHost: ui.targetHost || getLocalHostId(ui.snap),
       },
@@ -1532,6 +1554,33 @@ function resolveSelectedWorktree(snap, { ignoreUiSelection = false } = {}) {
         displayName: bestLabel(hit),
         branch: hit.branch || '',
         path: hit.path || null,
+      }
+    }
+    const activeTh = snap?.activeThread
+    if (activeTh?.worktreePath && !isHomeWorktree(activeTh.worktreeName, activeTh.worktreePath)) {
+      return {
+        displayName: activeTh.worktreeName || repoLabelFromPath(activeTh.worktreePath),
+        branch: '',
+        path: activeTh.worktreePath,
+      }
+    }
+    return null
+  }
+  if (!ignoreUiSelection && ui.worktree && ui.worktree.startsWith('path:')) {
+    const targetPath = ui.worktree.slice(5).replace(/\/+$/, '')
+    const hit = list.find((w) => String(w?.path || '').replace(/\/+$/, '') === targetPath)
+    if (hit && !isHomeWorktree(hit.displayName, hit.path)) {
+      return {
+        displayName: bestLabel(hit),
+        branch: hit.branch || '',
+        path: hit.path || null,
+      }
+    }
+    if (targetPath && !isHomeWorktree('', targetPath)) {
+      return {
+        displayName: snap?.activeThread?.worktreeName || repoLabelFromPath(targetPath),
+        branch: '',
+        path: targetPath,
       }
     }
     return null
@@ -3083,34 +3132,64 @@ function buildComposer({ snap, isRunning, isHome }) {
     return str.length > max ? `${str.slice(0, max - 1)}…` : str
   }
 
+  const activeThread = snap?.activeThread || null
+  const isPinnedThread = Boolean(
+    activeThread &&
+      (activeThread.messages?.length || 0) > 0 &&
+      isConcreteWorktreeSelector(activeThread.worktreeSelector)
+  )
+  const normalizedUiWt = normalizeWorktreeSelectorForSelect(ui.worktree || activeThread?.worktreeSelector || 'active', snap)
   const activeFocused = resolveSelectedWorktree(snap, { ignoreUiSelection: true })
+  const selectedWt = resolveSelectedWorktree(snap)
   const activeOptionLabel = activeFocused?.displayName
     ? `当前: ${trimLabel(activeFocused.displayName, 16)}`
     : '当前工作区'
 
+  const wtOptions = []
+  if (!isPinnedThread) {
+    wtOptions.push(el('option', { value: 'active', text: activeOptionLabel }))
+  }
+  const seenOptionValues = new Set(isPinnedThread ? [] : ['active'])
+  for (const w of worktrees) {
+    const optVal = `id:${w.id}`
+    seenOptionValues.add(optVal)
+    const label = isHomeWorktree(w.displayName, w.path)
+      ? '本机主目录'
+      : trimLabel(w.displayName || w.id, 22)
+    const prefix = isPinnedThread && optVal === normalizedUiWt ? '锁定: ' : ''
+    wtOptions.push(el('option', { value: optVal, text: `${prefix}${label}` }))
+  }
+  if (isConcreteWorktreeSelector(normalizedUiWt) && !seenOptionValues.has(normalizedUiWt)) {
+    const fallbackLabel =
+      activeThread?.worktreeName ||
+      (normalizedUiWt.startsWith('path:') ? normalizedUiWt.slice(5).split('/').filter(Boolean).at(-1) : normalizedUiWt)
+    wtOptions.unshift(
+      el('option', {
+        value: normalizedUiWt,
+        text: `${isPinnedThread ? '锁定: ' : ''}${trimLabel(fallbackLabel || '已锁定工作区', 22)}`,
+      })
+    )
+  }
+
+  const wtSelectTitle = isPinnedThread
+    ? `本工单已锁定项目：${selectedWt?.path || activeThread?.worktreePath || selectedWt?.displayName || ''}（切换 Orca 左侧工作区不会漂移；如需换仓可在此手动切换）`
+    : activeFocused?.path
+      ? `目标工作区：${activeFocused.path}`
+      : '目标工作区（后台命令与多厂 Worker 在此目录运行）'
+
   const wtSelect = el(
     'select',
     {
-      className: 'wb-inline-select',
-      title: activeFocused?.path
-        ? `目标工作区：${activeFocused.path}`
-        : '目标工作区（后台命令与多厂 Worker 在此目录运行）',
-      value: ui.worktree || 'active',
+      className: `wb-inline-select${isPinnedThread ? ' is-pinned' : ''}`,
+      title: wtSelectTitle,
+      value: normalizedUiWt,
       onChange: (e) => {
         ui.worktree = e.target.value
         syncDocumentMetadata()
         render()
       },
     },
-    [
-      el('option', { value: 'active', text: activeOptionLabel }),
-      ...worktrees.map((w) => {
-        const label = isHomeWorktree(w.displayName, w.path)
-          ? '本机主目录'
-          : trimLabel(w.displayName || w.id, 22)
-        return el('option', { value: `id:${w.id}`, text: label })
-      }),
-    ]
+    wtOptions
   )
 
   const brainSelect = el(

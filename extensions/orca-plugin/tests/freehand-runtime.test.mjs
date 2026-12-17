@@ -1088,3 +1088,154 @@ test('runFreehandBash reads SA_WORKER_META_FILE side-channel even when stderr is
   assert.equal(res.workerMeta?.modelUsed, 'grok-4.7-build-fast')
   assert.equal(fs.readFileSync(path.join(scratchDir, 'redirected.md'), 'utf8').trim(), 'report body')
 })
+
+test('thread worktree pinning prevents project drift across turns, recovers legacy drifted threads, and allows explicit switch', async () => {
+  const tmp = makeTmpDir()
+  const alphaDir = path.join(tmp, 'DemoAlpha')
+  const otherDir = path.join(tmp, 'OtherRepo')
+  fs.mkdirSync(alphaDir, { recursive: true })
+  fs.mkdirSync(otherDir, { recursive: true })
+  fs.writeFileSync(path.join(alphaDir, 'README.md'), '# DemoAlpha\n')
+  fs.writeFileSync(path.join(otherDir, 'README.md'), '# OtherRepo\n')
+
+  let focused = { workspaceId: 'wt-alpha', path: alphaDir, project: 'DemoAlpha', displayName: 'DemoAlpha · main' }
+  const seenCwds = []
+  const storePath = path.join(tmp, 'threads.json')
+  const worktrees = [
+    { id: 'wt-alpha', displayName: 'DemoAlpha · main', branch: 'main', path: alphaDir },
+    { id: 'wt-other', displayName: 'OtherRepo · dev', branch: 'dev', path: otherDir }
+  ]
+
+  const makeMgr = () =>
+    createSupervisorChatManager({
+      storePath,
+      threadsBaseDir: path.join(tmp, 'threads'),
+      experiencePath: path.join(tmp, 'exp.jsonl'),
+      playbookPath: path.join(tmp, 'playbook.json'),
+      datasetPath: path.join(tmp, 'dataset.jsonl'),
+      memfwRecaller: null,
+      getFocusedWorkspace: () => focused,
+      superAgent: {
+        getSnapshot: () => ({
+          roster: [],
+          worktrees,
+          projects: [],
+          policy: {},
+          circuitBreaker: { tripped: false }
+        })
+      },
+      diffStatReader: async () => '',
+      bashRunner: async ({ cwd }) => {
+        seenCwds.push(cwd)
+        return { ok: true, exitCode: 0, output: `ran in ${cwd}`, elapsedMs: 5 }
+      },
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ action: 'reply', content: '已完成。' }) } }]
+        })
+      })
+    })
+
+  const waitDone = async (mgr, tid) => {
+    while (mgr.getSnapshot(tid).runningThreadIds.includes(tid)) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+  }
+
+  // 1. Turn 1 on DemoAlpha locks thread.worktreeSelector to id:wt-alpha
+  const mgr = makeMgr()
+  const t1 = await mgr.sendMessage({ text: '盘点当前仓库', worktreeSelector: 'active' })
+  await waitDone(mgr, t1.threadId)
+  let snap = mgr.getSnapshot(t1.threadId)
+  assert.equal(snap.activeThread.worktreeSelector, 'id:wt-alpha')
+  assert.equal(snap.activeThread.worktreePath, alphaDir)
+  assert.equal(snap.activeThread.messages.at(-1).worktreePath, alphaDir)
+
+  // 2. Orca focus moves to OtherRepo AND caller still passes 'active' AND prompt mentions OtherRepo -> MUST stay pinned to DemoAlpha!
+  focused = { workspaceId: 'wt-other', path: otherDir, project: 'OtherRepo', displayName: 'OtherRepo · dev' }
+  await mgr.sendMessage({
+    threadId: t1.threadId,
+    text: '请继续，并顺便考虑与 OtherRepo 的集成',
+    worktreeSelector: 'active'
+  })
+  await waitDone(mgr, t1.threadId)
+  snap = mgr.getSnapshot(t1.threadId)
+  assert.equal(snap.activeThread.worktreeSelector, 'id:wt-alpha')
+  assert.equal(snap.activeThread.messages.at(-1).worktreePath, alphaDir)
+  assert.match(snap.activeThread.messages.at(-1).worktreeName, /DemoAlpha/)
+
+  // 3. retryLastTurn preserves pinned DemoAlpha even while focused on OtherRepo
+  await mgr.retryLastTurn(t1.threadId)
+  await waitDone(mgr, t1.threadId)
+  snap = mgr.getSnapshot(t1.threadId)
+  assert.equal(snap.activeThread.worktreeSelector, 'id:wt-alpha')
+  assert.equal(snap.activeThread.messages.at(-1).worktreePath, alphaDir)
+
+  // 4. Sidebar Quick Dispatch (newThread: true) starts a separate thread on OtherRepo without hijacking DemoAlpha thread
+  const quick = await mgr.sendMessage({ text: '在当前项目跑一下检查', worktreeSelector: 'active', newThread: true })
+  await waitDone(mgr, quick.threadId)
+  assert.notEqual(quick.threadId, t1.threadId)
+  assert.equal(mgr.getSnapshot(quick.threadId).activeThread.worktreePath, otherDir)
+  assert.equal(mgr.getSnapshot(t1.threadId).activeThread.worktreePath, alphaDir)
+
+  // 5. Explicit user dropdown switch DOES move the thread to OtherRepo
+  await mgr.sendMessage({ threadId: t1.threadId, text: '手动切到 OtherRepo 继续', worktreeSelector: 'id:wt-other' })
+  await waitDone(mgr, t1.threadId)
+  snap = mgr.getSnapshot(t1.threadId)
+  assert.equal(snap.activeThread.worktreeSelector, 'id:wt-other')
+  assert.equal(snap.activeThread.messages.at(-1).worktreePath, otherDir)
+  mgr.stop()
+
+  // 6. Legacy unpinned thread that already drifted on its last turn snaps back to turn-1 anchor (DemoAlpha)
+  const legacyStore = path.join(tmp, 'legacy-threads.json')
+  fs.writeFileSync(
+    legacyStore,
+    JSON.stringify([
+      {
+        id: 'st_legacy_drift',
+        title: 'DemoAlpha 老工单',
+        worktreeSelector: 'active',
+        brainId: 'deepseek-flash',
+        engine: 'freehand',
+        createdAt: 1,
+        updatedAt: 2,
+        messages: [
+          { id: 'u1', role: 'user', content: '看下项目', createdAt: 1 },
+          { id: 'a1', role: 'assistant', status: 'done', worktreePath: alphaDir, worktreeName: 'DemoAlpha · main', content: 'ok', createdAt: 2 },
+          { id: 'u2', role: 'user', content: '请继续', createdAt: 3 },
+          { id: 'a2', role: 'assistant', status: 'cancelled', worktreePath: otherDir, worktreeName: 'OtherRepo · dev', content: 'stopped', createdAt: 4 }
+        ]
+      }
+    ])
+  )
+  const mgr2 = createSupervisorChatManager({
+    storePath: legacyStore,
+    threadsBaseDir: path.join(tmp, 'threads2'),
+    experiencePath: path.join(tmp, 'exp2.jsonl'),
+    playbookPath: path.join(tmp, 'playbook2.json'),
+    datasetPath: path.join(tmp, 'dataset2.jsonl'),
+    memfwRecaller: null,
+    getFocusedWorkspace: () => focused, // still focused on OtherRepo!
+    superAgent: {
+      getSnapshot: () => ({ roster: [], worktrees, projects: [], policy: {}, circuitBreaker: { tripped: false } })
+    },
+    diffStatReader: async () => '',
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: JSON.stringify({ action: 'reply', content: '已回到 DemoAlpha 继续。' }) } }]
+      })
+    })
+  })
+  const snapLegacy = mgr2.getSnapshot('st_legacy_drift')
+  assert.equal(snapLegacy.activeThread.worktreeSelector, 'id:wt-alpha')
+  assert.equal(snapLegacy.activeThread.worktreePath, alphaDir)
+  assert.equal(snapLegacy.threads[0].worktreePath, alphaDir)
+  assert.match(snapLegacy.threads[0].worktreeName, /DemoAlpha/)
+
+  await mgr2.sendMessage({ threadId: 'st_legacy_drift', text: '请继续', worktreeSelector: 'active' })
+  await waitDone(mgr2, 'st_legacy_drift')
+  assert.equal(mgr2.getSnapshot('st_legacy_drift').activeThread.messages.at(-1).worktreePath, alphaDir)
+  mgr2.stop()
+})

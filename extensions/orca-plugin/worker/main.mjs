@@ -364,7 +364,8 @@ export function createWorkerRuntime(orca, options = {}) {
       let selectId = threadId || null
       if (newThread && !selectId) {
         try {
-          const created = supervisorChat.makeNewThread({ worktreeSelector: 'active' })
+          const initialSel = workspaceId ? `id:${workspaceId}` : 'active'
+          const created = supervisorChat.makeNewThread({ worktreeSelector: initialSel })
           selectId = created?.id || null
           safePanelPost('supervisor:update', supervisorChat.getSnapshot(selectId))
         } catch {
@@ -444,7 +445,8 @@ export function createWorkerRuntime(orca, options = {}) {
           text: input?.text || '',
           worktreeSelector: input?.worktreeSelector || null,
           brainId: input?.brainId || null,
-          targetHost: input?.targetHost || null
+          targetHost: input?.targetHost || null,
+          newThread: Boolean(input?.newThread)
         })
       })
     )

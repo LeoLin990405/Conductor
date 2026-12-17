@@ -162,6 +162,32 @@ export function buildInstantWorkspaceBrief(worktreePath) {
   return lines.join('\n').slice(0, 1800)
 }
 
+export function isConcreteWorktreeSelector(sel) {
+  const clean = String(sel || '').trim()
+  return Boolean(clean && clean !== 'active' && clean !== 'current')
+}
+
+function normalizeFsPath(p) {
+  return String(p || '').trim().replace(/\/+$/, '')
+}
+
+export function inferLegacyAnchorWorktree(thread) {
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : []
+  const homeDir = normalizeFsPath(os.homedir())
+  let fallback = null
+  for (const m of msgs) {
+    if (m?.role !== 'assistant') continue
+    const p = normalizeFsPath(m.worktreePath)
+    if (!p) continue
+    const candidate = { path: p, name: String(m.worktreeName || '').trim() }
+    if (!fallback) fallback = candidate
+    if (p !== homeDir && p !== '/tmp' && p !== '/private/tmp') {
+      return candidate
+    }
+  }
+  return fallback
+}
+
 function loadThreadsSync(storePath) {
   try {
     if (fs.existsSync(storePath)) {
@@ -174,6 +200,17 @@ function loadThreadsSync(storePath) {
             th.targetHost = validateFleetHostId(th.targetHost || getLocalHostId(), { allowAuto: true })
           } catch {
             th.targetHost = getLocalHostId()
+          }
+          // Pin legacy unpinned threads back to their original turn-1 repository so focus changes never drift them
+          if (!isConcreteWorktreeSelector(th.worktreeSelector)) {
+            const anchor = inferLegacyAnchorWorktree(th)
+            if (anchor?.path) {
+              th.worktreeSelector = `path:${anchor.path}`
+              th.worktreePath = anchor.path
+              if (anchor.name) th.worktreeName = anchor.name
+            }
+          } else if (String(th.worktreeSelector).startsWith('path:') && !th.worktreePath) {
+            th.worktreePath = normalizeFsPath(String(th.worktreeSelector).slice(5))
           }
           for (const msg of th?.messages || []) {
             if (msg.role === 'assistant' && ['thinking', 'delegating', 'synthesizing'].includes(msg.status)) {
@@ -802,10 +839,14 @@ export function createSupervisorChatManager({
   } = {}) {
     const safeHost = validateFleetHostId(targetHost || getLocalHostId(), { allowAuto: true })
     const now = Date.now()
+    const safeSelector = String(worktreeSelector || 'active').trim() || 'active'
+    const initialPath = safeSelector.startsWith('path:') ? normalizeFsPath(safeSelector.slice(5)) : null
     const th = {
       id: `st_${now.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
       title,
-      worktreeSelector,
+      worktreeSelector: safeSelector,
+      worktreePath: initialPath,
+      worktreeName: '',
       brainId: SUPERVISOR_BRAINS.some((b) => b.id === brainId) ? brainId : 'deepseek-flash',
       targetHost: safeHost,
       engine: 'freehand',
@@ -859,6 +900,95 @@ export function createSupervisorChatManager({
     return threads[0]
   }
 
+  function syncThreadPinnedWorktree(thread, saSnap) {
+    if (!thread) return false
+    const worktrees = Array.isArray(saSnap?.worktrees) ? saSnap.worktrees : []
+    const findByPath = (p) => {
+      const norm = normalizeFsPath(p)
+      if (!norm) return null
+      return worktrees.find((w) => normalizeFsPath(w?.path) === norm) || null
+    }
+    let mutated = false
+
+    // 1. Recover legacy threads that were saved with worktreeSelector === 'active'
+    if (!isConcreteWorktreeSelector(thread.worktreeSelector)) {
+      const anchor = inferLegacyAnchorWorktree(thread)
+      if (anchor?.path) {
+        const hit = findByPath(anchor.path)
+        const nextSel = hit?.id ? `id:${hit.id}` : `path:${anchor.path}`
+        const nextPath = hit?.path || anchor.path
+        const nextName = hit?.displayName || anchor.name || ''
+        if (thread.worktreeSelector !== nextSel) {
+          thread.worktreeSelector = nextSel
+          mutated = true
+        }
+        if (thread.worktreePath !== nextPath) {
+          thread.worktreePath = nextPath
+          mutated = true
+        }
+        if (nextName && thread.worktreeName !== nextName) {
+          thread.worktreeName = nextName
+          mutated = true
+        }
+      }
+      return mutated
+    }
+
+    // 2. Canonicalize path:... -> id:... when the worktree is registered in Orca
+    const sel = String(thread.worktreeSelector || '').trim()
+    if (sel.startsWith('path:')) {
+      const p = normalizeFsPath(sel.slice(5))
+      const hit = findByPath(p)
+      if (hit?.id) {
+        const nextSel = `id:${hit.id}`
+        if (thread.worktreeSelector !== nextSel) {
+          thread.worktreeSelector = nextSel
+          mutated = true
+        }
+        if (hit.path && thread.worktreePath !== hit.path) {
+          thread.worktreePath = hit.path
+          mutated = true
+        }
+        if (hit.displayName && thread.worktreeName !== hit.displayName) {
+          thread.worktreeName = hit.displayName
+          mutated = true
+        }
+      } else if (p && thread.worktreePath !== p) {
+        thread.worktreePath = p
+        mutated = true
+      }
+      return mutated
+    }
+
+    // 3. Keep id:... in sync with its path; self-heal if Orca reassigned workspace UUIDs
+    if (sel.startsWith('id:')) {
+      const id = sel.slice(3)
+      const hit = worktrees.find((w) => w.id === id) || null
+      if (hit) {
+        if (hit.path && thread.worktreePath !== hit.path) {
+          thread.worktreePath = hit.path
+          mutated = true
+        }
+        if (hit.displayName && thread.worktreeName !== hit.displayName) {
+          thread.worktreeName = hit.displayName
+          mutated = true
+        }
+      } else if (thread.worktreePath) {
+        const byPath = findByPath(thread.worktreePath)
+        if (byPath?.id) {
+          thread.worktreeSelector = `id:${byPath.id}`
+          if (byPath.displayName) thread.worktreeName = byPath.displayName
+          mutated = true
+        } else if (worktrees.length > 0) {
+          // Worktree temporarily closed in Orca: keep path:... pin rather than losing the repo
+          thread.worktreeSelector = `path:${normalizeFsPath(thread.worktreePath)}`
+          mutated = true
+        }
+      }
+    }
+    return mutated
+  }
+
   function getSnapshot(activeThreadId = null) {
     const saSnap = superAgent?.getSnapshot?.() || {
       roster: [],
@@ -867,6 +997,12 @@ export function createSupervisorChatManager({
       policy: {},
       circuitBreaker: { tripped: false }
     }
+    let anyPinMigrated = false
+    for (const t of threads) {
+      if (syncThreadPinnedWorktree(t, saSnap)) anyPinMigrated = true
+    }
+    if (anyPinMigrated) schedulePersist(400)
+
     const current =
       (activeThreadId ? threads.find((t) => t.id === activeThreadId) : null) ||
       threads[0] ||
@@ -931,8 +1067,8 @@ export function createSupervisorChatManager({
         id: t.id,
         title: t.title,
         worktreeSelector: t.worktreeSelector,
-        worktreeName: lastAsst?.worktreeName || '',
-        worktreePath: lastAsst?.worktreePath || null,
+        worktreeName: t.worktreeName || lastAsst?.worktreeName || '',
+        worktreePath: t.worktreePath || lastAsst?.worktreePath || null,
         brainId: t.brainId,
         targetHost: t.targetHost || getLocalHostId(),
         engine: 'freehand',
@@ -990,7 +1126,7 @@ export function createSupervisorChatManager({
     }
   }
 
-  function resolveWorktreeInfo(selector, goal, saSnap) {
+  function resolveWorktreeInfo(selector, goal, saSnap, { fallbackPath = null, fallbackName = null } = {}) {
     const worktrees = saSnap.worktrees || []
     const focusedWorkspace = typeof getFocusedWorkspace === 'function' ? getFocusedWorkspace() : null
     const resolvedSel = resolveTargetWorktreeSelector({
@@ -999,30 +1135,47 @@ export function createSupervisorChatManager({
       worktrees,
       focusedWorkspace
     })
-    let wtObj = null
-    if (resolvedSel?.startsWith('id:')) {
-      wtObj = worktrees.find((w) => w.id === resolvedSel.slice(3)) || null
-    } else if (resolvedSel?.startsWith('path:')) {
-      const p = resolvedSel.slice(5)
+    const makeDirectWt = (rawPath) => {
+      const p = normalizeFsPath(rawPath)
+      if (!p) return null
       const remoteInfo = readGitRemoteRepoName(p)
       const remoteRepoName = remoteInfo?.repoName || null
-      wtObj = worktrees.find((w) => w.path === p) || {
+      return {
         id: null,
         path: p,
         folderName: path.basename(p),
         remoteRepoName,
-        displayName: formatWorktreeDisplayName({ path: p, remoteRepoName }) || path.basename(p)
+        displayName: formatWorktreeDisplayName({ path: p, remoteRepoName }) || fallbackName || path.basename(p)
+      }
+    }
+    let wtObj = null
+    let effectiveSel = resolvedSel || selector || 'active'
+    if (resolvedSel?.startsWith('id:')) {
+      wtObj = worktrees.find((w) => w.id === resolvedSel.slice(3)) || null
+      if (!wtObj && fallbackPath) {
+        const cleanFallback = normalizeFsPath(fallbackPath)
+        wtObj = worktrees.find((w) => normalizeFsPath(w.path) === cleanFallback) || makeDirectWt(cleanFallback)
+        if (wtObj) {
+          effectiveSel = wtObj.id ? `id:${wtObj.id}` : `path:${wtObj.path}`
+        }
+      }
+    } else if (resolvedSel?.startsWith('path:')) {
+      const p = normalizeFsPath(resolvedSel.slice(5))
+      wtObj = worktrees.find((w) => normalizeFsPath(w.path) === p) || makeDirectWt(p)
+      if (wtObj?.id) {
+        effectiveSel = `id:${wtObj.id}`
       }
     }
     const wtPath = wtObj?.path || null
     const folderName = wtObj?.folderName || (wtPath ? path.basename(wtPath) : '')
     const remoteRepoName = wtObj?.remoteRepoName || (wtPath ? readGitRemoteRepoName(wtPath)?.repoName || null : null)
     return {
-      selector: resolvedSel || selector || 'active',
+      selector: effectiveSel,
+      id: wtObj?.id || null,
       path: wtPath,
       folderName,
       remoteRepoName,
-      displayName: wtObj?.displayName || (wtPath ? formatWorktreeDisplayName({ path: wtPath, remoteRepoName }) : '默认工作区')
+      displayName: wtObj?.displayName || (wtPath ? formatWorktreeDisplayName({ path: wtPath, remoteRepoName }) : fallbackName || '默认工作区')
     }
   }
 
@@ -2169,7 +2322,8 @@ export function createSupervisorChatManager({
     text,
     worktreeSelector = null,
     brainId = null,
-    targetHost = null
+    targetHost = null,
+    newThread = false
   } = {}) {
     const clean = String(text || '').trim()
     if (!clean) throw new Error('请输入指令或问题')
@@ -2183,7 +2337,7 @@ export function createSupervisorChatManager({
       await superAgent.refreshEnvironment(false).catch(() => {})
     }
 
-    let thread = threadId ? threads.find((t) => t.id === threadId) : threads[0]
+    let thread = newThread ? null : (threadId ? threads.find((t) => t.id === threadId) : threads[0])
     if (!thread) {
       thread = makeNewThread({
         worktreeSelector: worktreeSelector || 'active',
@@ -2195,7 +2349,33 @@ export function createSupervisorChatManager({
       throw new Error('当前对话正在执行中，请等待完成或先点击「停止」')
     }
 
-    if (worktreeSelector) thread.worktreeSelector = worktreeSelector
+    const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
+    // Ensure legacy unpinned threads lock back to their original repository before processing this turn
+    syncThreadPinnedWorktree(thread, saSnap)
+
+    const alreadyPinned = isConcreteWorktreeSelector(thread.worktreeSelector)
+    const incomingConcrete = isConcreteWorktreeSelector(worktreeSelector)
+    if (incomingConcrete) {
+      // Explicit user dropdown change to a concrete repository updates the thread's pin
+      const nextSel = String(worktreeSelector).trim()
+      if (nextSel !== thread.worktreeSelector) {
+        thread.worktreeSelector = nextSel
+        if (nextSel.startsWith('path:')) {
+          thread.worktreePath = normalizeFsPath(nextSel.slice(5))
+          thread.worktreeName = ''
+        } else if (nextSel.startsWith('id:')) {
+          const hit = (saSnap.worktrees || []).find((w) => w.id === nextSel.slice(3))
+          thread.worktreePath = hit?.path || null
+          thread.worktreeName = hit?.displayName || ''
+        }
+      }
+    } else if (!alreadyPinned && worktreeSelector) {
+      // Unpinned new thread before its first turn
+      thread.worktreeSelector = worktreeSelector
+    }
+    // Note: When alreadyPinned && (!worktreeSelector || worktreeSelector === 'active'),
+    // deliberately keep the thread's pinned worktree so Orca focus shifts NEVER drift follow-up turns!
+
     if (brainId && SUPERVISOR_BRAINS.some((b) => b.id === brainId)) thread.brainId = brainId
     if (validatedHost) thread.targetHost = validatedHost
     else if (!thread.targetHost) thread.targetHost = getLocalHostId()
@@ -2215,8 +2395,21 @@ export function createSupervisorChatManager({
       }
     }
 
-    const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
-    const worktreeInfo = resolveWorktreeInfo(thread.worktreeSelector, clean, saSnap)
+    const worktreeInfo = resolveWorktreeInfo(thread.worktreeSelector, clean, saSnap, {
+      fallbackPath: thread.worktreePath,
+      fallbackName: thread.worktreeName
+    })
+    // Pin the resolved concrete repository onto the thread immediately so all follow-up turns stay anchored here
+    if (worktreeInfo.path) {
+      const canonicalSel = worktreeInfo.id
+        ? `id:${worktreeInfo.id}`
+        : isConcreteWorktreeSelector(worktreeInfo.selector)
+          ? worktreeInfo.selector
+          : `path:${worktreeInfo.path}`
+      thread.worktreeSelector = canonicalSel
+      thread.worktreePath = worktreeInfo.path
+      thread.worktreeName = worktreeInfo.displayName || thread.worktreeName || ''
+    }
     const now = Date.now()
     const liveFleetHosts = getFleetHosts()
     const hostMeta =

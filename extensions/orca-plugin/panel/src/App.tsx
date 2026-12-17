@@ -164,7 +164,7 @@ export default function App() {
     if (!text || sending) return
     setSending(true)
     try {
-      const res = await callWorker('supervisor.send', { text, worktreeSelector: 'active' }, 20000)
+      const res = await callWorker('supervisor.send', { text, worktreeSelector: 'active', newThread: true }, 20000)
       if (res?.snapshot) setSup(res.snapshot)
       setDraft('')
       toast('已派发给 Super-Agent')

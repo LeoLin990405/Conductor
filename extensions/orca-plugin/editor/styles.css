@@ -614,6 +614,12 @@ button, input, select, textarea {
   border-color: var(--border-strong);
 }
 
+.wb-inline-select.is-pinned {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-subtle));
+  background-color: color-mix(in srgb, var(--accent) 7%, var(--bg-surface));
+}
+
 .wb-inline-btn {
   border: 1px solid transparent;
   background: transparent;
