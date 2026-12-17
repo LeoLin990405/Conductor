@@ -1301,6 +1301,10 @@ export function createSupervisorChatManager({
       }
       persistAndNotify()
 
+      let lastRepeatFailSig = ''
+      let repeatFailCount = 0
+      let trippedLoopGuard = false
+
       for (let step = startStep; step <= maxSteps; step += 1) {
         if (signal?.aborted) throw new Error('已取消')
         updateMeter(step)
@@ -2016,6 +2020,40 @@ export function createSupervisorChatManager({
             throw new Error('已取消')
           }
 
+          const allFailed = settled.length > 0 && settled.every((s) => !s.res.ok)
+          let loopGuardNote = ''
+          let stopRepeatedLoop = false
+          if (allFailed) {
+            const sig = settled
+              .map(({ act, res }) => {
+                const sp = parseSaWorkerCommandSpec(act.command)
+                const roleTag = sp?.role || 'shell'
+                const errNorm = String(res.error || `exit_${res.exitCode}`)
+                  .replace(/\d+/g, '#')
+                  .trim()
+                  .slice(0, 90)
+                return `${roleTag}|${errNorm}`
+              })
+              .join(';')
+            if (sig && sig === lastRepeatFailSig) {
+              repeatFailCount += 1
+            } else {
+              lastRepeatFailSig = sig
+              repeatFailCount = 1
+            }
+            if (repeatFailCount === 2) {
+              loopGuardNote =
+                '\n\n[SYSTEM LOOP GUARD] 同一错误已连续失败 2 次，禁止原样重试！请立刻显式切换其他可用 `--agent`（如 `--agent codex` / `--agent grok` / `--agent step-5`）并去掉可疑 `--model`，或直接用 `{"action":"reply",...}` 向用户汇报已完成部分与阻塞原因。'
+            } else if (repeatFailCount >= 3) {
+              loopGuardNote =
+                '\n\n[SYSTEM LOOP GUARD] 同一错误已连续失败 3 次，已触发防空转熔断，立即进入结果汇总。'
+              stopRepeatedLoop = true
+            }
+          } else {
+            lastRepeatFailSig = ''
+            repeatFailCount = 0
+          }
+
           if (!isParallelBatch) {
             const { act, pill, res } = settled[0]
             loopMessages.push({
@@ -2029,7 +2067,7 @@ export function createSupervisorChatManager({
             })
             loopMessages.push({
               role: 'user',
-              content: `[BASH exit=${res.exitCode} elapsed=${Math.round(pill.elapsedMs / 1000)}s${res.error ? ` err=${res.error}` : ''}]\n${res.output || '(no output)'}\n\n${nextMeter}`,
+              content: `[BASH exit=${res.exitCode} elapsed=${Math.round(pill.elapsedMs / 1000)}s${res.error ? ` err=${res.error}` : ''}]\n${res.output || '(no output)'}${loopGuardNote}\n\n${nextMeter}`,
               _logPath: res.logPath || null
             })
           } else {
@@ -2052,15 +2090,19 @@ export function createSupervisorChatManager({
             })
             loopMessages.push({
               role: 'user',
-              content: `${combinedBlocks.join('\n\n')}\n\n${nextMeter}`,
+              content: `${combinedBlocks.join('\n\n')}${loopGuardNote}\n\n${nextMeter}`,
               _logPath: settled.map((s) => s.res.logPath).filter(Boolean).join(', ') || null
             })
           }
           compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
+          if (stopRepeatedLoop) {
+            trippedLoopGuard = true
+            break
+          }
         }
       }
 
-      // Budget cap reached: synthesize final concise report so the user can continue seamlessly
+      // Budget cap or loop guard reached: synthesize final concise report so the user can continue seamlessly
       assistantMsg.status = 'synthesizing'
       persistAndNotify()
       const diffStat = await diffStatReader(worktreeInfo.path)
@@ -2070,7 +2112,9 @@ export function createSupervisorChatManager({
       try {
         loopMessages.push({
           role: 'user',
-          content: 'Step budget reached. Reply now with {"action":"reply","content":"..."} summarizing what was accomplished, key findings, and next steps.'
+          content: trippedLoopGuard
+            ? 'Repeated identical worker failure halted execution early. Reply now with {"action":"reply","content":"..."} summarizing what was accomplished, the exact blocker, and next steps.'
+            : 'Step budget reached. Reply now with {"action":"reply","content":"..."} summarizing what was accomplished, key findings, and next steps.'
         })
         const rawEnd = await callSupervisorBrain({
           brainId,
@@ -2083,9 +2127,18 @@ export function createSupervisorChatManager({
           signal
         })
         const endParsed = parseFreehandAction(rawEnd)
-        finalReply = endParsed?.content || String(rawEnd || '').trim()
+        if (endParsed?.action === 'reply' && endParsed.content) {
+          finalReply = endParsed.content
+        } else if (rawEnd && !String(rawEnd).trim().startsWith('{')) {
+          finalReply = String(rawEnd).trim()
+        }
       } catch {
-        finalReply = `已达到单轮最大步数上限（${maxSteps} 步），已完成 ${bashCalls} 次后台执行。请展开上方步骤胶囊查看细节，或直接回复「继续」接着推进。`
+        // fallback below
+      }
+      if (!finalReply) {
+        finalReply = trippedLoopGuard
+          ? `检测到同一错误连续失败 3 次，已自动熔断停止空转（本轮共执行 ${bashCalls} 次后台步骤）。请展开上方卡片查看报错细节。`
+          : `已达到单轮最大步数上限（${maxSteps} 步），已完成 ${bashCalls} 次后台执行。请展开上方步骤胶囊查看细节，或直接回复「继续」接着推进。`
       }
 
       assistantMsg.status = 'done'

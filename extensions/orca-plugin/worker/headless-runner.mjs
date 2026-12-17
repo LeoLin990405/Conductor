@@ -103,8 +103,8 @@ export const CLI_CAPABILITIES = Object.freeze({
     fallbackModels: []
   },
   antigravity: {
-    supportsModel: false,
-    efforts: [],
+    supportsModel: true,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     contextKind: 'budget',
     fallbackModels: []
   },
@@ -233,10 +233,20 @@ export function buildHeadlessCommandSpec(
       }
     }
     case 'antigravity': {
+      // agy treats `-p` as taking its value (`-p=<prompt>`); placing `--dangerously-skip-permissions`
+      // after `-p` makes agy consume the flag itself as the prompt and error out.
+      const args = ['--dangerously-skip-permissions', '--output-format', 'text']
+      args.push('--mode', cleanMode === 'plan' ? 'plan' : 'auto')
+      if (cleanEffort) {
+        const agyEffort = cleanEffort === 'ultra' ? 'max' : cleanEffort
+        args.push('--effort', agyEffort)
+      }
+      if (model) args.push('--model', model)
+      args.push(`-p=${text}`)
       return {
         cmd: 'agy',
-        args: ['-p', '--dangerously-skip-permissions', '--output-format', 'text'],
-        stdinText: text,
+        args,
+        stdinText: null,
         cwd: workDir
       }
     }

@@ -500,6 +500,15 @@ export function parseFreehandActions(rawText) {
   const actions = objs.map(normalizeFreehandActionObject).filter(Boolean)
   if (actions.length > 0) return actions
 
+  // 2b. Unwrap {"action":"reply","content":"..."} when strict JSON.parse failed due to literal
+  // unescaped newlines or max_tokens truncation (never leak raw protocol JSON to the user).
+  if (/"action"\s*:\s*"reply"/.test(txt) && /"content"\s*:\s*"/.test(txt)) {
+    const partial = extractPartialReplyStream(txt)
+    if (partial?.phase === 'reply' && partial.content && partial.content.trim()) {
+      return [{ action: 'reply', content: partial.content.trim() }]
+    }
+  }
+
   // 3. Natural prose fallback (never swallow malformed protocol JSON as a finished reply)
   if (!txt.startsWith('{') && !txt.startsWith('[') && !/"action"\s*:\s*"(?:bash|ask|reply)"/.test(txt)) {
     return [{ action: 'reply', content: txt }]
@@ -658,71 +667,32 @@ export function extractStructuredTraceEvents(rawText, { maxEvents = 50 } = {}) {
   return events
 }
 
-/**
- * Parse a `sa-worker ...` shell command into structured options + preserved prompt tail
- * so the Pre-Dispatch Confirmation Card can display and rewrite agent/model/mode/effort/context
- * safely without corrupting quoted prompts.
- */
-export function parseSaWorkerCommandSpec(command) {
-  const raw = String(command || '').trim()
-  if (!/(?:^|[\s({]|&&|\|\||;)sa-worker(?:\s|$)/.test(raw)) return null
-  // Only rewrite simple standalone sa-worker invocations (skip compound pipelines/subshells)
-  if (/^\s*sa-worker\s+--list(?:\s|$)/.test(raw)) return null
-  if (!/^\s*sa-worker\s+/.test(raw)) return null
+const SA_WORKER_VALUE_FLAGS = new Set([
+  '--agent', '-a', '--role', '-r', '--mode', '--effort', '--tier',
+  '--model', '-m', '--context', '--exclude-vendor', '-x',
+  '--cwd', '-C', '--timeout', '-t', '--idle-timeout', '--prompt-file', '-f'
+])
+const SA_WORKER_BOOL_FLAGS = new Set(['--with-memory', '--list', '-l'])
 
-  const getFlag = (re) => {
-    const m = raw.match(re)
-    return m ? m[1].trim() : null
+function stripShellTokenQuotes(tok) {
+  const s = String(tok || '')
+  if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") {
+    return s.slice(1, -1)
   }
-  const role = (getFlag(/(?:^|\s)(?:--role|-r)\s+([a-zA-Z0-9._-]+)/) || 'implement').toLowerCase()
-  const agent = getFlag(/(?:^|\s)(?:--agent|-a)\s+([a-zA-Z0-9._-]+)/) || 'auto'
-  const mode = getFlag(/(?:^|\s)--mode\s+([a-zA-Z0-9._-]+)/) || null
-  const effort = getFlag(/(?:^|\s)--effort\s+([a-zA-Z0-9._-]+)/) || null
-  const tier = getFlag(/(?:^|\s)--tier\s+([a-zA-Z0-9._-]+)/) || null
-  const model = getFlag(/(?:^|\s)(?:--model|-m)\s+([a-zA-Z0-9._:/[\]=,-]+)/) || null
-  const context = getFlag(/(?:^|\s)--context\s+([a-zA-Z0-9._-]+)/) || null
-  const excludeVendor = getFlag(/(?:^|\s)(?:--exclude-vendor|-x)\s+([a-zA-Z0-9._-]+)/) || null
-
-  // Extract a readable brief preview from the last quoted argument (if any)
-  let briefPreview = ''
-  const dq = raw.match(/"((?:[^"\\]|\\.)*)"\s*$/)
-  const sq = raw.match(/'([^']*)'\s*$/)
-  if (dq) {
-    briefPreview = dq[1].replace(/\\"/g, '"').replace(/\\n/g, ' ').trim().slice(0, 140)
-  } else if (sq) {
-    briefPreview = sq[1].replace(/\s+/g, ' ').trim().slice(0, 140)
+  if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
+    return s.slice(1, -1).replace(/\\(["\\$`])/g, '$1')
   }
-
-  return {
-    role,
-    agent,
-    mode,
-    effort,
-    tier,
-    model,
-    context,
-    excludeVendor,
-    briefPreview
-  }
+  return s
 }
 
 /**
- * Safely rewrite `--agent`, `--model`, `--mode`, `--effort`, `--context` flags on a
- * standalone `sa-worker ...` command while leaving its prompt payload untouched.
+ * Scan ONLY the leading CLI flags before the positional/quoted prompt argument of a
+ * standalone `sa-worker ...` invocation so flags mentioned inside prompt prose (e.g.
+ * `python -m pytest` or `git commit -m ...`) are NEVER misread as `sa-worker` options.
  */
-export function rewriteSaWorkerCommand(command, overrides = {}) {
-  const raw = String(command || '').trim()
-  if (!/^\s*sa-worker\s+/.test(raw)) return raw
-
-  // Split into leading flag prefix and prompt tail by scanning shell tokens until first positional/quoted arg
+function scanSaWorkerLeadingTokens(raw) {
   let i = raw.indexOf('sa-worker') + 'sa-worker'.length
   const flags = []
-  const VALUE_FLAGS = new Set([
-    '--agent', '-a', '--role', '-r', '--mode', '--effort', '--tier',
-    '--model', '-m', '--context', '--exclude-vendor', '-x',
-    '--cwd', '-C', '--timeout', '-t', '--idle-timeout', '--prompt-file', '-f'
-  ])
-  const BOOL_FLAGS = new Set(['--with-memory', '--list', '-l'])
 
   const readToken = (str, start) => {
     let idx = start
@@ -752,7 +722,7 @@ export function rewriteSaWorkerCommand(command, overrides = {}) {
       tailStart = t.start
       break
     }
-    if (!t.quoted && VALUE_FLAGS.has(t.token)) {
+    if (!t.quoted && SA_WORKER_VALUE_FLAGS.has(t.token)) {
       const val = readToken(raw, t.next)
       if (!val) {
         tailStart = t.start
@@ -762,14 +732,97 @@ export function rewriteSaWorkerCommand(command, overrides = {}) {
       i = val.next
       continue
     }
-    if (!t.quoted && BOOL_FLAGS.has(t.token)) {
+    if (!t.quoted && SA_WORKER_BOOL_FLAGS.has(t.token)) {
       flags.push([t.token, null])
       i = t.next
       continue
     }
+    // Support `--flag=value` syntax in leading position
+    if (!t.quoted && t.token.startsWith('--') && t.token.includes('=')) {
+      const eq = t.token.indexOf('=')
+      const k = t.token.slice(0, eq)
+      const v = t.token.slice(eq + 1)
+      if (SA_WORKER_VALUE_FLAGS.has(k)) {
+        flags.push([k, v])
+        i = t.next
+        continue
+      }
+    }
     tailStart = t.start
     break
   }
+
+  return { flags, tailStart }
+}
+
+/**
+ * Parse a `sa-worker ...` shell command into structured options + preserved prompt tail
+ * so the Pre-Dispatch Confirmation Card can display and rewrite agent/model/mode/effort/context
+ * safely without corrupting quoted prompts.
+ */
+export function parseSaWorkerCommandSpec(command) {
+  const raw = String(command || '').trim()
+  if (!/(?:^|[\s({]|&&|\|\||;)sa-worker(?:\s|$)/.test(raw)) return null
+  // Only rewrite simple standalone sa-worker invocations (skip compound pipelines/subshells)
+  if (/^\s*sa-worker\s+--list(?:\s|$)/.test(raw)) return null
+  if (!/^\s*sa-worker\s+/.test(raw)) return null
+
+  const { flags, tailStart } = scanSaWorkerLeadingTokens(raw)
+  const getFlagVal = (...names) => {
+    for (let idx = flags.length - 1; idx >= 0; idx -= 1) {
+      const [k, v] = flags[idx]
+      if (names.includes(k) && v !== null) {
+        const clean = stripShellTokenQuotes(v).trim()
+        if (clean) return clean
+      }
+    }
+    return null
+  }
+
+  const role = (getFlagVal('--role', '-r') || 'implement').toLowerCase()
+  const agent = getFlagVal('--agent', '-a') || 'auto'
+  const mode = getFlagVal('--mode') || null
+  const effort = getFlagVal('--effort') || null
+  const tier = getFlagVal('--tier') || null
+  const model = getFlagVal('--model', '-m') || null
+  const context = getFlagVal('--context') || null
+  const excludeVendor = getFlagVal('--exclude-vendor', '-x') || null
+
+  // Extract a readable brief preview from the prompt tail (never from flags)
+  const tail = raw.slice(tailStart).replace(/^--\s+/, '').trim()
+  let briefPreview = ''
+  const dq = tail.match(/^"((?:[^"\\]|\\.)*)"/)
+  const sq = tail.match(/^'([^']*)'/)
+  if (dq) {
+    briefPreview = dq[1].replace(/\\"/g, '"').replace(/\\n/g, ' ').trim().slice(0, 140)
+  } else if (sq) {
+    briefPreview = sq[1].replace(/\s+/g, ' ').trim().slice(0, 140)
+  } else if (tail) {
+    briefPreview = tail.replace(/\s+/g, ' ').trim().slice(0, 140)
+  }
+
+  return {
+    role,
+    agent,
+    mode,
+    effort,
+    tier,
+    model,
+    context,
+    excludeVendor,
+    briefPreview
+  }
+}
+
+/**
+ * Safely rewrite `--agent`, `--model`, `--mode`, `--effort`, `--context` flags on a
+ * standalone `sa-worker ...` command while leaving its prompt payload untouched.
+ */
+export function rewriteSaWorkerCommand(command, overrides = {}) {
+  const raw = String(command || '').trim()
+  if (!/^\s*sa-worker\s+/.test(raw)) return raw
+
+  const { flags, tailStart } = scanSaWorkerLeadingTokens(raw)
 
   const dropKeys = new Set()
   const additions = []

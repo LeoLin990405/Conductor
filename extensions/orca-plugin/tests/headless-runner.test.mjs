@@ -43,7 +43,7 @@ test('buildHeadlessCommandSpec maps all 12 CLI agents with full-auto YOLO flags'
   const cases = [
     { agent: { orcaAgent: 'codex' }, cmd: 'codex', mustInclude: ['exec', '--json', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check', '-C', cwd, '-'], stdin: true },
     { agent: { orcaAgent: 'claude' }, cmd: 'claude', mustInclude: ['-p', '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose'], stdin: true },
-    { agent: { orcaAgent: 'antigravity' }, cmd: 'agy', mustInclude: ['-p', '--dangerously-skip-permissions', '--output-format', 'text'], stdin: true },
+    { agent: { orcaAgent: 'antigravity' }, cmd: 'agy', mustInclude: ['--dangerously-skip-permissions', '--output-format', 'text', '-p=check repo'], stdin: false },
     { agent: { orcaAgent: 'pi', model: 'stepfun/step-3.5' }, cmd: 'pi', mustInclude: ['-p', '--model', 'stepfun/step-3.5', 'check repo'], stdin: false },
     { agent: { orcaAgent: 'omp', model: 'doubao/seed-2.0' }, cmd: 'omp', mustInclude: ['-p', '--model', 'doubao/seed-2.0', 'check repo'], stdin: false },
     { agent: { orcaAgent: 'zcode' }, cmd: 'zcode', mustInclude: ['-p', 'check repo', '--mode', 'yolo', '--cwd', cwd], stdin: false },

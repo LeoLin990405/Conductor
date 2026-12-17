@@ -50,6 +50,11 @@ function parseArgs(argv) {
       opts.promptParts.push(...argv.slice(i + 1))
       break
     }
+    // Once positional prompt text begins, stop interpreting subsequent `-m`/`-r` tokens as CLI flags.
+    if (opts.promptParts.length > 0) {
+      opts.promptParts.push(a)
+      continue
+    }
     if (a === '--list' || a === '-l') opts.list = true
     else if (a === '--agent' || a === '-a') opts.agent = argv[++i] || 'auto'
     else if (a === '--role' || a === '-r') opts.role = argv[++i] || 'implement'
@@ -260,16 +265,18 @@ function emitWorkerMeta(line) {
   const timeoutMs = maxSec * 1000
   const savedRoleProfile = policy?.roleProfiles?.[String(opts.role || '').toLowerCase()] || null
 
-  const runOnce = async (agent) => {
+  const runOnce = async (agent, { isFailover = false } = {}) => {
     const profile = resolveWorkerExecutionProfile({
       agent,
       role: opts.role,
       mode: opts.mode,
       effort: opts.effort,
       tier: opts.tier,
-      model: opts.model,
+      // On cross-vendor failover, drop any explicit model ID meant for the previous vendor so
+      // an unrecognized/foreign model never cascades failures onto backup vendors.
+      model: isFailover ? null : opts.model,
       context: opts.context,
-      roleProfile: savedRoleProfile
+      roleProfile: isFailover ? { ...(savedRoleProfile || {}), model: '' } : savedRoleProfile
     })
     emitWorkerMeta(
       `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${profile.model ? `, model=${profile.model}` : ''}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}, idle=${idleSec}s, max=${maxSec}s)`
@@ -305,17 +312,22 @@ function emitWorkerMeta(line) {
     })
   }
 
-  let res = await runOnce(chosen)
-  if (!res.ok) {
+  let res = await runOnce(chosen, { isFailover: false })
+  const triedVendors = new Set([...opts.excludeVendors, chosen.vendor].filter(Boolean))
+  let lastAgent = chosen
+  for (let hop = 0; !res.ok && !res.cancelled && hop < 2; hop += 1) {
     const alt = pickBestAgent(roster, {
       role: opts.role,
-      excludeVendors: [...opts.excludeVendors, chosen.vendor],
+      excludeVendors: [...triedVendors],
       policy
     })
-    if (alt && alt.id !== chosen.id && alt.available && !alt.depleted) {
-      emitWorkerMeta(`[sa-worker] failover: ${chosen.id} failed (${String(res.error || '').slice(0, 80)}) -> ${alt.id} (${alt.label})`)
-      res = await runOnce(alt)
-    }
+    if (!alt || alt.id === lastAgent.id || !alt.available || alt.depleted) break
+    triedVendors.add(alt.vendor)
+    emitWorkerMeta(
+      `[sa-worker] failover: ${lastAgent.id} failed (${String(res.error || '').slice(0, 80)}) -> ${alt.id} (${alt.label})`
+    )
+    lastAgent = alt
+    res = await runOnce(alt, { isFailover: true })
   }
 
   if (res.ok) {
