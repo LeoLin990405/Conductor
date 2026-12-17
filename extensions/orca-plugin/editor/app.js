@@ -198,11 +198,16 @@ async function callWorker(name, input = {}, timeoutMs = 25000) {
   const api = window.orca
   if (api?.plugin?.request) {
     const res = await api.plugin.request(name, input, { timeoutMs })
-    return res && typeof res === 'object' && 'output' in res ? res.output : res
+    // Only unwrap `{ output: <object> }` host envelopes (NEVER unwrap domain payloads like `readStepDetail` that have `ok` + string `output`!)
+    return res && typeof res === 'object' && !('ok' in res) && 'output' in res && typeof res.output === 'object' && res.output !== null
+      ? res.output
+      : res
   }
   if (api?.host?.call) {
     const res = await api.host.call('plugin.request', { name, input, timeoutMs })
-    return res && typeof res === 'object' && 'output' in res ? res.output : res
+    return res && typeof res === 'object' && !('ok' in res) && 'output' in res && typeof res.output === 'object' && res.output !== null
+      ? res.output
+      : res
   }
   throw new Error('当前环境缺少 Orca plugin.request 桥接接口')
 }
@@ -4557,6 +4562,10 @@ function renderTasksRailPanel(snap) {
         ),
     selectedJob
       ? el('div', { className: 'wb-task-inspector' }, [
+          el('div', { className: 'wb-task-inspector-title-bar' }, [
+            el('span', { className: 'wb-task-inspector-name', text: selectedJob.title || '后台任务' }),
+            selectedJob.modelUsed ? el('span', { className: 'wb-profile-pill mono', text: selectedJob.modelUsed }) : null,
+          ]),
           el('div', { className: 'wb-task-inspector-head' }, [
             el('div', { className: 'wb-comp-tabs' }, [
               el('button', {
@@ -4592,23 +4601,36 @@ function renderTasksRailPanel(snap) {
                 },
               }),
             ]),
-            el('button', {
-              className: 'wb-ghost-btn wb-ghost-btn--xs',
-              type: 'button',
-              title: '重新拉取最新轨迹与日志',
-              text: '刷新',
-              onClick: () =>
-                loadStepDetail({
-                  msgId: selectedJob.turnId || null,
-                  pillKey: selectedJob.pillKey || null,
-                  jobId: selectedJob.jobId || null,
-                  force: true
-                }),
-            }),
+            el('div', { className: 'wb-row' }, [
+              detail?.output
+                ? el('button', {
+                    className: 'wb-ghost-btn wb-ghost-btn--xs',
+                    type: 'button',
+                    title: '复制此任务完整输出',
+                    text: '复制',
+                    onClick: () => copyText(detail.output, '已复制任务输出'),
+                  })
+                : null,
+              el('button', {
+                className: 'wb-ghost-btn wb-ghost-btn--xs',
+                type: 'button',
+                title: '重新拉取最新轨迹与日志',
+                text: '刷新',
+                onClick: () =>
+                  loadStepDetail({
+                    msgId: selectedJob.turnId || null,
+                    pillKey: selectedJob.pillKey || null,
+                    jobId: selectedJob.jobId || null,
+                    force: true
+                  }),
+              }),
+            ]),
           ]),
           !detailEntry || detailEntry.loading
             ? el('div', { className: 'wb-sub', style: 'padding:10px;', text: '正在按需加载任务详情…' })
-            : activeTab === 'trace'
+            : detailEntry.error && !detail
+              ? el('div', { className: 'wb-worker-err', style: 'padding:8px 10px;', text: `详情加载失败：${detailEntry.error}` })
+              : activeTab === 'trace'
               ? (detail?.traceEvents || []).length > 0
                 ? el(
                     'div',

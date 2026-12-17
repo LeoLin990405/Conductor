@@ -569,7 +569,64 @@ export function parseStructuredCliEvent(line, protocol = '') {
   }
   if (!obj || typeof obj !== 'object') return null
 
-  if (protocol === 'claude-stream-json' || protocol === 'mcode-stream-json') {
+  if (protocol === 'mcode-stream-json') {
+    if (obj.type === 'exec.started' || obj.type === 'session.started') {
+      return { progressLine: '已建立 MiniMax Code 会话…' }
+    }
+    if (obj.type === 'turn.started') {
+      return { progressLine: '开始推演任务…' }
+    }
+    if (obj.type === 'turn.failed' || obj.type === 'exec.failed' || obj.type === 'error') {
+      const errText = String(obj.error?.message || obj.message || obj.error || 'MiniMax 执行失败').trim()
+      return { progressLine: `MiniMax 报错: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+    }
+    if (obj.type === 'turn.completed') {
+      const mId = obj.model?.modelId ? String(obj.model.modelId).trim() : ''
+      if (mId) return { progressLine: `模型已就绪: ${mId}`, initModel: mId }
+      return { ignored: true }
+    }
+    if (obj.type === 'exec.completed') {
+      const r = obj.result || {}
+      const mId = r.model?.modelId ? String(r.model.modelId).trim() : ''
+      if (r.status && r.status !== 'succeeded' && r.status !== 'ok') {
+        const errText = String(r.error?.message || r.error || `MiniMax status=${r.status}`).trim()
+        return { progressLine: `执行失败: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+      }
+      const out = typeof r.output === 'string' ? r.output.trim() : ''
+      if (out) {
+        return { progressLine: '已完成输出，正在整理结果…', finalResult: out, ...(mId ? { initModel: mId } : {}) }
+      }
+      return mId ? { progressLine: `模型已就绪: ${mId}`, initModel: mId } : { ignored: true }
+    }
+    const item = obj.item || null
+    if (item && typeof item === 'object') {
+      const itType = String(item.type || '')
+      const txt = String(item.content || item.text || item.contentDelta || '').trim()
+      if (itType === 'reasoning' && txt) {
+        return { progressLine: `思考: ${txt.split(/\r?\n/).filter(Boolean).at(-1).slice(0, 96)}` }
+      }
+      if ((itType === 'tool_use' || itType === 'tool_call') && (item.name || item.toolName)) {
+        const nm = item.name || item.toolName
+        const inp = item.input || item.arguments || {}
+        const target = inp.file_path || inp.path || inp.command || inp.query || ''
+        const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+        return { progressLine: shortTarget ? `调用 ${nm}: ${shortTarget}` : `调用工具 ${nm}` }
+      }
+      if (itType === 'command_execution' && item.command) {
+        return { progressLine: `执行命令: ${String(item.command).split(/\r?\n/)[0].slice(0, 80)}` }
+      }
+      if (itType === 'agent_message' && txt) {
+        const lastLn = txt.split(/\r?\n/).filter(Boolean).at(-1) || ''
+        if (obj.type === 'item.completed') {
+          return { progressLine: lastLn.slice(0, 120), assistantText: txt }
+        }
+        return { progressLine: lastLn.slice(0, 120) }
+      }
+    }
+    return null
+  }
+
+  if (protocol === 'claude-stream-json') {
     if (obj.type === 'system' && obj.subtype === 'init' && typeof obj.model === 'string' && obj.model) {
       return { progressLine: `模型已就绪: ${obj.model}`, initModel: obj.model }
     }
@@ -720,6 +777,7 @@ export function extractReadableOutput(rawText, protocol = 'claude-stream-json') 
     if (!t.startsWith('{')) continue
     const ev =
       parseStructuredCliEvent(t, protocol || 'claude-stream-json') ||
+      parseStructuredCliEvent(t, 'mcode-stream-json') ||
       parseStructuredCliEvent(t, 'codex-jsonl')
     if (!ev) continue
     if (ev.finalResult) finalResult = ev.finalResult

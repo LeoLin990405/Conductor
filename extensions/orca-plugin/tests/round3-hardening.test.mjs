@@ -191,7 +191,24 @@ test('headless-runner supports minimax-code (mcode exec), Grok JSONL extraction,
   assert.equal(classifyFailureKind(codexErr.errorMessage), 'infra_error')
   assert.equal(classifyFailureKind('Agent MiniMax (原生) 暂不支持静默后台执行'), 'infra_error')
 
-  // 4. Universal /slash command expansion
+  // 4. Real mcode exec stream-json protocol parsing (item.completed, turn.completed, exec.completed)
+  const mcodeTurn = parseStructuredCliEvent(
+    JSON.stringify({ type: 'turn.completed', model: { providerId: 'minimax', modelId: 'MiniMax-M4' } }),
+    'mcode-stream-json'
+  )
+  assert.equal(mcodeTurn?.initModel, 'MiniMax-M4')
+  const mcodeMsg = parseStructuredCliEvent(
+    JSON.stringify({ type: 'item.completed', item: { id: '1:message', type: 'agent_message', content: 'MiniMax正文结论' } }),
+    'mcode-stream-json'
+  )
+  assert.equal(mcodeMsg?.assistantText, 'MiniMax正文结论')
+  const mcodeDone = parseStructuredCliEvent(
+    JSON.stringify({ type: 'exec.completed', result: { status: 'succeeded', output: 'MiniMax最终答案', model: { modelId: 'MiniMax-M4' } } }),
+    'mcode-stream-json'
+  )
+  assert.equal(mcodeDone?.finalResult, 'MiniMax最终答案')
+
+  // 5. Universal /slash command expansion
   const tmpRepo = makeTmpDir('slash-repo-')
   const cmdDir = path.join(tmpRepo, '.claude', 'commands')
   fs.mkdirSync(cmdDir, { recursive: true })
