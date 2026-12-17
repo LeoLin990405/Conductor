@@ -29,7 +29,8 @@ import {
   ROUTING_POLICY_PATH,
   buildQuotaAwareRoster,
   loadRoutingPolicy,
-  pickBestAgent
+  pickBestAgent,
+  probeLocalQwenReachable
 } from '../worker/super-agent.mjs'
 
 function parseArgs(argv) {
@@ -95,7 +96,7 @@ function parseArgs(argv) {
   return opts
 }
 
-function loadLiveRoster() {
+async function loadLiveRoster() {
   const policyPath = process.env.SA_ROUTING_POLICY || ROUTING_POLICY_PATH
   const snapshotPath = process.env.SA_CODEXBAR_SNAPSHOT || CODEXBAR_SNAPSHOT_PATH
   const policy = loadRoutingPolicy(policyPath)
@@ -110,7 +111,8 @@ function loadLiveRoster() {
       // fall through to fresh read
     }
   }
-  const { items } = buildQuotaAwareRoster({ snapshotPath, policy })
+  const localQwenReachable = await probeLocalQwenReachable()
+  const { items } = buildQuotaAwareRoster({ snapshotPath, policy, localQwenReachable })
   return { roster: items, policy }
 }
 
@@ -146,7 +148,7 @@ async function runDirectBridge(agent, prompt, timeoutMs) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
-  const { roster, policy } = loadLiveRoster()
+  const { roster, policy } = await loadLiveRoster()
 
   if (opts.list) {
     const active = roster
@@ -343,8 +345,9 @@ function emitWorkerMeta(line) {
     })
     if (!alt || alt.id === lastAgent.id || !alt.available || alt.depleted) break
     triedVendors.add(alt.vendor)
+    const cleanReason = String(res.error || 'failed').replace(/\s+/g, ' ').trim().slice(0, 110)
     emitWorkerMeta(
-      `[sa-worker] failover: ${lastAgent.id} failed (${String(res.error || '').slice(0, 80)}) -> ${alt.id} (${alt.label})`
+      `[sa-worker] failover: ${lastAgent.id} failed (${cleanReason}) -> ${alt.id} (${alt.label})`
     )
     lastAgent = alt
     res = await runOnce(alt, { isFailover: true })

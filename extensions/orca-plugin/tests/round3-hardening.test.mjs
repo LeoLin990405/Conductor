@@ -18,9 +18,11 @@ import {
   CLI_CAPABILITIES,
   buildHeadlessCommandSpec,
   expandSlashCommandPrompt,
+  extractBestCliError,
   extractReadableOutput,
   parseStructuredCliEvent
 } from '../worker/headless-runner.mjs'
+import { buildQuotaAwareRoster } from '../worker/super-agent.mjs'
 import { classifyFailureKind, pruneInfraPollutedExperience, sanitizeExperienceModel } from '../worker/routing-learner.mjs'
 import {
   MAX_TRANSPORT_SNAPSHOT_BYTES,
@@ -517,5 +519,44 @@ test('getMemfwHealthInfo caches healthy responses for 60s and honors force:true 
   assert.equal(h3.ok, true)
   assert.equal(h3.cached, false)
   assert.equal(healthCalls, 2)
+
+  // Writing via saveToMemfw invalidates cached health immediately
+  const mgr2 = createSupervisorChatManager({
+    storePath: path.join(tmpDir, 'threads2.json'),
+    threadsBaseDir: path.join(tmpDir, 'threads2'),
+    memfwBridge: {
+      health: async () => {
+        healthCalls += 1
+        return { ok: true, version: '0.8.3', memoryDocuments: 386 + healthCalls }
+      },
+      add: async ({ title }) => ({ ok: true, id: 'abc123def456', title, type: 'decision' })
+    }
+  })
+  await mgr2.getMemfwHealthInfo()
+  assert.equal((await mgr2.getMemfwHealthInfo()).cached, true)
+  const saved = await mgr2.saveToMemfw({ title: '缓存失效验证', body: '写入后应立即刷新 memfw 计数' })
+  assert.equal(saved.ok, true)
+  assert.equal((await mgr2.getMemfwHealthInfo()).cached, false)
+  mgr2.stop()
   mgr.stop()
+})
+
+test('extractBestCliError skips MCP startup chatter, classifies infra errors, and roster hides offline local-qwen', () => {
+  const noisyDshStderr = [
+    '[CodeGraph] v1.6.7 is available (this server is running v1.6.2).',
+    'memfw MCP server ready',
+    'Processing request of type ListToolsRequest',
+    'dsh: MISSING_CREDENTIAL: llm-deepseek: no API key for provider route "deepseek-official"',
+    'Processing request of type ListToolsRequest'
+  ].join('\n')
+  const best = extractBestCliError(noisyDshStderr, '', 'exit 1')
+  assert.match(best, /MISSING_CREDENTIAL/)
+  assert.ok(!best.includes('ListToolsRequest'))
+  assert.equal(classifyFailureKind(best), 'infra_error')
+  assert.equal(classifyFailureKind('ECONNREFUSED: 本地推理服务未启动'), 'infra_error')
+  assert.equal(classifyFailureKind('error: failed to run prompt: Prompt turn ended with reason: failed'), 'infra_error')
+
+  const { items: offlineRoster } = buildQuotaAwareRoster({ localQwenReachable: false })
+  const lq = offlineRoster.find((a) => a.id === 'local-qwen')
+  assert.equal(lq.available, false)
 })

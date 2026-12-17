@@ -879,9 +879,26 @@ export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH) {
   }
 }
 
+export async function probeLocalQwenReachable(url = process.env.SA_LOCAL_TITLE_URL || 'http://127.0.0.1:8091/v1/chat/completions', timeoutMs = 350) {
+  if (typeof globalThis.fetch !== 'function') return null
+  const modelsUrl = String(url || '').replace(/\/chat\/completions\/?$/, '/models')
+  const ac = new AbortController()
+  const t = setTimeout(() => ac.abort(), timeoutMs)
+  t.unref?.()
+  try {
+    const resp = await globalThis.fetch(modelsUrl, { method: 'GET', signal: ac.signal })
+    return Boolean(resp && resp.ok)
+  } catch {
+    return false
+  } finally {
+    clearTimeout(t)
+  }
+}
+
 export function buildQuotaAwareRoster({
   installedAgentIds = null,
   openCodeModelIds = null,
+  localQwenReachable = null,
   snapshotPath = CODEXBAR_SNAPSHOT_PATH,
   policy = DEFAULT_ROUTING_POLICY
 } = {}) {
@@ -936,6 +953,9 @@ export function buildQuotaAwareRoster({
           available = false
         }
       }
+    }
+    if (entry.id === 'local-qwen' && localQwenReachable === false) {
+      available = false
     }
     const hasKnownMetric = usedPct !== null || balance !== null
     const unknownBlocked = failClosedUnknown && entry.quotaKey !== null && !hasKnownMetric
@@ -1757,6 +1777,7 @@ export function createSuperAgentManager({
   let missions = loadMissionsSync(storePath)
   let cachedInstalled = null
   let cachedOcModels = null
+  let cachedLocalQwenReachable = null
   let cachedAgentModels = {}
   let lastModelProbeAt = 0
   let cachedWorktrees = []
@@ -1787,12 +1808,17 @@ export function createSuperAgentManager({
     if (!force && lastDiscoveryAt > 0 && now - lastDiscoveryAt < 30_000) {
       return
     }
-    const [instRes, ocRes, wtRes, repoRes] = await Promise.allSettled([
+    const isLiveHost = orcaRunner === runOrcaJson
+    const [instRes, ocRes, wtRes, repoRes, localQwenRes] = await Promise.allSettled([
       orcaRunner(['agent', 'installed'], { timeoutMs: 8000 }),
       orcaRunner(['agent', 'models', '--agent', 'opencode'], { timeoutMs: 12000 }),
       orcaRunner(['worktree', 'list'], { timeoutMs: 8000 }),
-      orcaRunner(['repo', 'list'], { timeoutMs: 8000 })
+      orcaRunner(['repo', 'list'], { timeoutMs: 8000 }),
+      isLiveHost ? probeLocalQwenReachable() : Promise.resolve(null)
     ])
+    if (localQwenRes.status === 'fulfilled' && typeof localQwenRes.value === 'boolean') {
+      cachedLocalQwenReachable = localQwenRes.value
+    }
     if (instRes.status === 'fulfilled' && Array.isArray(instRes.value?.agents)) {
       cachedInstalled = instRes.value.agents.map((a) => a.id)
     }
@@ -1896,6 +1922,7 @@ export function createSuperAgentManager({
     return buildQuotaAwareRoster({
       installedAgentIds: cachedInstalled,
       openCodeModelIds: cachedOcModels,
+      localQwenReachable: cachedLocalQwenReachable,
       snapshotPath,
       policy
     })

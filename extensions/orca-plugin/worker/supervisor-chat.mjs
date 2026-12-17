@@ -4431,6 +4431,7 @@ export function createSupervisorChatManager({
       dryRun: false
     })
     if (!res?.ok) return res
+    cachedMemfwHealth = null
     const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
     if (th && msgId) {
       const targetMsg = (th.messages || []).find((m) => m.id === msgId)
@@ -4691,6 +4692,7 @@ export function createSupervisorChatManager({
           })
         }
         if (saved?.ok) {
+          cachedMemfwHealth = null
           markRuleMemfwSynced(r.id, saved.id || 'synced', { playbookPath })
           memfwSync = {
             ok: true,

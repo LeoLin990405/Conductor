@@ -792,6 +792,28 @@ export function extractReadableOutput(rawText, protocol = 'claude-stream-json') 
   return nonJson || clean
 }
 
+const CLI_STDERR_NOISE_RE =
+  /^(?:Processing request of type\b|\[CodeGraph|memfw MCP server ready\b|ZCode Built-in stale\b|See log:\s|kimi version\s+\d)/i
+
+const CLI_PRIORITY_ERROR_RE =
+  /(?:MISSING_CREDENTIAL|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|error:|fatal:|Prompt turn ended with reason:\s*failed|unauthorized|invalid[_\s-]*api[_\s-]*key|quota|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|cyber_policy)/i
+
+/**
+ * Extract the most informative single-line error reason from CLI stderr/stdout,
+ * skipping noisy MCP startup chatter so failover metadata & infra classification stay accurate.
+ */
+export function extractBestCliError(stderrText = '', stdoutText = '', fallback = '') {
+  const combined = [stripAnsi(stderrText), stripAnsi(stdoutText)]
+    .join('\n')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !CLI_STDERR_NOISE_RE.test(l))
+  if (combined.length === 0) return String(fallback || '').replace(/\s+/g, ' ').trim().slice(0, 360)
+  const hit = [...combined].reverse().find((l) => CLI_PRIORITY_ERROR_RE.test(l))
+  if (hit) return hit.replace(/\s+/g, ' ').slice(0, 360)
+  return combined.slice(-2).join(' | ').replace(/\s+/g, ' ').slice(0, 360)
+}
+
 /**
  * Execute a silent background worker CLI process with live streaming progress,
  * clean timeout & abort handling, and clean final output extraction.
@@ -837,6 +859,8 @@ export function runHeadlessWorker({
     let structuredFinalResult = ''
     let lastAssistantText = ''
     let structuredErrorMessage = ''
+    let connRefusedHits = 0
+    let failFastError = null
     let settled = false
     let killedByAbort = false
     let killedByTimeout = false
@@ -965,6 +989,24 @@ export function runHeadlessWorker({
       const str = String(chunk || '')
       stdoutBuf += str
       if (stdoutBuf.length > MAX_BUF) stdoutBuf = stdoutBuf.slice(-MAX_BUF)
+      if (/ECONNREFUSED/i.test(str)) {
+        connRefusedHits += (str.match(/ECONNREFUSED/gi) || []).length
+        if (connRefusedHits >= 2 && !failFastError) {
+          failFastError = 'ECONNREFUSED: 本地推理服务未启动或拒绝连接，已快速熔断'
+          try {
+            child.kill('SIGTERM')
+          } catch {
+            // ignore
+          }
+          setTimeout(() => {
+            try {
+              child.kill('SIGKILL')
+            } catch {
+              // ignore
+            }
+          }, 1000).unref?.()
+        }
+      }
       if (spec.streamProtocol) {
         streamLineBuf += str
         const lines = streamLineBuf.split(/\r?\n/)
@@ -989,8 +1031,27 @@ export function runHeadlessWorker({
     })
     child.stderr?.on('data', (chunk) => {
       lastActivityAt = Date.now()
-      stderrBuf += String(chunk || '')
+      const str = String(chunk || '')
+      stderrBuf += str
       if (stderrBuf.length > MAX_BUF) stderrBuf = stderrBuf.slice(-MAX_BUF)
+      if (/ECONNREFUSED/i.test(str)) {
+        connRefusedHits += (str.match(/ECONNREFUSED/gi) || []).length
+        if (connRefusedHits >= 2 && !failFastError) {
+          failFastError = 'ECONNREFUSED: 本地推理服务未启动或拒绝连接，已快速熔断'
+          try {
+            child.kill('SIGTERM')
+          } catch {
+            // ignore
+          }
+          setTimeout(() => {
+            try {
+              child.kill('SIGKILL')
+            } catch {
+              // ignore
+            }
+          }, 1000).unref?.()
+        }
+      }
       emitProgress(false)
     })
 
@@ -1068,6 +1129,9 @@ export function runHeadlessWorker({
           elapsedMs
         })
       }
+      if (failFastError) {
+        return resolve({ ok: false, exitCode: code && code !== 0 ? code : 1, output: finalOutput, error: failFastError, elapsedMs })
+      }
       if (errMsg) {
         return resolve({ ok: false, exitCode: code ?? -1, output: finalOutput, error: errMsg, elapsedMs })
       }
@@ -1084,7 +1148,7 @@ export function runHeadlessWorker({
         ok: false,
         exitCode: code && code !== 0 ? code : 1,
         output: finalOutput,
-        error: structuredErrorMessage || cleanErr.slice(-360) || finalOutput.slice(-360) || `进程退出码 ${code}`,
+        error: structuredErrorMessage || extractBestCliError(cleanErr, finalOutput, `进程退出码 ${code}`),
         elapsedMs
       })
     }
