@@ -131,6 +131,19 @@ export default function App() {
     }
   }, [toast])
 
+  const openMemoryHub = useCallback(async (tabName?: string) => {
+    try {
+      const res = await rpc('memory.openHub', tabName ? { tab: tabName } : {}, 12_000)
+      if (!res?.opened) {
+        toast(res?.error || '打开记忆全景大屏失败', true)
+      } else if (res.fallbackToHome) {
+        toast('已在本机 ~ 工作区打开记忆全景大屏')
+      }
+    } catch (e: any) {
+      toast(`打开记忆全景大屏失败：${e?.message || e}`, true)
+    }
+  }, [toast])
+
   const loadCliState = useCallback(async () => {
     try {
       const snap = await rpc('cli.state', {}, 15_000)
@@ -407,7 +420,7 @@ export default function App() {
           </div>
           <div className="topbar-right">
             <Tip label="打开记忆全景大屏 (.memhub)">
-              <button className="ibtn" onClick={() => rpc('memory.openHub', {}, 12_000).catch((e) => toast(String(e), true))}>
+              <button className="ibtn" onClick={() => openMemoryHub()}>
                 <Maximize2 size={13.5} strokeWidth={1.7} />
               </button>
             </Tip>
@@ -656,7 +669,7 @@ export default function App() {
           {/* 2. Memory Tab */}
           <Tabs.Content className="tab-panel" value="memory">
             <div className="scroll-body">
-              <div className="hub-banner" onClick={() => rpc('memory.openHub', {}, 12_000)}>
+              <div className="hub-banner" onClick={() => openMemoryHub()}>
                 <div className="hub-banner-left">
                   <div className="row-label">
                     记忆全景大屏

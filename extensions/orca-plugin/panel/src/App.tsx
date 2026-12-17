@@ -141,11 +141,18 @@ export default function App() {
     }
   }, [refreshAll])
 
-  const openWorkbench = async (threadId: string | null = null) => {
+  const openWorkbench = async (opts: { threadId?: string | null; newThread?: boolean } | string | null = null) => {
+    const payload = typeof opts === 'string'
+      ? { threadId: opts }
+      : opts && typeof opts === 'object'
+        ? opts
+        : {}
     try {
-      const res = await callWorker('conductor.workbench.open', threadId ? { threadId } : {}, 8000)
-      if (res && res.opened === false) {
-        toast('请点中间标签栏「+」→「新建 Super-Agent 协作」打开工作台')
+      const res = await callWorker('conductor.workbench.open', payload, 12000)
+      if (!res?.opened) {
+        toast(res?.error || '打开工作台失败，请确认 Orca 已打开至少一个本地工作区', true)
+      } else if (res.fallbackToHome) {
+        toast('已在本机 ~ 工作区打开 Super-Agent 工作台（可在工作台内切远端节点）')
       }
     } catch (err: any) {
       toast(`打开工作台失败：${err?.message || err}`, true)
@@ -241,10 +248,15 @@ export default function App() {
           </div>
 
           <div className="topbar-right">
-            <Tip label="打开大屏工作台 (.superagent)">
+            <Tip label="直接打开大屏工作台（无需先开终端）">
               <button className="btn-compact primary" onClick={() => openWorkbench()}>
                 <Maximize2 size={12} strokeWidth={1.8} />
                 <span>工作台</span>
+              </button>
+            </Tip>
+            <Tip label="新建 Super-Agent 对话并打开工作台">
+              <button className="ibtn" onClick={() => openWorkbench({ newThread: true })}>
+                <Plus size={14} strokeWidth={1.8} />
               </button>
             </Tip>
             <Tip label="刷新工作区与额度">

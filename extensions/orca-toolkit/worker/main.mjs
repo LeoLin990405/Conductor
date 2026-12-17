@@ -11,6 +11,7 @@ import {
   runDualSearch
 } from './memory-service.mjs'
 import { queryMemoryCatalog, readMemoryItem } from './memory-catalog.mjs'
+import { openWorkspaceCustomEditor } from './workbench-opener.mjs'
 import { compareVersions, detectBusyCliDetails, discoverAllClis, fetchNpmGlobals, readCliVersion } from './cli-catalog.mjs'
 import { runUpgradeCommand } from './cli-runner.mjs'
 import { patchZcodeStaticTitle } from './cli-post-hooks.mjs'
@@ -481,57 +482,35 @@ export default async function activate(orca) {
     return hubRefreshInFlight
   }
 
-  async function openMemoryHub(tab = null) {
-    const hubPath = path.join(os.homedir(), '.local', 'share', 'memfw', 'memory-hub.memhub')
-    try {
-      fs.mkdirSync(path.dirname(hubPath), { recursive: true })
-      if (!fs.existsSync(hubPath)) {
-        fs.writeFileSync(
-          hubPath,
-          `${JSON.stringify({ kind: 'orca-memory-hub', version: 1 }, null, 2)}\n`,
-          'utf8'
-        )
-      }
-    } catch {
-      // ignore
-    }
-    let wsId = null
-    try {
-      const wsRes = await orca.host.call('workspace.list', {})
-      const list = Array.isArray(wsRes) ? wsRes : wsRes?.workspaces || wsRes?.items || []
-      const focused = list.find((w) => w?.focused || w?.active) || list[0]
-      wsId = focused?.workspaceId || focused?.id || null
-    } catch {
-      // ignore
-    }
-    if (wsId) {
-      try {
-        const opened = await orca.host.call('editor.open', { workspaceId: wsId, path: hubPath })
-        if (opened?.opened !== false) {
-          if (tab) {
-            setTimeout(() => {
-              try {
-                orca.panels.post('memory:hubTab', { tab })
-              } catch {
-                // ignore
-              }
-            }, 250)
+  async function openMemoryHub(tab = null, workspaceId = null) {
+    const res = await openWorkspaceCustomEditor({
+      orca,
+      targetWorkspaceId: workspaceId || null,
+      fileName: 'memory-hub.memhub',
+      homeRelativePath: '.local/share/memfw/memory-hub.memhub',
+      defaultContent: { kind: 'orca-memory-hub', version: 1 }
+    })
+    if (res.opened) {
+      if (tab) {
+        setTimeout(() => {
+          try {
+            orca.panels.post('memory:hubTab', { tab })
+          } catch {
+            // ignore
           }
-          return { ok: true, opened: true, path: hubPath }
-        }
-      } catch {
-        // fall through to notification hint
+        }, 250)
       }
+      return res
     }
     try {
       await orca.host.call('notifications.show', {
-        title: '打开记忆全景大屏',
-        body: '请在中间标签栏点「+」→「打开记忆全景大屏」，即可切入宽屏可视化记忆中心'
+        title: '打开记忆全景大屏失败',
+        body: res.error || '未能打开记忆全景大屏，请检查当前工作区是否有效'
       })
     } catch {
       // ignore
     }
-    return { ok: true, opened: false, path: hubPath, hint: 'use_plus_menu' }
+    return res
   }
 
   orca.panels.handle('memory.catalog', async (input) => {
@@ -570,7 +549,9 @@ export default async function activate(orca) {
     }
   })
 
-  orca.panels.handle('memory.openHub', async (input) => openMemoryHub(input?.tab || null))
+  orca.panels.handle('memory.openHub', async (input) =>
+    openMemoryHub(input?.tab || null, input?.workspaceId || null)
+  )
 
   orca.panels.handle('memory.search', async (input) => {
     const cfg = await getConfig()

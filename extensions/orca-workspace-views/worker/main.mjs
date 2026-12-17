@@ -24,6 +24,7 @@ import {
   upsertGroup
 } from './views-store.mjs'
 import { createGitProbeCache } from './git-probe.mjs'
+import { openWorkspaceCustomEditor } from './workbench-opener.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -535,6 +536,16 @@ export default async function activate(orca) {
     } catch (err) {
       return { ok: false, error: String(err?.message || err) }
     }
+  })
+
+  orca.panels.handle('views.openSuperAgent', async (input) => {
+    return openWorkspaceCustomEditor({
+      orca,
+      targetWorkspaceId: input?.workspaceId ? String(input.workspaceId) : null,
+      fileName: 'super-agent.superagent',
+      homeRelativePath: '.conductor/super-agent.superagent',
+      defaultContent: { kind: 'conductor-super-agent', version: 6 }
+    })
   })
 
   orca.panels.handle('views.renameWorkspace', async (input) => {

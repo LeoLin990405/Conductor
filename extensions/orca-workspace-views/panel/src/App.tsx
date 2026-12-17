@@ -75,10 +75,12 @@ function Tip({ label, children }: { label: string; children: React.ReactElement 
 
 function TerminalPopover({
   ws,
-  onToast
+  onToast,
+  onOpenSuperAgent
 }: {
   ws: WorkspaceRow
   onToast: (msg: string, isErr?: boolean) => void
+  onOpenSuperAgent: (wsId: string) => Promise<void>
 }) {
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -115,6 +117,15 @@ function TerminalPopover({
         <Popover.Content className="rx-popover sm" align="end" sideOffset={4} onClick={(e) => e.stopPropagation()}>
           <div className="pop-head">
             <span className="pop-title">终端 · {ws.name}</span>
+            <button
+              className="btn-link"
+              onClick={async () => {
+                setOpen(false)
+                await onOpenSuperAgent(ws.id)
+              }}
+            >
+              <Layers size={11} /> Super-Agent
+            </button>
             <button
               className="btn-link"
               onClick={async () => {
@@ -317,6 +328,18 @@ export default function App() {
     }
   }
 
+  const openSuperAgent = async (wsId: string) => {
+    try {
+      const res = await rpc('views.openSuperAgent', { workspaceId: wsId }, 12_000)
+      if (!res?.opened) throw new Error(res?.error || '打开 Super-Agent 工作台失败')
+      if (res.fallbackToHome) {
+        toast('远端项目已在本机 ~ 工作区打开 Super-Agent 工作台')
+      }
+    } catch (err: any) {
+      toast(`打开工作台失败：${err?.message || err}`, true)
+    }
+  }
+
   const commitRename = async (ws: WorkspaceRow) => {
     const next = renamingDraft.trim()
     setRenamingWsId(null)
@@ -460,6 +483,13 @@ export default function App() {
 
           {/* Hover-revealed clean Lucide actions */}
           <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+            {hasWs && (
+              <Tip label="直接打开 Super-Agent 工作台">
+                <button className="ibtn sm" onClick={() => openSuperAgent(p.workspaces[0].id)}>
+                  <Layers size={12.5} strokeWidth={1.8} />
+                </button>
+              </Tip>
+            )}
             {p.kind === 'git' && (
               <Tip label="新建工作树">
                 <button className="ibtn sm" onClick={() => setCreateWsProj(p)}>
@@ -480,6 +510,11 @@ export default function App() {
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
                 <DropdownMenu.Content className="rx-menu" align="end" sideOffset={4}>
+                  {hasWs && (
+                    <DropdownMenu.Item className="rx-menu-item" onSelect={() => openSuperAgent(p.workspaces[0].id)}>
+                      <Layers size={13} /> 打开 Super-Agent 工作台
+                    </DropdownMenu.Item>
+                  )}
                   {p.kind === 'git' && (
                     <DropdownMenu.Item className="rx-menu-item" onSelect={() => setCreateWsProj(p)}>
                       <Plus size={13} /> 新建工作树…
@@ -576,7 +611,12 @@ export default function App() {
 
                   {!isRenaming && (
                     <div className="ws-actions" onClick={(e) => e.stopPropagation()}>
-                      <TerminalPopover ws={ws} onToast={toast} />
+                      <Tip label="直接打开 Super-Agent 工作台">
+                        <button className="ibtn sm" onClick={() => openSuperAgent(ws.id)}>
+                          <Layers size={11.5} strokeWidth={1.8} />
+                        </button>
+                      </Tip>
+                      <TerminalPopover ws={ws} onToast={toast} onOpenSuperAgent={openSuperAgent} />
                       <button
                         className="ibtn sm"
                         title="重命名"

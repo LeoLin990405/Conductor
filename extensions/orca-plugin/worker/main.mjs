@@ -15,6 +15,7 @@ import { promisify } from 'node:util'
 import { createAutoScheduler } from './auto-scheduler.mjs'
 import { createSuperAgentManager } from './super-agent.mjs'
 import { createSupervisorChatManager } from './supervisor-chat.mjs'
+import { openWorkspaceCustomEditor } from './workbench-opener.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -349,40 +350,38 @@ export function createWorkerRuntime(orca, options = {}) {
     }
   })
 
-  const openSuperWorkbench = async ({ threadId = null } = {}) => {
+  const openSuperWorkbench = async ({ threadId = null, workspaceId = null, newThread = false } = {}) => {
     await refreshOrcaContext()
-    let wsId = state.orcaContext?.focusedWorkspace?.workspaceId || null
-    if (!wsId && cachedOrcaWorkspaces.size > 0) {
-      wsId = cachedOrcaWorkspaces.keys().next().value || null
-    }
-    const wbPath = path.join(os.homedir(), '.conductor', 'super-agent.superagent')
-    try {
-      fs.mkdirSync(path.dirname(wbPath), { recursive: true })
-      if (!fs.existsSync(wbPath)) {
-        fs.writeFileSync(
-          wbPath,
-          `${JSON.stringify({ kind: 'conductor-super-agent', version: 6 }, null, 2)}\n`,
-          'utf8'
-        )
-      }
-    } catch {
-      // ignore
-    }
-    if (wsId) {
-      const opened = await safeHostCall('editor.open', { workspaceId: wsId, path: wbPath })
-      if (opened && opened.opened !== false) {
-        if (threadId) {
-          safePanelPost('supervisor:selectThread', { threadId })
-          setTimeout(() => safePanelPost('supervisor:selectThread', { threadId }), 300)
+    const res = await openWorkspaceCustomEditor({
+      orca,
+      targetWorkspaceId: workspaceId || null,
+      fileName: 'super-agent.superagent',
+      homeRelativePath: '.conductor/super-agent.superagent',
+      defaultContent: { kind: 'conductor-super-agent', version: 6 }
+    })
+    if (res.opened) {
+      await refreshOrcaContext().catch(() => {})
+      let selectId = threadId || null
+      if (newThread && !selectId) {
+        try {
+          const created = supervisorChat.makeNewThread({ worktreeSelector: 'active' })
+          selectId = created?.id || null
+          safePanelPost('supervisor:update', supervisorChat.getSnapshot(selectId))
+        } catch {
+          // ignore
         }
-        return { ok: true, opened: true, path: wbPath }
       }
+      if (selectId) {
+        safePanelPost('supervisor:selectThread', { threadId: selectId })
+        setTimeout(() => safePanelPost('supervisor:selectThread', { threadId: selectId }), 300)
+      }
+      return { ...res, threadId: selectId }
     }
     await safeHostCall('notifications.show', {
-      title: '打开 Super-Agent 中心工作台',
-      body: '请在中间标签栏点「+」→「新建 Super-Agent 协作」，即可切入独立大屏工作台'
+      title: '打开 Super-Agent 工作台失败',
+      body: res.error || '未能通过 Orca 打开工作台，请检查当前工作区是否有效'
     })
-    return { ok: true, opened: false, hint: 'use_plus_menu' }
+    return res
   }
 
   const refresh = async ({ force = false } = {}) => {
