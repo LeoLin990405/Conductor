@@ -1083,6 +1083,25 @@ export function createSupervisorChatManager({
     return out
   }
 
+  function getActiveInfraCooldownDetails() {
+    const now = Date.now()
+    const out = {}
+    for (const [aid, info] of recentInfraFailures.entries()) {
+      const elapsed = now - info.lastTs
+      if (elapsed <= INFRA_COOLDOWN_WINDOW_MS) {
+        out[aid] = {
+          count: info.count,
+          remainingSec: Math.max(1, Math.ceil((INFRA_COOLDOWN_WINDOW_MS - elapsed) / 1000)),
+          reason: info.reason || '',
+          lastTs: info.lastTs
+        }
+      } else {
+        recentInfraFailures.delete(aid)
+      }
+    }
+    return out
+  }
+
   function findUnansweredAttention(th) {
     if (!th || !Array.isArray(th.messages)) return null
     for (let i = th.messages.length - 1; i >= 0; i -= 1) {
@@ -2237,6 +2256,7 @@ export function createSupervisorChatManager({
       cliCapabilities: CLI_CAPABILITIES,
       contextPresets: CONTEXT_PRESETS,
       experience: getRoutingExperienceSnapshot({ ledgerPath: experiencePath, playbookPath }),
+      infraCooldowns: getActiveInfraCooldownDetails(),
       circuitBreaker: saSnap.circuitBreaker || { tripped: false }
     }
     return slimSnapshotForTransport(rawSnap)

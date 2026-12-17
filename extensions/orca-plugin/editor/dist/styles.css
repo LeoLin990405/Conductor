@@ -896,6 +896,7 @@ button, input, textarea, select {
   color: var(--ink-2);
 }
 .fd-chip-meta.tone-accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+.fd-chip-meta.tone-warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
 
 .fd-chip-time { font-size: 11px; color: var(--ink-3); }
 .fd-task-chip-tail {

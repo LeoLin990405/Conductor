@@ -271,6 +271,7 @@ export interface SupervisorSnapshot {
   runningThreadIds?: string[]
   backgroundJobThreadIds?: string[]
   roster?: any[]
+  infraCooldowns?: Record<string, { count: number; remainingSec: number; reason?: string; lastTs?: number }>
   worktrees?: any[]
   projects?: any[]
   policy?: any

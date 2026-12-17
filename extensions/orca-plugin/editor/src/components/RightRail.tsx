@@ -551,16 +551,27 @@ function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
         {visible.map((a: any) => {
           const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : null
           const wins = Array.isArray(a.quotaWindows) ? a.quotaWindows : []
-          const tone = a.depleted ? 'danger' : rem !== null && rem <= 20 ? 'warn' : 'ok'
+          const cd = snap.infraCooldowns?.[String(a.id || '').toLowerCase()]
+          const cdMins = cd ? Math.max(1, Math.ceil(Number(cd.remainingSec || 60) / 60)) : 0
+          const tone = a.depleted ? 'danger' : cd || (rem !== null && rem <= 20) ? 'warn' : 'ok'
+          const offlineLabel = a.id === 'local-qwen' ? '离线' : '未装'
           return (
             <div key={a.id} className={`fd-quota-card${!a.available ? ' is-dim' : ''}`}>
               <div className="fd-quota-head">
                 <div className="fd-row-gap">
                   <VendorIcon agentId={a.id} vendor={a.vendor} size={14} />
                   <span className="fd-quota-name">{a.label}</span>
+                  {cd && (
+                    <span
+                      className="fd-chip-meta tone-warn"
+                      title={`近 10 分钟基础故障 ${cd.count} 次（剩余冷却约 ${cdMins} 分钟，派发自动降权）${cd.reason ? `：${cd.reason}` : ''}`}
+                    >
+                      冷却 {cdMins}m
+                    </span>
+                  )}
                 </div>
                 <span className={`fd-quota-pct tone-${tone} mono tnum`}>
-                  {!a.available ? '未装' : rem !== null ? `${rem}%` : '就绪'}
+                  {!a.available ? offlineLabel : rem !== null ? `${rem}%` : '就绪'}
                 </span>
               </div>
               {wins.length > 0 ? (
@@ -593,7 +604,7 @@ function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
       </div>
       {roster.length > active.length && (
         <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={() => setShowAll(!showAll)}>
-          {showAll ? '仅看可用模型' : `显示未安装 (${roster.length - active.length})`}
+          {showAll ? '仅看可用模型' : `显示离线/未装 (${roster.length - active.length})`}
         </button>
       )}
     </div>

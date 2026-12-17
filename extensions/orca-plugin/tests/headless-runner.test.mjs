@@ -7,7 +7,9 @@ import path from 'node:path'
 
 import {
   buildHeadlessCommandSpec,
+  extractBestCliError,
   extractProgressTail,
+  loadDeepSeekEnvKey,
   parseStructuredCliEvent,
   resolveWorkerExecutionProfile,
   runHeadlessWorker,
@@ -288,4 +290,68 @@ test('v4.8 resolveWorkerExecutionProfile & buildHeadlessCommandSpec translate mo
   )
   assert.equal(cHook.ignored, true)
   assert.equal(extractProgressTail('{"type":"system","subtype":"hook_started"}\n正常输出\n'), '正常输出')
+})
+
+test('v7.6 pi ephemeral --no-session, dsh env credential/permission mode, stdio ignore, and kimi hint', async () => {
+  const cwd = os.tmpdir()
+  const piPlan = buildHeadlessCommandSpec(
+    { orcaAgent: 'pi', model: 'stepfun/step-5' },
+    { prompt: 'audit', cwd, mode: 'plan', effort: 'low' }
+  )
+  assert.ok(piPlan.args.includes('--no-session'))
+  assert.ok(piPlan.args.includes('--exclude-tools') && piPlan.args.includes('edit,write'))
+
+  const dshPlan = buildHeadlessCommandSpec({ orcaAgent: 'dsh' }, { prompt: 'plan it', cwd, mode: 'plan' })
+  assert.equal(dshPlan.envPatch?.DSH_PERMISSION_MODE, 'read-only')
+  const dshBuild = buildHeadlessCommandSpec({ orcaAgent: 'dsh' }, { prompt: 'fix it', cwd, mode: 'build' })
+  assert.equal(dshBuild.envPatch?.DSH_PERMISSION_MODE, 'danger-full-access')
+
+  // Test loadDeepSeekEnvKey + dsh env injection (isolated via temp file, never mutating user files)
+  const tmpEnv = path.join(os.tmpdir(), `test-deepseek-env-${process.pid}-${Date.now()}`)
+  fs.writeFileSync(tmpEnv, '# comment\nexport DEEPSEEK_API_KEY="sk-unit-test-123"\n', 'utf8')
+  const prevEnvFile = process.env.DEEPSEEK_ENV_FILE
+  const prevKey = process.env.DEEPSEEK_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
+  process.env.DEEPSEEK_ENV_FILE = tmpEnv
+  let seenDshOpts = null
+  try {
+    assert.equal(loadDeepSeekEnvKey(tmpEnv), 'sk-unit-test-123')
+    const res = await runHeadlessWorker({
+      agent: { id: 'dsh', label: 'DeepSeek', orcaAgent: 'dsh' },
+      prompt: 'hi',
+      cwd,
+      mode: 'plan',
+      spawnImpl: (_cmd, _args, opts) => {
+        seenDshOpts = opts
+        const child = makeMockChild()
+        queueMicrotask(() => {
+          child.stdout.emit('data', 'PONG\n')
+          child.emit('close', 0)
+        })
+        return child
+      }
+    })
+    assert.equal(res.ok, true)
+    assert.equal(seenDshOpts.env.DEEPSEEK_API_KEY, 'sk-unit-test-123')
+    assert.equal(seenDshOpts.env.DSH_PERMISSION_MODE, 'read-only')
+    assert.deepEqual(seenDshOpts.stdio, ['ignore', 'pipe', 'pipe'])
+  } finally {
+    try {
+      fs.unlinkSync(tmpEnv)
+    } catch {
+      // ignore
+    }
+    if (prevEnvFile === undefined) delete process.env.DEEPSEEK_ENV_FILE
+    else process.env.DEEPSEEK_ENV_FILE = prevEnvFile
+    if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = prevKey
+  }
+
+  // Kimi opaque failure gets actionable OAuth quota / 429 hint
+  const kimiErr = extractBestCliError(
+    'kimi version 2.10.1\nerror: failed to run prompt: Prompt turn ended with reason: failed\nSee log: /tmp/x.log',
+    ''
+  )
+  assert.match(kimiErr, /Prompt turn ended with reason: failed/)
+  assert.match(kimiErr, /OAuth 月度配额耗尽或上游 429/)
 })

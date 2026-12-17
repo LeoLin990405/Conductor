@@ -116,10 +116,18 @@ async function loadLiveRoster() {
   return { roster: items, policy }
 }
 
-async function runDirectBridge(agent, prompt, timeoutMs) {
+async function runDirectBridge(agent, prompt, timeoutMs, onProgress = null) {
+  const startedAt = Date.now()
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), timeoutMs)
   timer.unref?.()
+  if (typeof onProgress === 'function') {
+    try {
+      onProgress(`云端直连 ${agent.label || agent.id} 调研中…`)
+    } catch {
+      // ignore
+    }
+  }
   try {
     const resp = await fetch(agent.bridgeUrl, {
       method: 'POST',
@@ -134,13 +142,28 @@ async function runDirectBridge(agent, prompt, timeoutMs) {
       }),
       signal: ac.signal
     })
-    if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}`, output: '' }
+    if (!resp.ok) {
+      let detail = ''
+      try {
+        const rawErr = await resp.text()
+        const parsedErr = JSON.parse(rawErr)
+        detail = String(parsedErr?.error?.message || parsedErr?.message || rawErr || '').replace(/\s+/g, ' ').trim().slice(0, 220)
+      } catch {
+        // ignore parse error
+      }
+      return {
+        ok: false,
+        error: detail ? `HTTP ${resp.status}: ${detail}` : `HTTP ${resp.status}`,
+        output: '',
+        elapsedMs: Date.now() - startedAt
+      }
+    }
     const data = await resp.json()
     const content = String(data?.choices?.[0]?.message?.content || data?.output_text || '').trim()
-    if (!content) return { ok: false, error: '空响应', output: '' }
-    return { ok: true, output: content, error: null }
+    if (!content) return { ok: false, error: '空响应', output: '', elapsedMs: Date.now() - startedAt }
+    return { ok: true, output: content, error: null, elapsedMs: Date.now() - startedAt }
   } catch (err) {
-    return { ok: false, error: String(err?.message || err), output: '' }
+    return { ok: false, error: String(err?.message || err), output: '', elapsedMs: Date.now() - startedAt }
   } finally {
     clearTimeout(timer)
   }
@@ -304,7 +327,9 @@ function emitWorkerMeta(line) {
       `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}, idle=${idleSec}s, max=${maxSec}s)`
     )
     if (agent.kind === 'direct-bridge' && agent.bridgeUrl) {
-      return runDirectBridge(agent, prompt, timeoutMs)
+      return runDirectBridge(agent, prompt, timeoutMs, (msg) => {
+        emitWorkerMeta(`[sa-worker] progress: ${String(msg || '').replace(/\s+/g, ' ').slice(0, 140)}`)
+      })
     }
     let lastProgressLine = ''
     let lastProgressAt = 0

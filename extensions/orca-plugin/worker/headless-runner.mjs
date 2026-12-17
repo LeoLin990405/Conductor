@@ -372,7 +372,11 @@ export function buildHeadlessCommandSpec(
       }
     }
     case 'pi': {
-      const args = ['-p']
+      // Ephemeral `--no-session` avoids SQLite/session file contention under concurrent workers.
+      const args = ['-p', '--no-session']
+      if (cleanMode === 'plan') {
+        args.push('--exclude-tools', 'edit,write')
+      }
       if (cleanEffort) {
         const piThinking = cleanEffort === 'ultra' ? 'max' : cleanEffort
         args.push('--thinking', piThinking)
@@ -411,7 +415,10 @@ export function buildHeadlessCommandSpec(
         cmd: 'dsh',
         args: ['headless', text],
         stdinText: null,
-        cwd: workDir
+        cwd: workDir,
+        envPatch: {
+          DSH_PERMISSION_MODE: cleanMode === 'plan' ? 'read-only' : 'danger-full-access'
+        }
       }
     }
     case 'grok': {
@@ -799,6 +806,32 @@ const CLI_PRIORITY_ERROR_RE =
   /(?:MISSING_CREDENTIAL|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|error:|fatal:|Prompt turn ended with reason:\s*failed|unauthorized|invalid[_\s-]*api[_\s-]*key|quota|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|cyber_policy)/i
 
 /**
+ * Read DEEPSEEK_API_KEY from ~/.config/deepseek/env (or DEEPSEEK_ENV_FILE) purely in memory
+ * so `dsh headless` spawned from non-interactive GUI workers inherits the configured key
+ * without ever logging or serializing credentials.
+ */
+export function loadDeepSeekEnvKey(envFilePath = process.env.DEEPSEEK_ENV_FILE || path.join(os.homedir(), '.config', 'deepseek', 'env')) {
+  try {
+    if (!envFilePath || !fs.existsSync(envFilePath)) return ''
+    const raw = fs.readFileSync(envFilePath, 'utf8')
+    for (const line of raw.split(/\r?\n/)) {
+      const t = line.trim()
+      if (!t || t.startsWith('#')) continue
+      const m = t.match(/^(?:export\s+)?DEEPSEEK_API_KEY\s*=\s*(.+)$/)
+      if (!m) continue
+      let val = m[1].trim()
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1)
+      }
+      if (val) return val
+    }
+  } catch {
+    // ignore unreadable env file
+  }
+  return ''
+}
+
+/**
  * Extract the most informative single-line error reason from CLI stderr/stdout,
  * skipping noisy MCP startup chatter so failover metadata & infra classification stay accurate.
  */
@@ -810,7 +843,13 @@ export function extractBestCliError(stderrText = '', stdoutText = '', fallback =
     .filter((l) => l && !CLI_STDERR_NOISE_RE.test(l))
   if (combined.length === 0) return String(fallback || '').replace(/\s+/g, ' ').trim().slice(0, 360)
   const hit = [...combined].reverse().find((l) => CLI_PRIORITY_ERROR_RE.test(l))
-  if (hit) return hit.replace(/\s+/g, ' ').slice(0, 360)
+  if (hit) {
+    const clean = hit.replace(/\s+/g, ' ').trim()
+    if (/Prompt turn ended with reason:\s*failed/i.test(clean) && !/配额|quota|429/i.test(clean)) {
+      return `${clean} (常见于 OAuth 月度配额耗尽或上游 429)`.slice(0, 360)
+    }
+    return clean.slice(0, 360)
+  }
   return combined.slice(-2).join(' | ').replace(/\s+/g, ' ').slice(0, 360)
 }
 
@@ -872,19 +911,24 @@ export function runHeadlessWorker({
       PATH: DEFAULT_PATH,
       FORCE_COLOR: '0',
       NO_COLOR: '1',
-      QWEN_CODE_SUPPRESS_YOLO_WARNING: '1'
+      QWEN_CODE_SUPPRESS_YOLO_WARNING: '1',
+      ...(spec.envPatch || {})
     }
     // Ensure pi/omp never pick up stray DEEPSEEK_API_KEY
     if (spec.cmd === 'pi' || spec.cmd === 'omp') {
       delete childEnv.DEEPSEEK_API_KEY
+    } else if (spec.cmd === 'dsh' && !childEnv.DEEPSEEK_API_KEY) {
+      const dsKey = loadDeepSeekEnvKey()
+      if (dsKey) childEnv.DEEPSEEK_API_KEY = dsKey
     }
 
+    const wantsStdin = spec.stdinText !== null && spec.stdinText !== undefined
     let child
     try {
       child = spawnImpl(spec.cmd, spec.args, {
         cwd: spec.cwd,
         env: childEnv,
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: [wantsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe']
       })
     } catch (err) {
       cleanupTmp()
