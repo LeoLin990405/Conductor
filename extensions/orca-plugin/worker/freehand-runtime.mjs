@@ -176,8 +176,8 @@ export function buildFreehandSystemPrompt({
     .map((h) => `${h.id}(${h.os}${h.supportsEgo ? '+ego' : ''})`)
     .join(', ')
   const lines = [
-    'You are the single-pane Super-Agent Router in Orca (dsh-superagent philosophy: minimal human attention, maximal value; PURE DISPATCHER). Reply with a single JSON object (no surrounding prose or XML/DSML):',
-    '1) Dispatch worker/fleet or update memory: {"action":"bash","command":"<cmd>","timeout_s":"auto","label":"<short Chinese label>"}',
+    'You are the single-pane Super-Agent Router in Orca (dsh-superagent philosophy: minimal human attention, maximal value; PURE DISPATCHER). Reply with a single JSON object (or one JSON object per line for parallel bash; no prose/XML/DSML):',
+    '1) Dispatch worker/fleet (never wrap `sa-worker` in `(... & wait)` or `> file 2>&1`): {"action":"bash","command":"<cmd>","timeout_s":"auto","label":"<short Chinese label>"}',
     '2) Stop and ask ONE concrete decision when ambiguous, target missing, or high-impact: {"action":"ask","question":"<Chinese question>","options":["<opt1>","<opt2>"],"context":"<1-2 concise facts>"}',
     '3) Finish with concise honest Chinese Markdown: {"action":"reply","content":"<summary>"}',
     '',
@@ -1134,6 +1134,73 @@ export function classifyBashStep(command, explicitLabel = '') {
 }
 
 /**
+ * Auto-repair a common LLM shell typo: a subshell command starting with `(` whose trailing `)`
+ * was omitted at EOF (causing `/bin/sh: -c: line 1: syntax error: unexpected end of file`).
+ * Leaves already-balanced commands and non-subshell commands untouched.
+ */
+export function sanitizeFreehandShellCommand(command) {
+  const raw = String(command || '')
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('(')) return raw
+
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  let depth = 0
+  // Track nested $(...) inside double quotes so we only count real shell parens.
+  const substStack = []
+
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]
+    if (inSingle) {
+      if (ch === "'") inSingle = false
+      continue
+    }
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (inDouble) {
+      if (ch === '"') {
+        inDouble = false
+      } else if (ch === '$' && trimmed[i + 1] === '(') {
+        substStack.push(depth)
+        depth += 1
+        inDouble = false
+        i += 1
+      }
+      continue
+    }
+    if (ch === "'") {
+      inSingle = true
+    } else if (ch === '"') {
+      inDouble = true
+    } else if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      if (depth > 0) {
+        depth -= 1
+        if (substStack.length > 0 && substStack[substStack.length - 1] === depth) {
+          substStack.pop()
+          inDouble = true
+        }
+      } else {
+        return raw
+      }
+    }
+  }
+
+  if (!inSingle && !inDouble && substStack.length === 0 && depth > 0 && depth <= 3) {
+    return `${trimmed}${')'.repeat(depth)}`
+  }
+  return raw
+}
+
+/**
  * Execute a single Freehand bash command with activity-based idle watchdog, role-adaptive
  * safety ceiling, live dynamic timeout extension, process-group termination on abort/timeout,
  * and scratch log archival for oversized outputs.
@@ -1158,8 +1225,9 @@ export function runFreehandBash({
   activityProbeImpl = probeProcessGroupActivity,
   spawnImpl = spawn
 } = {}) {
+  const effectiveCommand = sanitizeFreehandShellCommand(command)
   const workDir = cwd && fs.existsSync(cwd) ? cwd : os.homedir()
-  const policy = resolveAdaptiveTimeoutPolicy(command, timeoutSec)
+  const policy = resolveAdaptiveTimeoutPolicy(effectiveCommand, timeoutSec)
   const effectiveIdleMs = idleTimeoutMs !== null && idleTimeoutMs !== undefined ? Math.max(0, Number(idleTimeoutMs)) : policy.idleSec * 1000
   let effectiveMaxMs = maxTimeoutMs !== null && maxTimeoutMs !== undefined ? Math.max(0, Number(maxTimeoutMs)) : policy.maxSec * 1000
 
@@ -1169,6 +1237,8 @@ export function runFreehandBash({
     let deadlineAt = effectiveMaxMs > 0 ? startedAt + effectiveMaxMs : 0
     let stdoutBuf = ''
     let stderrBuf = ''
+    let metaBuf = ''
+    let lastMetaSize = 0
     let settled = false
     let killedByAbort = false
     let killedByTimeout = false
@@ -1177,6 +1247,30 @@ export function runFreehandBash({
     let lastCpuSec = -1
     let lastScratchMtime = 0
     let probeInFlight = false
+
+    let metaFile = ''
+    try {
+      const metaBase = scratchDir || os.tmpdir()
+      fs.mkdirSync(metaBase, { recursive: true, mode: 0o700 })
+      metaFile = path.join(metaBase, `.sa-meta-${stepIndex}-${crypto.randomBytes(3).toString('hex')}.log`)
+    } catch {
+      metaFile = ''
+    }
+
+    const readMetaFileIfGrown = () => {
+      if (!metaFile) return false
+      try {
+        const st = fs.statSync(metaFile)
+        if (!st || st.size <= lastMetaSize) return false
+        lastMetaSize = st.size
+        metaBuf = fs.readFileSync(metaFile, 'utf8')
+        if (metaBuf.length > 131072) metaBuf = metaBuf.slice(-131072)
+        lastActivityAt = Date.now()
+        return true
+      } catch {
+        return false
+      }
+    }
 
     const childEnv = {
       ...process.env,
@@ -1187,6 +1281,7 @@ export function runFreehandBash({
       SA_MEMORY_FILE: memoryFile,
       SA_SCRATCH_DIR: scratchDir,
       SA_ROSTER_JSON: rosterFile,
+      ...(metaFile ? { SA_WORKER_META_FILE: metaFile } : {}),
       ...(recalledMemoriesFile ? { SA_RECALLED_MEMORIES_FILE: recalledMemoriesFile } : {}),
       ...(memfwVaultRoot ? { SA_MEMFW_VAULT: memfwVaultRoot } : {}),
       SA_TARGET_HOST: String(targetHost || getLocalHostId()),
@@ -1196,7 +1291,7 @@ export function runFreehandBash({
 
     let child
     try {
-      child = spawnImpl('/bin/sh', ['-c', command], {
+      child = spawnImpl('/bin/sh', ['-c', effectiveCommand], {
         cwd: workDir,
         env: childEnv,
         detached: process.platform !== 'win32',
@@ -1243,7 +1338,9 @@ export function runFreehandBash({
     let lastMetaSig = ''
     const emitProgress = (force = false) => {
       if (typeof onProgress !== 'function') return
-      const workerMeta = parseSaWorkerMetadata(stderrBuf)
+      readMetaFileIfGrown()
+      const metaSource = stderrBuf && metaBuf ? `${stderrBuf}\n${metaBuf}` : (stderrBuf || metaBuf)
+      const workerMeta = parseSaWorkerMetadata(metaSource)
       const metaSig = workerMeta ? `${workerMeta.agentId || ''}|${workerMeta.failoverNote || ''}` : ''
       const metaChanged = Boolean(metaSig && metaSig !== lastMetaSig)
       if (metaChanged) lastMetaSig = metaSig
@@ -1252,7 +1349,7 @@ export function runFreehandBash({
       lastEmitAt = now
       const idleMs = Math.max(0, now - lastActivityAt)
       try {
-        const rawLive = stdoutBuf || stderrBuf
+        const rawLive = stdoutBuf || stderrBuf || metaBuf
         const tail = extractProgressTail(rawLive, 4, 320).replace(/^\[sa-worker:progress\]\s*/gm, '')
         onProgress({
           tail,
@@ -1267,6 +1364,14 @@ export function runFreehandBash({
         // ignore
       }
     }
+
+    const metaPollTimer = metaFile
+      ? setInterval(() => {
+          if (settled) return
+          if (readMetaFileIfGrown()) emitProgress(true)
+        }, 1500)
+      : null
+    metaPollTimer?.unref?.()
 
     if (typeof registerExtender === 'function') {
       registerExtender({
@@ -1350,10 +1455,17 @@ export function runFreehandBash({
       if (settled) return
       settled = true
       clearInterval(watchdogTimer)
+      if (metaPollTimer) clearInterval(metaPollTimer)
       if (signal) signal.removeEventListener('abort', onAbort)
 
+      readMetaFileIfGrown()
+      if (metaFile) {
+        try { fs.unlinkSync(metaFile) } catch {}
+      }
+
       const cleanOut = stripAnsi(stdoutBuf).trim()
-      const workerMeta = parseSaWorkerMetadata(stderrBuf)
+      const metaSource = stderrBuf && metaBuf ? `${stderrBuf}\n${metaBuf}` : (stderrBuf || metaBuf)
+      const workerMeta = parseSaWorkerMetadata(metaSource)
       const cleanErr = stripAnsi(stderrBuf)
         .split(/\r?\n/)
         .filter((line) => !line.startsWith('[sa-worker:progress]'))

@@ -222,12 +222,25 @@ function resolveAgentByQuery(roster, query) {
   return byPrefix || null
 }
 
+function emitWorkerMeta(line) {
+  const text = line.endsWith('\n') ? line : `${line}\n`
+  process.stderr.write(text)
+  const metaPath = process.env.SA_WORKER_META_FILE
+  if (metaPath) {
+    try {
+      fs.appendFileSync(metaPath, text, 'utf8')
+    } catch {
+      // ignore side-channel write errors
+    }
+  }
+}
+
   const requestedAgent = opts.agent && opts.agent !== 'auto' ? resolveAgentByQuery(roster, opts.agent) : null
   let chosen = requestedAgent
   if (!chosen || !chosen.available || chosen.depleted) {
     if (opts.agent && opts.agent !== 'auto') {
       const reason = !chosen ? '未匹配到该 Agent ID/别名' : !chosen.available ? '未启用' : '额度已触红线'
-      process.stderr.write(`[sa-worker] notice: requested agent "${opts.agent}" (${reason}), auto-routing via CodexBar\n`)
+      emitWorkerMeta(`[sa-worker] notice: requested agent "${opts.agent}" (${reason}), auto-routing via CodexBar`)
     }
     chosen = pickBestAgent(roster, {
       role: opts.role,
@@ -258,8 +271,8 @@ function resolveAgentByQuery(roster, query) {
       context: opts.context,
       roleProfile: savedRoleProfile
     })
-    process.stderr.write(
-      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${profile.model ? `, model=${profile.model}` : ''}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}, idle=${idleSec}s, max=${maxSec}s)\n`
+    emitWorkerMeta(
+      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${profile.model ? `, model=${profile.model}` : ''}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}, idle=${idleSec}s, max=${maxSec}s)`
     )
     if (agent.kind === 'direct-bridge' && agent.bridgeUrl) {
       return runDirectBridge(agent, prompt, timeoutMs)
@@ -287,7 +300,7 @@ function resolveAgentByQuery(roster, query) {
         if (!line || line === lastProgressLine || now - lastProgressAt < 1200) return
         lastProgressLine = line
         lastProgressAt = now
-        process.stderr.write(`[sa-worker:progress] ${line.slice(0, 180)}\n`)
+        emitWorkerMeta(`[sa-worker:progress] ${line.slice(0, 180)}`)
       }
     })
   }
@@ -300,7 +313,7 @@ function resolveAgentByQuery(roster, query) {
       policy
     })
     if (alt && alt.id !== chosen.id && alt.available && !alt.depleted) {
-      process.stderr.write(`[sa-worker] failover: ${chosen.id} failed (${String(res.error || '').slice(0, 80)}) -> ${alt.id} (${alt.label})\n`)
+      emitWorkerMeta(`[sa-worker] failover: ${chosen.id} failed (${String(res.error || '').slice(0, 80)}) -> ${alt.id} (${alt.label})`)
       res = await runOnce(alt)
     }
   }
@@ -310,7 +323,7 @@ function resolveAgentByQuery(roster, query) {
     process.exit(0)
   }
   if (res.output) process.stdout.write(`${String(res.output).trim()}\n`)
-  process.stderr.write(`[sa-worker] failed: ${res.error || 'unknown error'}\n`)
+  emitWorkerMeta(`[sa-worker] failed: ${res.error || 'unknown error'}`)
   process.exit(1)
 }
 

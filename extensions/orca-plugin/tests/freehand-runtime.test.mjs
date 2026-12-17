@@ -20,6 +20,7 @@ import {
   readThreadMemoryFile,
   resolveAdaptiveTimeoutPolicy,
   runFreehandBash,
+  sanitizeFreehandShellCommand,
   statThreadMemoryFile,
   validateDispatcherCommand,
   writeThreadMemoryFile
@@ -1030,4 +1031,60 @@ test('v6.0.0 extractStructuredTraceEvents parses DSH Worker Computer tool trace 
   // Respects maxEvents bound and handles empty input
   assert.deepEqual(extractStructuredTraceEvents(''), [])
   assert.equal(extractStructuredTraceEvents(sample, { maxEvents: 3 }).length, 3)
+})
+
+test('sanitizeFreehandShellCommand auto-repairs unclosed leading subshell paren without touching balanced commands', async () => {
+  const broken = '(echo "check (GitHub/PyPI) 1) ok" & p1=$!; wait $p1; echo "DONE"'
+  const fixed = sanitizeFreehandShellCommand(broken)
+  assert.equal(fixed, `${broken})`)
+
+  // Balanced command untouched
+  const balanced = '(echo "hi" & wait)'
+  assert.equal(sanitizeFreehandShellCommand(balanced), balanced)
+
+  // Non-subshell command untouched
+  const plain = 'echo "unclosed ("'
+  assert.equal(sanitizeFreehandShellCommand(plain), plain)
+
+  // Real execution through runFreehandBash succeeds with exitCode 0
+  const dir = makeTmpDir()
+  const res = await runFreehandBash({
+    command: broken,
+    cwd: dir,
+    scratchDir: path.join(dir, 'scratch')
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.exitCode, 0)
+  assert.match(res.output, /DONE/)
+})
+
+test('runFreehandBash reads SA_WORKER_META_FILE side-channel even when stderr is redirected to a file (2>&1)', async () => {
+  const dir = makeTmpDir()
+  const scratchDir = path.join(dir, 'scratch')
+  fs.mkdirSync(scratchDir, { recursive: true })
+  const progressMetas = []
+
+  const cmd = [
+    'sh -c \'',
+    'printf "[sa-worker] agent=grok (Grok, vendor=xai, mode=plan, effort=medium, model=grok-4.7-build-fast, idle=300s, max=1800s)\\n" >> "$SA_WORKER_META_FILE";',
+    'printf "[sa-worker:progress] 正在检索 FreeHand 仓库结构\\n" >> "$SA_WORKER_META_FILE";',
+    'echo "report body"',
+    '\' > "$SA_SCRATCH_DIR/redirected.md" 2>&1'
+  ].join(' ')
+
+  const res = await runFreehandBash({
+    command: cmd,
+    cwd: dir,
+    scratchDir,
+    onProgress: ({ workerMeta }) => {
+      if (workerMeta?.agentId) progressMetas.push(workerMeta.agentId)
+    }
+  })
+
+  assert.equal(res.ok, true)
+  assert.equal(res.exitCode, 0)
+  assert.equal(res.workerMeta?.agentId, 'grok')
+  assert.equal(res.workerMeta?.agentLabel, 'Grok')
+  assert.equal(res.workerMeta?.modelUsed, 'grok-4.7-build-fast')
+  assert.equal(fs.readFileSync(path.join(scratchDir, 'redirected.md'), 'utf8').trim(), 'report body')
 })
