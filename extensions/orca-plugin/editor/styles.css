@@ -2366,6 +2366,59 @@ html.light .wb-agent-chip.ag-fleet { color: #0e7490; }
 .wb-roster-val.is-warn { color: var(--warn); font-weight: 500; }
 .wb-roster-val.is-danger { color: var(--danger); font-weight: 500; }
 
+.wb-roster-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+
+.wb-win-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 1px;
+}
+
+.wb-win-row {
+  display: grid;
+  grid-template-columns: 76px 1fr 28px 34px;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+.wb-win-lbl {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-win-bar {
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.wb-win-pct {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.wb-win-pct.is-warn { color: var(--warn); font-weight: 500; }
+.wb-win-pct.is-danger { color: var(--danger); font-weight: 500; }
+
+.wb-win-reset {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  min-width: 28px;
+  text-align: right;
+}
+
 .wb-status-dot {
   width: 5px;
   height: 5px;

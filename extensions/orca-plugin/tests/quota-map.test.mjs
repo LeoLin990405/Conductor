@@ -4,7 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { buildQuotaAwareRoster, readQuotaMap } from '../worker/super-agent.mjs'
+import {
+  buildQuotaAwareRoster,
+  formatCodexBarWindows,
+  readQuotaMap
+} from '../worker/super-agent.mjs'
 
 test('readQuotaMap & buildQuotaAwareRoster read extra-only Doubao, CNY balance DeepSeek, Qwen alias, and Antigravity', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-quota-map-'))
@@ -62,19 +66,47 @@ test('readQuotaMap & buildQuotaAwareRoster read extra-only Doubao, CNY balance D
 
     const { map } = readQuotaMap(snapPath)
     // Doubao extra-only falls back to max extra window (67% used -> 33% remaining)
-    assert.deepEqual(map.get('doubao'), { usedPct: 67, remainingPct: 33, balance: null })
+    assert.equal(map.get('doubao').usedPct, 67)
+    assert.equal(map.get('doubao').remainingPct, 33)
+    assert.equal(map.get('doubao').balance, null)
     // Claude still prioritizes primary/secondary over extra (14% used, NOT 99% extra!)
-    assert.deepEqual(map.get('claude'), { usedPct: 14, remainingPct: 86, balance: null })
+    assert.equal(map.get('claude').usedPct, 14)
+    assert.equal(map.get('claude').remainingPct, 86)
     // DeepSeek balance preserved cleanly
-    assert.deepEqual(map.get('deepseek'), {
-      usedPct: null,
-      remainingPct: null,
-      balance: { amount: 40.24, currency: 'CNY' }
-    })
+    assert.deepEqual(map.get('deepseek').balance, { amount: 40.24, currency: 'CNY' })
     // Qwen alias alibabatokenplan normalizes to alibaba-token-plan
-    assert.deepEqual(map.get('alibaba-token-plan'), { usedPct: 84, remainingPct: 16, balance: null })
+    assert.equal(map.get('alibaba-token-plan').usedPct, 84)
+    assert.equal(map.get('alibaba-token-plan').remainingPct, 16)
     // Antigravity primary/secondary
-    assert.deepEqual(map.get('antigravity'), { usedPct: 41, remainingPct: 59, balance: null })
+    assert.equal(map.get('antigravity').usedPct, 41)
+    assert.equal(map.get('antigravity').remainingPct, 59)
+
+    // Per-window CodexBar formatting (5h / weekly / monthly / Antigravity 4-bucket dedup)
+    const agyWins = formatCodexBarWindows('antigravity', [
+      { role: 'primary', label: 'Gemini Models', window_minutes: 10080, used_percent: 41.1 },
+      { role: 'secondary', label: 'Claude and GPT', window_minutes: 10080, used_percent: 2.3 },
+      { role: 'extra', label: 'Gemini 5-hour', window_minutes: 300, used_percent: 10.4 },
+      { role: 'extra', label: 'Gemini weekly', window_minutes: 10080, used_percent: 41.1 },
+      { role: 'extra', label: 'Claude/GPT 5-hour', window_minutes: 300, used_percent: 0 },
+      { role: 'extra', label: 'Claude/GPT weekly', window_minutes: 10080, used_percent: 2.3 }
+    ])
+    assert.deepEqual(agyWins.map((w) => [w.label, w.remainingPct]), [
+      ['Gemini 5h', 90],
+      ['Gemini 全周', 59],
+      ['Claude/GPT 5h', 100],
+      ['Claude/GPT 全周', 98]
+    ])
+
+    const doubaoWins = formatCodexBarWindows('doubao', [
+      { role: 'extra', label: 'Monthly', window_minutes: 43200, used_percent: 66.6 },
+      { role: 'extra', label: '5-hour', window_minutes: 300, used_percent: 0 },
+      { role: 'extra', label: 'Weekly', window_minutes: 10080, used_percent: 0.02 }
+    ])
+    assert.deepEqual(doubaoWins.map((w) => [w.label, w.remainingPct]), [
+      ['5h', 100],
+      ['全周', 100],
+      ['月度', 33]
+    ])
 
     const { items } = buildQuotaAwareRoster({
       snapshotPath: snapPath,

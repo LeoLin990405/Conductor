@@ -565,21 +565,65 @@ export default function App() {
                       const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : null
                       const bal = a.balance && typeof a.balance.amount === 'number' ? a.balance : null
                       const balLabel = bal ? `${bal.currency === 'USD' ? '$' : 'CN¥'}${bal.amount.toFixed(2)}` : null
+                      const wins: any[] = Array.isArray(a.quotaWindows) ? a.quotaWindows : []
+                      const fmtReset = (iso: any) => {
+                        if (!iso) return ''
+                        const ms = Date.parse(iso) - Date.now()
+                        if (!Number.isFinite(ms)) return ''
+                        if (ms <= 0) return '即将重置'
+                        const mins = Math.round(ms / 60000)
+                        if (mins < 60) return `${Math.max(1, mins)}m后`
+                        const hrs = Math.round(mins / 60)
+                        if (hrs < 36) return `${hrs}h后`
+                        const days = Math.round(hrs / 24)
+                        return days <= 30 ? `${days}天后` : String(iso).slice(5, 10)
+                      }
                       const tone = a.depleted
                         ? 'err'
                         : (rem !== null && rem <= 20) || (bal !== null && bal.amount <= 10)
                           ? 'warn'
                           : 'ok'
                       const widthPct = a.depleted ? 0 : rem !== null ? rem : bal !== null ? (bal.amount <= 10 ? 25 : 100) : 100
+                      const singleWin = wins.length === 1 ? wins[0] : null
+                      const singleMeta = singleWin
+                        ? [singleWin.label, fmtReset(singleWin.resetsAt)].filter(Boolean).join(' · ')
+                        : bal
+                          ? '账户余额'
+                          : ''
                       return (
                         <div key={a.id || a.label} className="quota-row">
                           <div className="quota-top">
                             <span className="quota-name">{a.label}</span>
                             <span className="quota-val mono">{rem !== null ? `${rem}%` : balLabel || '可用'}</span>
                           </div>
-                          <div className="quota-bar">
-                            <div className={`quota-fill ${tone}`} style={{ width: `${widthPct}%` }} />
-                          </div>
+                          {wins.length >= 2 ? (
+                            <div className="quota-wins">
+                              {wins.map((w: any, idx: number) => {
+                                const wt = w.remainingPct <= 0 ? 'err' : w.remainingPct <= 20 ? 'warn' : 'ok'
+                                const wr = fmtReset(w.resetsAt)
+                                return (
+                                  <div key={`${w.label}-${idx}`} className="quota-win-row">
+                                    <span className="quota-win-lbl">{w.label}</span>
+                                    <div className="quota-win-bar">
+                                      <div
+                                        className={`quota-fill ${wt}`}
+                                        style={{ width: `${w.remainingPct <= 0 ? 0 : Math.max(4, w.remainingPct)}%` }}
+                                      />
+                                    </div>
+                                    <span className={`quota-win-pct mono ${wt}`}>{w.remainingPct}%</span>
+                                    <span className="quota-win-rst mono">{wr || ''}</span>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          ) : (
+                            <>
+                              <div className="quota-bar">
+                                <div className={`quota-fill ${tone}`} style={{ width: `${widthPct}%` }} />
+                              </div>
+                              {singleMeta && <div className="quota-sub mono">{singleMeta}</div>}
+                            </>
+                          )}
                         </div>
                       )
                     })}

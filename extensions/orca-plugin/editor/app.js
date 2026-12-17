@@ -4115,6 +4115,23 @@ function renderQuotaRail(snap) {
           const balLabel = bal
             ? `${bal.currency === 'USD' ? '$' : 'CN¥'}${bal.amount.toFixed(2)}`
             : null
+          const wins = Array.isArray(a.quotaWindows) ? a.quotaWindows : []
+          const fmtResetShort = (iso) => {
+            if (!iso) return ''
+            const ms = Date.parse(iso) - Date.now()
+            if (!Number.isFinite(ms)) return ''
+            if (ms <= 0) return '即将重置'
+            const mins = Math.round(ms / 60000)
+            if (mins < 60) return `${Math.max(1, mins)}m后`
+            const hrs = Math.round(mins / 60)
+            if (hrs < 36) return `${hrs}h后`
+            const days = Math.round(hrs / 24)
+            if (days <= 30) return `${days}天后`
+            const d = new Date(iso)
+            return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+          }
+          const toneForRem = (v) =>
+            v <= 0 ? 'is-danger' : v <= 20 ? 'is-warn' : 'is-ok'
           const tone = !a.available
             ? 'is-muted'
             : a.depleted
@@ -4133,11 +4150,25 @@ function renderQuotaRail(snap) {
               : bal !== null
                 ? (bal.amount <= 10 ? 25 : 100)
                 : 100
+          const singleWin = wins.length === 1 ? wins[0] : null
+          const singleMeta = singleWin
+            ? [singleWin.label, fmtResetShort(singleWin.resetsAt)].filter(Boolean).join(' · ')
+            : bal
+              ? '账户余额'
+              : a.quotaKey === null
+                ? '本机免费'
+                : ''
+          const tooltipLines = [
+            `${a.label} (${a.vendor || ''})`,
+            ...wins.map((w) => `${w.label}: 剩余 ${w.remainingPct}%（已用 ${w.usedPct}%）${w.resetsAt ? ` · 重置 ${fmtResetShort(w.resetsAt)}` : ''}`),
+            ...(balLabel ? [`账户余额: ${balLabel}`] : [])
+          ].join('\n')
+
           return el(
             'div',
             {
-              className: `wb-roster-item${!a.available || a.depleted ? ' is-depleted' : ''}`,
-              title: `${a.label} (${a.vendor || ''})`,
+              className: `wb-roster-item${!a.available || a.depleted ? ' is-depleted' : ''}${wins.length >= 2 ? ' has-windows' : ''}`,
+              title: tooltipLines,
             },
             [
               el('div', { className: 'wb-roster-top' }, [
@@ -4154,9 +4185,36 @@ function renderQuotaRail(snap) {
                       : balLabel || '可用',
                 }),
               ]),
-              el('div', { className: 'wb-bar' }, [
-                el('div', { className: `wb-bar-fill ${tone}`, style: `width:${pctWidth}%;` }),
-              ]),
+              ...(wins.length >= 2
+                ? [
+                    el(
+                      'div',
+                      { className: 'wb-win-list' },
+                      wins.map((w) => {
+                        const wt = toneForRem(w.remainingPct)
+                        const wReset = fmtResetShort(w.resetsAt)
+                        return el('div', { className: 'wb-win-row' }, [
+                          el('span', { className: 'wb-win-lbl', text: w.label }),
+                          el('div', { className: 'wb-win-bar' }, [
+                            el('div', {
+                              className: `wb-bar-fill ${wt}`,
+                              style: `width:${w.remainingPct <= 0 ? 0 : Math.max(4, Math.min(100, w.remainingPct))}%;`,
+                            }),
+                          ]),
+                          el('span', { className: `mono wb-win-pct ${wt}`, text: `${w.remainingPct}%` }),
+                          el('span', { className: 'mono wb-win-reset', text: wReset || '' }),
+                        ])
+                      })
+                    ),
+                  ]
+                : [
+                    el('div', { className: 'wb-bar' }, [
+                      el('div', { className: `wb-bar-fill ${tone}`, style: `width:${pctWidth}%;` }),
+                    ]),
+                    singleMeta
+                      ? el('div', { className: 'wb-roster-sub mono', text: singleMeta })
+                      : null,
+                  ]),
             ]
           )
         })

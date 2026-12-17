@@ -188,7 +188,28 @@ def _numeric_percent(value: Any) -> int | float | None:
     return value
 
 
-def _windows(usage: dict[str, Any]) -> list[dict[str, Any]] | None:
+def _clean_window_label(value: Any, *, max_len: int = 40) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.strip().split())
+    if not cleaned or len(cleaned) > max_len:
+        return None
+    return cleaned
+
+
+def _window_minutes(value: Any) -> int | None:
+    if type(value) not in (int, float):
+        return None
+    if not math.isfinite(value) or value <= 0 or value > 525_600:
+        return None
+    return int(round(value))
+
+
+def _windows(
+    usage: dict[str, Any],
+    rate_window_labels: dict[str, Any] | None = None,
+) -> list[dict[str, Any]] | None:
+    labels = rate_window_labels if isinstance(rate_window_labels, dict) else {}
     result: list[dict[str, Any]] = []
     for key in ("primary", "secondary", "tertiary"):
         raw = usage.get(key)
@@ -210,6 +231,12 @@ def _windows(usage: dict[str, Any]) -> list[dict[str, Any]] | None:
         # (primary/secondary) and which only meter one bucket of it
         # (tertiary, extra), e.g. Cursor's "Third Party" models.
         window: dict[str, Any] = {"used_percent": used, "role": key}
+        label = _clean_window_label(labels.get(key))
+        if label is not None:
+            window["label"] = label
+        mins = _window_minutes(raw.get("windowMinutes"))
+        if mins is not None:
+            window["window_minutes"] = mins
         if reset is not None:
             window["resets_at_utc"] = reset
         result.append(window)
@@ -239,6 +266,15 @@ def _windows(usage: dict[str, Any]) -> list[dict[str, Any]] | None:
             if used is None:
                 return None
             window = {"used_percent": used, "role": "extra"}
+            label = _clean_window_label(extra.get("title"))
+            if label is not None:
+                window["label"] = label
+            wid = _clean_window_label(extra.get("id"), max_len=64)
+            if wid is not None:
+                window["id"] = wid
+            mins = _window_minutes(raw.get("windowMinutes"))
+            if mins is not None:
+                window["window_minutes"] = mins
             if reset is not None:
                 window["resets_at_utc"] = reset
             result.append(window)
@@ -402,7 +438,7 @@ def _provider_row(payload: Any, provider: str) -> dict[str, Any]:
     if not isinstance(usage, dict):
         return row
     updated_at = _canonical_timestamp(usage.get("updatedAt"))
-    windows = _windows(usage)
+    windows = _windows(usage, result.get("rateWindowLabels"))
     if updated_at is None or windows is None:
         return row
     row.update(status="ok", updated_at=updated_at, windows=windows)
@@ -433,7 +469,7 @@ def _credits_row(payload: Any, provider: str) -> dict[str, Any]:
     if not isinstance(usage, dict):
         return row
     updated_at = _canonical_timestamp(usage.get("updatedAt"))
-    windows = _windows(usage)
+    windows = _windows(usage, result.get("rateWindowLabels"))
     if updated_at is None or windows is None:
         return row
     try:

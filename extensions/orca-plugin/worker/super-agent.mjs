@@ -750,10 +750,94 @@ const QUOTA_PROVIDER_ALIASES = Object.freeze({
   'qwen-code': 'alibaba-token-plan'
 })
 
+export function normalizeCodexBarWindowLabel(rawLabel, windowMinutes = null, role = 'primary') {
+  const s = String(rawLabel || '').trim()
+  const lower = s.toLowerCase()
+  const mins = typeof windowMinutes === 'number' && Number.isFinite(windowMinutes) ? windowMinutes : null
+
+  if (/gemini.*5[\s-]*h/i.test(s)) return 'Gemini 5h'
+  if (/gemini.*week/i.test(s)) return 'Gemini 全周'
+  if (/(?:claude|gpt|3p).*5[\s-]*h/i.test(s)) return 'Claude/GPT 5h'
+  if (/(?:claude|gpt|3p).*week/i.test(s)) return 'Claude/GPT 全周'
+  if (/fable/i.test(s)) return 'Fable'
+  if (/^mcp$/i.test(s)) return mins && mins >= 40000 ? 'MCP 月度' : 'MCP'
+  if (/daily\s*refresh/i.test(s)) return '每日刷新'
+  if (/monthly\s*credit/i.test(s)) return '月度积分'
+  if (/5[\s-]*h(?:our)?/i.test(s) || lower === 'session') return '5h'
+  if (/7[\s-]*day|weekly/i.test(s)) return '全周'
+  if (/monthly/i.test(s)) return '月度'
+  if (/daily|24[\s-]*h/i.test(s)) return '24h'
+  if (/third[\s-]*party/i.test(s)) return '第三方'
+
+  // Generic labels like "Prompts", "Window", "Credits", "Credit" — enrich with duration when known
+  if (mins !== null) {
+    if (mins <= 360) return `${Math.round(mins / 60)}h`
+    if (mins <= 1500) return '24h'
+    if (mins >= 9000 && mins <= 11500) return '全周'
+    if (mins >= 40000 && mins <= 46000) return lower.includes('credit') ? '月度积分' : '月度'
+  }
+
+  if (lower === 'credits' || lower === 'credit') return '积分额度'
+  if (s) return s
+  if (role === 'primary') return '主额度'
+  if (role === 'secondary') return '次额度'
+  if (role === 'tertiary') return '辅助'
+  return '扩展'
+}
+
+export function formatCodexBarWindows(provider, rawWindows = []) {
+  const list = Array.isArray(rawWindows) ? rawWindows : []
+  if (list.length === 0) return []
+
+  // Antigravity emits 4 granular extraRateWindows (Gemini 5h/weekly + Claude/GPT 5h/weekly)
+  // that supersede its duplicate primary/secondary summary rows.
+  let source = list
+  if (provider === 'antigravity') {
+    const granular = list.filter((w) => w?.role === 'extra' && w?.label)
+    if (granular.length >= 2) source = granular
+  }
+
+  const normalized = []
+  const seen = new Set()
+  for (const w of source) {
+    if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
+    const usedPct = Math.round(w.used_percent)
+    const remainingPct = Math.max(0, 100 - usedPct)
+    const windowMinutes =
+      typeof w.window_minutes === 'number' && Number.isFinite(w.window_minutes) ? w.window_minutes : null
+    const label = normalizeCodexBarWindowLabel(w.label, windowMinutes, w.role)
+    const dedupKey = `${label}|${usedPct}|${w.resets_at_utc || ''}`
+    if (seen.has(dedupKey)) continue
+    seen.add(dedupKey)
+    normalized.push({
+      label,
+      role: w.role || 'primary',
+      windowMinutes,
+      usedPct,
+      remainingPct,
+      resetsAt: w.resets_at_utc || null
+    })
+  }
+
+  if (provider !== 'antigravity') {
+    const rank = (w) => {
+      if (w.label === '5h') return 10
+      if (w.label === '24h' || w.label === '每日刷新') return 20
+      if (w.label === '全周') return 30
+      if (w.label === '月度' || w.label === '月度积分') return 40
+      if (w.role === 'extra') return 60
+      return 50
+    }
+    normalized.sort((a, b) => rank(a) - rank(b))
+  }
+
+  return normalized
+}
+
 /**
  * Read CodexBar local usage snapshot (<1ms, zero secrets).
  * Supports percentage windows (with extra-window fallback for providers like Doubao that only
- * emit extraRateWindows) AND currency balances (e.g. DeepSeek CNY balance).
+ * emit extraRateWindows), per-window CodexBar breakdown, AND currency balances (DeepSeek CNY).
  */
 export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH) {
   const map = new Map()
@@ -777,6 +861,7 @@ export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH) {
       const maxUsed = maxPrimary !== null ? maxPrimary : maxExtra
       const usedPct = maxUsed !== null ? Math.round(maxUsed) : null
       const remainingPct = usedPct !== null ? Math.max(0, 100 - usedPct) : null
+      const quotaWindows = formatCodexBarWindows(key, windows)
       const balance =
         p.balance && typeof p.balance.amount === 'number' && Number.isFinite(p.balance.amount)
           ? {
@@ -786,7 +871,7 @@ export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH) {
                 : 'CNY'
             }
           : null
-      map.set(key, { usedPct, remainingPct, balance })
+      map.set(key, { usedPct, remainingPct, balance, windows: quotaWindows })
     }
     return { updatedAt: raw?.updatedAt || null, map }
   } catch {
@@ -811,6 +896,7 @@ export function buildQuotaAwareRoster({
     const usedPct = q?.usedPct ?? null
     const remainingPct = entry.quotaKey === null ? 100 : (q?.remainingPct ?? null)
     const balance = q?.balance ?? null
+    const quotaWindows = Array.isArray(q?.windows) ? q.windows : []
     let available = true
     let resolvedKind = entry.kind
     let resolvedOrcaAgent = entry.orcaAgent
@@ -874,6 +960,7 @@ export function buildQuotaAwareRoster({
       usedPct,
       remainingPct,
       balance,
+      quotaWindows,
       depleted,
       unknownBlocked,
       score
