@@ -5,8 +5,11 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { scoreWithLocalBandit } from '../worker/decision-model.mjs'
-import { writeStepDigest } from '../worker/event-store.mjs'
+import { appendThreadEvent, readThreadEvents, writeStepDigest } from '../worker/event-store.mjs'
 import {
+  computeTicketStage,
+  looksLikeMalformedProtocolOutput,
+  parseFreehandActions,
   parseSaWorkerMetadata,
   resolveAdaptiveTimeoutPolicy,
   validateDispatcherCommand
@@ -314,5 +317,100 @@ test('supervisor-chat readStepDetail loads full disk log, shell steps ignore sa-
   const cancelRes = mgr.cancelAllJobs(sent.threadId)
   assert.equal(cancelRes.ok, true)
   assert.equal(cancelRes.cancelledCount, 0)
+
+  // Worker-side searchStepLogs locates markers in on-disk logPath even though snapshot output is slimmed
+  const searchHit = mgr.searchStepLogs({ query: 'FINAL_MARKER_OK', threadId: sent.threadId, scope: 'thread' })
+  assert.equal(searchHit.ok, true)
+  assert.equal(searchHit.matches.length, 1)
+  assert.equal(searchHit.matches[0].source, 'log')
+  assert.match(searchHit.matches[0].snippet, /FINAL_MARKER_OK/)
+
+  const searchAll = mgr.searchStepLogs({ query: 'FINAL_MARKER_OK', scope: 'all' })
+  assert.equal(searchAll.ok, true)
+  assert.equal(searchAll.matches.length, 1)
   mgr.stop()
+})
+
+test('parseFreehandActions handles spaced-pipe DSML and never leaks truncated/malformed DSML into reply', () => {
+  const spacedDsml = [
+    '< | | DSML | | calls>',
+    '< | | DSML | | invoke name="action" string="true">bash</ | | DSML | | parameter>',
+    '< | | DSML | | parameter name="command" string="true">ls -la "$SA_SCRATCH_DIR"</ | | DSML | | parameter>',
+    '< | | DSML | | parameter name="label" string="true">列 scratch</ | | DSML | | parameter>',
+    '</ | | DSML | | invoke>',
+    '</ | | DSML | | calls>'
+  ].join('\n')
+  const parsed = parseFreehandActions(spacedDsml)
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].action, 'bash')
+  assert.match(parsed[0].command, /ls -la/)
+
+  const brokenDsml = '< | | DSML | | calls>\n< | | DSML | | invoke name="action">bash</ | | DSML | | parameter>'
+  assert.equal(looksLikeMalformedProtocolOutput(brokenDsml), true)
+  // MUST return [] so supervisor loop triggers format-correction retry instead of dumping raw XML to chat!
+  assert.deepEqual(parseFreehandActions(brokenDsml), [])
+})
+
+test('computeTicketStage reflects background runningJobCount while keeping awaiting_answer priority', () => {
+  const doneWithBg = computeTicketStage(
+    { messages: [{ role: 'assistant', status: 'done', content: '已派发后台任务' }] },
+    { isRunning: false, runningJobCount: 2 }
+  )
+  assert.equal(doneWithBg.code, 'working')
+  assert.equal(doneWithBg.group, 'working')
+  assert.match(doneWithBg.label, /后台 2 任务/)
+
+  const waitingWithBg = computeTicketStage(
+    {
+      messages: [
+        {
+          role: 'assistant',
+          status: 'awaiting_answer',
+          attention: { question: '是否继续第3步？', answeredAt: null }
+        }
+      ]
+    },
+    { isRunning: false, runningJobCount: 1 }
+  )
+  assert.equal(waitingWithBg.code, 'needs_answer')
+  assert.equal(waitingWithBg.group, 'person')
+
+  // Earlier unanswered attention MUST survive a subsequent async-wakeup `done` message!
+  const earlierUnanswered = computeTicketStage(
+    {
+      messages: [
+        {
+          role: 'assistant',
+          status: 'awaiting_answer',
+          attention: { question: '先核对基线还是直接合入？', answeredAt: null }
+        },
+        {
+          role: 'assistant',
+          status: 'done',
+          isAsyncWakeup: true,
+          content: '后台只读核验已完成。'
+        }
+      ]
+    },
+    { isRunning: false, runningJobCount: 0 }
+  )
+  assert.equal(earlierUnanswered.code, 'needs_answer')
+  assert.equal(earlierUnanswered.group, 'person')
+  assert.match(earlierUnanswered.actionHint, /先核对基线/)
+})
+
+test('appendThreadEvent O(1) sequence cache maintains strictly monotonic sequence numbers', () => {
+  const baseDir = makeTmpDir('ev-seq-')
+  const r1 = appendThreadEvent('t_seq_1', { type: 'turn.started', payload: { n: 1 } }, baseDir)
+  const r2 = appendThreadEvent('t_seq_1', { type: 'step.completed', payload: { n: 2 } }, baseDir)
+  const r3 = appendThreadEvent('t_seq_1', { type: 'turn.completed', payload: { n: 3 } }, baseDir)
+  assert.equal(r1.seq, 1)
+  assert.equal(r2.seq, 2)
+  assert.equal(r3.seq, 3)
+  const read = readThreadEvents('t_seq_1', { baseDir, limit: 10 })
+  assert.equal(read.events.length, 3)
+  assert.deepEqual(
+    read.events.map((e) => e.seq),
+    [1, 2, 3]
+  )
 })

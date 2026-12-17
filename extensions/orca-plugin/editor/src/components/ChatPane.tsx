@@ -384,11 +384,17 @@ export function ChatPane({
   const pendingAtt = activeThread?.pendingAttention || null
   const showPinnedAtt = Boolean(pendingAtt && pendingAtt.msgId && pendingAtt.msgId !== lastMsg?.id)
 
+  const lastLiveLen = lastMsg?.id ? liveStreams[lastMsg.id]?.content?.length || 0 : 0
+
+  useEffect(() => {
+    setScrolledUp(false)
+  }, [activeThread?.id])
+
   useEffect(() => {
     if (!scrolledUp && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
-  }, [messages.length, lastMsg?.content?.length, optimisticTurn?.createdAt, scrolledUp])
+  }, [activeThread?.id, messages.length, lastMsg?.content?.length, lastLiveLen, optimisticTurn?.createdAt, scrolledUp])
 
   const handleScroll = () => {
     const el = scrollRef.current
@@ -533,7 +539,9 @@ export function ChatPane({
                       </div>
                     </div>
 
-                    {msg.intro && isBusy && <div className="fd-asst-intro">{msg.intro}</div>}
+                    {(live?.intro || msg.intro) && isBusy && (
+                      <div className="fd-asst-intro">{live?.intro || msg.intro}</div>
+                    )}
 
                     {delegations.length > 0 && (
                       <div className="fd-chips-stack">

@@ -1692,6 +1692,152 @@ export function createSupervisorChatManager({
     }
   }
 
+  /**
+   * Worker-side full-text search across delegation outputs, trace events, commands,
+   * and on-disk scratch logs (`logPath` / `outputFilePath`), keeping IPC payloads tiny
+   * even when snapshot payloads are slimmed.
+   */
+  function searchStepLogs({ query = '', threadId = null, scope = 'thread', limit = 30 } = {}) {
+    const qRaw = String(query || '').trim()
+    if (!qRaw) return { ok: true, query: '', matches: [], scannedSteps: 0, truncated: false }
+    const qLower = qRaw.toLowerCase()
+    const maxMatches = Math.max(1, Math.min(80, Number(limit) || 30))
+    const MAX_FILE_SCAN_BYTES = 512 * 1024
+    const MAX_STEPS_SCANNED = 160
+    const targetThreads =
+      scope === 'all'
+        ? threads.slice(0, 20)
+        : [(threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]].filter(Boolean)
+
+    const matches = []
+    let scannedSteps = 0
+    let truncated = false
+
+    const makeSnippet = (text, idx) => {
+      const start = Math.max(0, idx - 60)
+      const end = Math.min(text.length, idx + qRaw.length + 120)
+      const chunk = text.slice(start, end).replace(/\s+/g, ' ').trim()
+      return `${start > 0 ? '…' : ''}${chunk}${end < text.length ? '…' : ''}`
+    }
+
+    const scanTextForMatch = (text, source) => {
+      if (!text) return null
+      const lower = text.toLowerCase()
+      const hitIdx = lower.indexOf(qLower)
+      if (hitIdx < 0) return null
+      const before = text.slice(0, hitIdx)
+      const lineNo = before.split('\n').length
+      return { source, lineNo, snippet: makeSnippet(text, hitIdx) }
+    }
+
+    outer: for (const th of targetThreads) {
+      const msgs = Array.isArray(th.messages) ? th.messages : []
+      for (let mi = msgs.length - 1; mi >= 0; mi -= 1) {
+        const m = msgs[mi]
+        if (m?.role !== 'assistant' || !Array.isArray(m.delegations)) continue
+        for (let di = m.delegations.length - 1; di >= 0; di -= 1) {
+          const d = m.delegations[di]
+          if (!d) continue
+          scannedSteps += 1
+          if (scannedSteps > MAX_STEPS_SCANNED) {
+            truncated = true
+            break outer
+          }
+
+          let hit = null
+          // 1. Check metadata/title/error/command
+          const metaHit =
+            scanTextForMatch(String(d.error || ''), 'error') ||
+            scanTextForMatch(String(d.title || ''), 'title') ||
+            scanTextForMatch(String(d.command || ''), 'command')
+          if (metaHit) hit = metaHit
+
+          // 2. Check structured trace events
+          if (!hit && Array.isArray(d.traceEvents)) {
+            for (let ti = 0; ti < d.traceEvents.length; ti += 1) {
+              const ev = d.traceEvents[ti]
+              const evText = `${ev?.label || ''} ${ev?.detail || ''}`.trim()
+              const h = scanTextForMatch(evText, 'trace')
+              if (h) {
+                hit = { ...h, lineNo: ti + 1 }
+                break
+              }
+            }
+          }
+
+          // 3. Check in-memory output first, then on-disk logPath / outputFilePath
+          if (!hit && d.output) {
+            hit = scanTextForMatch(String(d.output), 'output')
+          }
+          if (!hit && d.logPath && fs.existsSync(d.logPath)) {
+            try {
+              const st = fs.statSync(d.logPath)
+              let diskTxt = ''
+              if (st.size <= MAX_FILE_SCAN_BYTES) {
+                diskTxt = fs.readFileSync(d.logPath, 'utf8')
+              } else {
+                const fd = fs.openSync(d.logPath, 'r')
+                try {
+                  const buf = Buffer.allocUnsafe(MAX_FILE_SCAN_BYTES)
+                  fs.readSync(fd, buf, 0, MAX_FILE_SCAN_BYTES, st.size - MAX_FILE_SCAN_BYTES)
+                  diskTxt = buf.toString('utf8')
+                } finally {
+                  fs.closeSync(fd)
+                }
+              }
+              hit = scanTextForMatch(diskTxt, 'log')
+            } catch {
+              // ignore unreadable scratch file
+            }
+          }
+          if (!hit && d.outputFilePath && fs.existsSync(d.outputFilePath)) {
+            try {
+              const st = fs.statSync(d.outputFilePath)
+              if (st.size <= MAX_FILE_SCAN_BYTES) {
+                hit = scanTextForMatch(fs.readFileSync(d.outputFilePath, 'utf8'), 'artifact')
+              }
+            } catch {
+              // ignore
+            }
+          }
+
+          if (hit) {
+            matches.push({
+              threadId: th.id,
+              threadTitle: th.title || '新协作对话',
+              msgId: m.id,
+              pillKey: d.key,
+              jobId: d.jobId || null,
+              title: d.title || '后台任务',
+              agentId: d.agentId || '',
+              agentLabel: d.agentLabel || d.agentId || '',
+              vendor: d.vendor || '',
+              modelUsed: d.modelUsed || null,
+              status: d.status || 'done',
+              source: hit.source,
+              lineNo: hit.lineNo,
+              snippet: hit.snippet,
+              startedAt: d.startedAt || m.createdAt || 0
+            })
+            if (matches.length >= maxMatches) {
+              truncated = true
+              break outer
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      query: qRaw,
+      scope,
+      matches,
+      scannedSteps,
+      truncated
+    }
+  }
+
   function makeNewThread({
     worktreeSelector = 'active',
     brainId = 'deepseek-flash',
@@ -1883,9 +2029,18 @@ export function createSupervisorChatManager({
     const last24h = { turns: 0, workerCalls: 0, fleetCalls: 0, questionsAsked: 0 }
     const activeWorkers = []
 
+    const runningJobsByThread = new Map()
+    let runningJobsTotal = 0
+    for (const j of activeJobs.values()) {
+      if (j.status !== 'running') continue
+      runningJobsTotal += 1
+      runningJobsByThread.set(j.threadId, (runningJobsByThread.get(j.threadId) || 0) + 1)
+    }
+
     const threadSummaries = threads.slice(0, 25).map((t) => {
       const running = activeAborts.has(t.id)
-      const stage = computeTicketStage(t, { isRunning: running })
+      const runningJobCount = runningJobsByThread.get(t.id) || 0
+      const stage = computeTicketStage(t, { isRunning: running, runningJobCount })
       const msgs = Array.isArray(t.messages) ? t.messages : []
       const lastAsst = [...msgs].reverse().find((m) => m?.role === 'assistant') || null
       const recentAgents = []
@@ -1912,6 +2067,7 @@ export function createSupervisorChatManager({
               threadId: t.id,
               threadTitle: t.title || '新协作对话',
               msgId: m.id,
+              jobId: d.jobId || null,
               worktreeName: m.worktreeName || '',
               targetHost: m.targetHost || t.targetHost || getLocalHostId(),
               pillKey: d.key,
@@ -1933,6 +2089,7 @@ export function createSupervisorChatManager({
           }
         }
       }
+      const pendingAtt = findUnansweredAttention(t)
       return {
         id: t.id,
         title: t.title,
@@ -1945,9 +2102,10 @@ export function createSupervisorChatManager({
         updatedAt: t.updatedAt,
         messageCount: msgs.length,
         running,
+        runningJobCount,
         lastStatus: lastAsst?.status || null,
         stage,
-        attention: lastAsst?.attention && !lastAsst.attention.answeredAt ? lastAsst.attention : null,
+        attention: pendingAtt?.attention || null,
         hasDiff: Boolean(lastAsst?.diffStat),
         recentAgents: recentAgents.slice(-4)
       }
@@ -1959,7 +2117,12 @@ export function createSupervisorChatManager({
     const blockedCount = threadSummaries.filter((t) => t.stage?.code === 'blocked').length
     const workingCount = threadSummaries.filter((t) => t.stage?.group === 'working').length
     const idleCount = threadSummaries.filter((t) => t.stage?.group === 'idle').length
-    const activeStage = current ? computeTicketStage(current, { isRunning: activeAborts.has(current.id) }) : null
+    const activeStage = current
+      ? computeTicketStage(current, {
+          isRunning: activeAborts.has(current.id),
+          runningJobCount: runningJobsByThread.get(current.id) || 0
+        })
+      : null
 
     const currentJobs = current?.id ? getRunningJobsForThread(current.id).map(serializeJobSummary) : []
     const currentThreadJobs = current ? collectThreadJobsHistory(current, 24) : []
@@ -2001,6 +2164,7 @@ export function createSupervisorChatManager({
         blockedCount,
         workingCount,
         idleCount,
+        runningJobsTotal,
         last24h,
         activeWorkers
       },
@@ -2543,6 +2707,30 @@ export function createSupervisorChatManager({
               assistantMsg.intro.startsWith('检测到主管输出协议'))
           ) {
             assistantMsg.intro = ''
+          }
+          // Even after formatRetries are exhausted, NEVER leak raw DSML/broken protocol tags as a finished reply
+          if (!parsed && looksLikeMalformedProtocolOutput(raw)) {
+            assistantMsg.status = 'error'
+            assistantMsg.error = '主管模型连续输出无法解析的协议标签（JSON/DSML），已拦截并停止本步。可点击「从断点续跑」重试或切换主管模型。'
+            assistantMsg.content = ''
+            assistantMsg.brainLabel = brain.label
+            assistantMsg.finishedAt = Date.now()
+            updateMeter(step)
+            recordThreadEvent(thread.id, {
+              turnId: assistantMsg.id,
+              worktreePath: worktreeInfo.path,
+              worktreeName: worktreeInfo.displayName,
+              type: 'turn.failed',
+              payload: {
+                stepCount: step,
+                workerCalls,
+                error: assistantMsg.error,
+                rawPreview: String(raw || '').slice(0, 220)
+              }
+            })
+            thread.updatedAt = Date.now()
+            persistAndNotify()
+            return
           }
           assistantMsg.status = 'done'
           assistantMsg.content = (parsed?.content || String(raw || '').trim() || '已完成。').trim()
@@ -4404,6 +4592,16 @@ export function createSupervisorChatManager({
     pendingDispatches.delete(threadId)
     const ac = activeAborts.get(threadId)
     if (ac) ac.abort()
+    for (const job of Array.from(activeJobs.values())) {
+      if (job.threadId !== threadId) continue
+      job.status = 'cancelled'
+      try {
+        job.abortController.abort()
+      } catch {
+        // ignore
+      }
+      activeJobs.delete(job.id)
+    }
     threads = threads.filter((t) => t.id !== threadId)
     ensureDefaultThread()
     persistAndNotify()
@@ -4454,6 +4652,7 @@ export function createSupervisorChatManager({
     extendJob,
     setThreadPrefs,
     readStepDetail,
+    searchStepLogs,
     deleteThread,
     readMemory,
     writeMemory,

@@ -365,23 +365,25 @@ function unescapeXmlEntities(str) {
  * so the supervisor loop triggers a format-correction retry instead of leaking raw
  * protocol syntax into the user-facing chat bubble.
  */
+const DSML_PREFIX_RE = /(?:[｜|]\s*)+DSML(?:\s*[｜|])+/i
+
 export function looksLikeMalformedProtocolOutput(raw) {
   const s = String(raw || '').trim()
   if (!s) return false
   if (/"action"\s*:/.test(s) || s.startsWith('{')) return true
-  if (/[｜|]+\s*DSML\s*[｜|]+/i.test(s)) return true
-  if (/<\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?(?:calls|invoke|parameter|function_calls)\b/i.test(s)) return true
+  if (DSML_PREFIX_RE.test(s)) return true
+  if (/<\s*\/?\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?(?:calls|invoke|parameter|function_calls)\b/i.test(s)) return true
   return false
 }
 
 /**
  * Parse one or more DeepSeek-1214 native DSML (`<｜DSML｜invoke name="bash">...`,
- * including double-pipe/spaced variants like `<｜｜DSML｜｜ invoke name="action">bash</｜｜DSML｜｜ parameter>`)
- * or generic XML `<invoke name="bash">` tool calls.
+ * including double-pipe/spaced variants like `<｜｜DSML｜｜ invoke name="action">bash</｜｜DSML｜｜ parameter>`
+ * or `< | | DSML | | invoke ...>`) or generic XML `<invoke name="bash">` tool calls.
  */
 function parseDsmlToolCalls(txt) {
   const invokeRe =
-    /<\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?invoke\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?invoke\s*>/gi
+    /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s*>/gi
   const results = []
   let invokeMatch
   while ((invokeMatch = invokeRe.exec(txt)) !== null) {
@@ -389,14 +391,14 @@ function parseDsmlToolCalls(txt) {
     const body = invokeMatch[2] || ''
     // Handle DeepSeek-1214 mutated DSML: `<invoke name="action" string="true">bash</parameter>`
     if (fnName === 'action') {
-      const lead = body.match(/^\s*([a-zA-Z0-9_-]+)\s*<\s*\/\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?(?:parameter|invoke)\s*>/i)
+      const lead = body.match(/^\s*([a-zA-Z0-9_-]+)\s*<\s*\/\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?(?:parameter|invoke)\s*>/i)
       if (lead?.[1]) {
         fnName = lead[1].trim().toLowerCase()
       }
     }
     const params = {}
     const paramRe =
-      /<\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?parameter\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?parameter\s*>/gi
+      /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?parameter\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?parameter\s*>/gi
     let m
     while ((m = paramRe.exec(body)) !== null) {
       params[m[1]] = unescapeXmlEntities(m[2]).trim()
@@ -555,8 +557,13 @@ export function parseFreehandActions(rawText) {
     }
   }
 
-  // 3. Natural prose fallback (never swallow malformed protocol JSON as a finished reply)
-  if (!txt.startsWith('{') && !txt.startsWith('[') && !/"action"\s*:\s*"(?:bash|ask|reply)"/.test(txt)) {
+  // 3. Natural prose fallback (never swallow malformed protocol JSON or leaked DSML/XML as a finished reply)
+  if (
+    !txt.startsWith('{') &&
+    !txt.startsWith('[') &&
+    !/"action"\s*:\s*"(?:bash|ask|reply)"/.test(txt) &&
+    !looksLikeMalformedProtocolOutput(txt)
+  ) {
     return [{ action: 'reply', content: txt }]
   }
   return []
@@ -957,7 +964,7 @@ export function rewriteSaWorkerCommand(command, overrides = {}) {
  *   5. idle          (idle)              — completed turn, ready for follow-up
  *   6. empty         (empty)             — fresh ticket with no messages yet
  */
-export function computeTicketStage(thread, { isRunning = false } = {}) {
+export function computeTicketStage(thread, { isRunning = false, runningJobCount = 0 } = {}) {
   const msgs = Array.isArray(thread?.messages) ? thread.messages : []
   if (msgs.length === 0) {
     return {
@@ -979,23 +986,29 @@ export function computeTicketStage(thread, { isRunning = false } = {}) {
     activeAgentLabel: workingDelegation?.agentLabel || null,
     activeAgentVendor: workingDelegation?.vendor || null
   }
+  const bgCount = Math.max(0, Number(runningJobCount || 0))
+  // Scan backward so an async-wakeup report appended after an unanswered decision card never masks `needs_answer`
+  const pendingDispatchMsg =
+    [...msgs]
+      .reverse()
+      .find(
+        (m) =>
+          m?.role === 'assistant' &&
+          (m.status === 'awaiting_dispatch' ||
+            (m.dispatchApproval && !m.dispatchApproval.resolvedAt && (!m.dispatchApproval.status || m.dispatchApproval.status === 'pending')))
+      ) || null
+  const pendingAttentionMsg =
+    [...msgs]
+      .reverse()
+      .find(
+        (m) =>
+          m?.role === 'assistant' &&
+          (m.status === 'awaiting_answer' || (m.attention && !m.attention.answeredAt))
+      ) || null
+  const awaitingDispatch = Boolean(pendingDispatchMsg)
+  const awaitingAnswer = Boolean(pendingAttentionMsg)
 
-  if (isRunning || ['thinking', 'delegating', 'synthesizing'].includes(lastAsst?.status)) {
-    return {
-      code: 'working',
-      group: 'working',
-      label: lastAsst?.status === 'delegating' && agentInfo.activeAgentLabel && agentInfo.activeAgentId !== 'sa-worker'
-        ? `${agentInfo.activeAgentLabel} 执行中`
-        : lastAsst?.status === 'synthesizing'
-          ? '整理汇报中'
-          : '调度中',
-      tone: 'accent',
-      actionHint: '后台静默推进中',
-      ...agentInfo
-    }
-  }
-
-  if (lastAsst?.status === 'awaiting_dispatch' || (lastAsst?.dispatchApproval && !lastAsst.dispatchApproval.resolvedAt)) {
+  if (awaitingDispatch) {
     return {
       code: 'needs_answer',
       group: 'person',
@@ -1006,13 +1019,32 @@ export function computeTicketStage(thread, { isRunning = false } = {}) {
     }
   }
 
-  if (lastAsst?.status === 'awaiting_answer' || (lastAsst?.attention && !lastAsst.attention.answeredAt)) {
+  if (awaitingAnswer) {
     return {
       code: 'needs_answer',
       group: 'person',
       label: '需你拍板',
       tone: 'danger',
-      actionHint: lastAsst?.attention?.question || '等待你做决策',
+      actionHint: pendingAttentionMsg?.attention?.question || '等待你做决策',
+      ...agentInfo
+    }
+  }
+
+  if (isRunning || bgCount > 0 || ['thinking', 'delegating', 'synthesizing'].includes(lastAsst?.status)) {
+    const label =
+      !isRunning && bgCount > 0
+        ? `后台 ${bgCount} 任务运行中`
+        : lastAsst?.status === 'delegating' && agentInfo.activeAgentLabel && agentInfo.activeAgentId !== 'sa-worker'
+          ? `${agentInfo.activeAgentLabel} 执行中`
+          : lastAsst?.status === 'synthesizing'
+            ? '整理汇报中'
+            : '调度中'
+    return {
+      code: 'working',
+      group: 'working',
+      label,
+      tone: 'accent',
+      actionHint: bgCount > 0 ? `${bgCount} 个后台 Worker 并行推进中` : '后台静默推进中',
       ...agentInfo
     }
   }

@@ -180,6 +180,7 @@ export interface ThreadSummary {
   updatedAt?: number
   messageCount?: number
   running?: boolean
+  runningJobCount?: number
   lastStatus?: string | null
   stage?: StageMeta | null
   attention?: AttentionPayload | null
@@ -245,6 +246,7 @@ export interface SupervisorSnapshot {
     blockedCount?: number
     workingCount?: number
     idleCount?: number
+    runningJobsTotal?: number
     last24h?: { turns?: number; workerCalls?: number; fleetCalls?: number; questionsAsked?: number }
     activeWorkers?: any[]
   }
@@ -279,10 +281,29 @@ export interface SupervisorSnapshot {
   circuitBreaker?: { tripped?: boolean; reason?: string | null }
 }
 
+export interface LogSearchMatch {
+  threadId: string
+  threadTitle: string
+  msgId: string
+  pillKey: string
+  jobId?: string | null
+  title: string
+  agentId: string
+  agentLabel: string
+  vendor?: string
+  modelUsed?: string | null
+  status: string
+  source: string
+  lineNo: number
+  snippet: string
+  startedAt?: number
+}
+
 export interface LiveStreamState {
   phase: 'thinking' | 'reply' | string
   content: string
   reasoningTail: string
+  intro?: string
   chars: number
 }
 

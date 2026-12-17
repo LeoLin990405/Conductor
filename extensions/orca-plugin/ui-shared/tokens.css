@@ -25,6 +25,9 @@
   /* Signature Accent: Signal Cobalt */
   --accent: #2563EB;
   --accent-hover: #1D4ED8;
+  --accent-solid: #2563EB;
+  --accent-solid-hover: #1D4ED8;
+  --accent-on: #FFFFFF;
   --accent-soft: rgba(37, 99, 235, 0.08);
   --accent-border: rgba(37, 99, 235, 0.28);
 
@@ -72,7 +75,10 @@
   --line-focus: #60A5FA;
 
   --accent: #60A5FA;
-  --accent-hover: #3B82F6;
+  --accent-hover: #93C5FD;
+  --accent-solid: #2563EB;
+  --accent-solid-hover: #3B82F6;
+  --accent-on: #FFFFFF;
   --accent-soft: rgba(96, 165, 250, 0.12);
   --accent-border: rgba(96, 165, 250, 0.32);
 
@@ -107,7 +113,10 @@
     --line-2: #343B4B;
     --line-focus: #60A5FA;
     --accent: #60A5FA;
-    --accent-hover: #3B82F6;
+    --accent-hover: #93C5FD;
+    --accent-solid: #2563EB;
+    --accent-solid-hover: #3B82F6;
+    --accent-on: #FFFFFF;
     --accent-soft: rgba(96, 165, 250, 0.12);
     --accent-border: rgba(96, 165, 250, 0.32);
     --ok: #34D399;

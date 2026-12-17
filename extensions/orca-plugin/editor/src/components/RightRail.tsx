@@ -8,6 +8,7 @@ import {
   FileCode2,
   Loader2,
   RefreshCw,
+  Search,
   Server,
   Sliders,
   Sparkles,
@@ -16,9 +17,9 @@ import {
   X,
   XCircle
 } from 'lucide-react'
-import { copyTextToClipboard, formatElapsed, formatResetShort } from '../../../ui-shared/ipc'
+import { callWorker, copyTextToClipboard, formatElapsed, formatResetShort } from '../../../ui-shared/ipc'
 import { AgentBadge, VendorIcon } from '../../../ui-shared/VendorIcon'
-import { StepDetailData, SupervisorSnapshot, ThreadJob } from '../lib/types'
+import { LogSearchMatch, StepDetailData, SupervisorSnapshot, ThreadJob } from '../lib/types'
 
 export type RailTab = 'tasks' | 'quota' | 'roles' | 'fleet'
 
@@ -42,6 +43,7 @@ interface RightRailProps {
   onDistillExperience: () => void
   onPromoteRule: (ruleId: string) => void
   onRejectRule: (ruleId: string) => void
+  onJumpToLogMatch?: (match: LogSearchMatch) => void
   onToast: (msg: string) => void
 }
 
@@ -67,6 +69,7 @@ function TasksPanel({
   onExtendJob,
   onCancelJob,
   onCancelAllJobs,
+  onJumpToLogMatch,
   onToast
 }: Pick<
   RightRailProps,
@@ -80,13 +83,27 @@ function TasksPanel({
   | 'onExtendJob'
   | 'onCancelJob'
   | 'onCancelAllJobs'
+  | 'onJumpToLogMatch'
   | 'onToast'
 >) {
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchScope, setSearchScope] = useState<'thread' | 'all'>('thread')
+  const [searchingLogs, setSearchingLogs] = useState(false)
+  const [logSearchRes, setLogSearchRes] = useState<{ query: string; matches: LogSearchMatch[]; scannedSteps: number } | null>(null)
+
   const jobs = (snap.threadJobs && snap.threadJobs.length > 0 ? snap.threadJobs : snap.activeJobs) || []
+  const qNorm = searchQuery.trim().toLowerCase()
+  const filteredJobs = qNorm
+    ? jobs.filter((j) =>
+        `${j.title || ''} ${j.agentLabel || ''} ${j.agentId || ''} ${j.modelUsed || ''} ${j.status || ''} ${j.error || ''}`
+          .toLowerCase()
+          .includes(qNorm)
+      )
+    : jobs
   const runningJobs = jobs.filter((j) => j.status === 'running')
   const makeKey = (j: ThreadJob) => (j.turnId && j.pillKey ? `${j.turnId}:${j.pillKey}` : j.jobId)
   const selectedJob =
-    jobs.find((j) => makeKey(j) === selectedTaskKey || j.jobId === selectedTaskKey) || jobs[0] || null
+    jobs.find((j) => makeKey(j) === selectedTaskKey || j.jobId === selectedTaskKey) || filteredJobs[0] || jobs[0] || null
   const selKey = selectedJob ? makeKey(selectedJob) : null
   const detailState = selKey ? stepDetails[selKey] : undefined
   const detail = detailState?.data || null
@@ -101,6 +118,47 @@ function TasksPanel({
     }
   }, [selKey, selectedJob, detailState, onLoadStepDetail])
 
+  // Auto-refresh inspected step detail every 3s while the selected Worker is actively running
+  useEffect(() => {
+    if (!selectedJob || selectedJob.status !== 'running') return
+    const id = setInterval(() => {
+      if (document.hidden) return
+      onLoadStepDetail({
+        msgId: selectedJob.turnId || null,
+        pillKey: selectedJob.pillKey || null,
+        jobId: selectedJob.jobId || null,
+        force: true
+      })
+    }, 3000)
+    return () => clearInterval(id)
+  }, [selectedJob?.status, selectedJob?.turnId, selectedJob?.pillKey, selectedJob?.jobId, onLoadStepDetail])
+
+  const runLogSearch = async (overrideScope?: 'thread' | 'all') => {
+    const q = searchQuery.trim()
+    if (!q) {
+      setLogSearchRes(null)
+      return
+    }
+    const sc = overrideScope || searchScope
+    setSearchingLogs(true)
+    try {
+      const res = await callWorker(
+        'supervisor.searchLogs',
+        { query: q, threadId: snap.activeThread?.id || null, scope: sc, limit: 25 },
+        10000
+      )
+      if (res?.ok) {
+        setLogSearchRes({ query: q, matches: res.matches || [], scannedSteps: Number(res.scannedSteps || 0) })
+      } else {
+        onToast(`日志检索失败：${res?.error || '未知错误'}`)
+      }
+    } catch (err: any) {
+      onToast(`日志检索失败：${err?.message || err}`)
+    } finally {
+      setSearchingLogs(false)
+    }
+  }
+
   return (
     <div className="fd-tasks-split">
       <div className="fd-rail-section-head">
@@ -114,13 +172,120 @@ function TasksPanel({
         )}
       </div>
 
-      {jobs.length === 0 ? (
+      <div className="fd-task-search-bar">
+        <div className="fd-task-search-input-wrap">
+          <Search size={12} className="fd-muted-icon" />
+          <input
+            type="text"
+            data-task-search="1"
+            className="fd-task-search-input"
+            placeholder="筛选任务或 Enter 搜全量日志 (⌘K)"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value)
+              if (!e.target.value.trim()) setLogSearchRes(null)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                runLogSearch()
+              } else if (e.key === 'Escape') {
+                setSearchQuery('')
+                setLogSearchRes(null)
+              }
+            }}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="fd-task-search-clear"
+              title="清空搜索"
+              onClick={() => {
+                setSearchQuery('')
+                setLogSearchRes(null)
+              }}
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          className={`fd-btn-ghost fd-btn-xs${searchScope === 'all' ? ' is-active' : ''}`}
+          title="切换搜本对话 / 搜全部历史工单日志"
+          onClick={() => {
+            const next = searchScope === 'thread' ? 'all' : 'thread'
+            setSearchScope(next)
+            if (searchQuery.trim()) runLogSearch(next)
+          }}
+        >
+          {searchScope === 'all' ? '全部' : '本对话'}
+        </button>
+        <button
+          type="button"
+          className="fd-btn-ghost fd-btn-xs"
+          disabled={!searchQuery.trim() || searchingLogs}
+          onClick={() => runLogSearch()}
+        >
+          {searchingLogs ? '检索…' : '搜日志'}
+        </button>
+      </div>
+
+      {logSearchRes && (
+        <div className="fd-log-hits">
+          <div className="fd-log-hits-head">
+            <span>
+              日志命中 {logSearchRes.matches.length} 条（扫描 {logSearchRes.scannedSteps} 步）
+            </span>
+            <button type="button" className="fd-link-btn" onClick={() => setLogSearchRes(null)}>
+              收起
+            </button>
+          </div>
+          {logSearchRes.matches.length === 0 ? (
+            <div className="fd-log-hit-empty">未在完整输出、轨迹或落盘日志中找到 “{logSearchRes.query}”</div>
+          ) : (
+            <div className="fd-log-hits-list">
+              {logSearchRes.matches.map((m, i) => (
+                <button
+                  key={`${m.threadId}-${m.msgId}-${m.pillKey}-${i}`}
+                  type="button"
+                  className="fd-log-hit-row"
+                  onClick={() => {
+                    if (onJumpToLogMatch) {
+                      onJumpToLogMatch(m)
+                    } else {
+                      const hitJob = jobs.find((j) => (j.turnId === m.msgId && j.pillKey === m.pillKey) || (m.jobId && j.jobId === m.jobId))
+                      if (hitJob) {
+                        onSelectTask(makeKey(hitJob), hitJob)
+                        onInspectorTabChange(m.source === 'trace' ? 'trace' : 'raw')
+                      }
+                    }
+                  }}
+                >
+                  <div className="fd-log-hit-top">
+                    <span className="fd-log-hit-src mono">{m.source}:{m.lineNo}</span>
+                    <span className="fd-log-hit-title">{m.title}</span>
+                    {searchScope === 'all' && m.threadId !== snap.activeThread?.id && (
+                      <span className="fd-chip-meta">{m.threadTitle.slice(0, 12)}</span>
+                    )}
+                  </div>
+                  <div className="fd-log-hit-snip mono">{m.snippet}</div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {filteredJobs.length === 0 ? (
         <div className="fd-rail-empty">
-          当前对话暂无后台 Worker 任务。派发专业 Agent 后，所有并行任务进度、实时轨迹与完整日志都会常驻在这里，不干扰左侧对话。
+          {jobs.length === 0
+            ? '当前对话暂无后台 Worker 任务。派发专业 Agent 后，所有并行任务进度、实时轨迹与完整日志都会常驻在这里，不干扰左侧对话。'
+            : '当前筛选无匹配任务，可按 Enter 在 Worker 全量日志中检索。'}
         </div>
       ) : (
         <div className="fd-tasks-list">
-          {jobs.map((j) => {
+          {filteredJobs.map((j) => {
             const k = makeKey(j)
             const isSel = k === selKey
             const isLive = j.status === 'running'
@@ -427,6 +592,7 @@ function RolesPanel({
         {roles.map((r) => {
           const curAgent = bindings[r.id] || 'auto'
           const prof = profiles[r.id] || {}
+          const modelSuggestions = snap.agentModels?.[curAgent] || []
           return (
             <div key={r.id} className="fd-role-card">
               <div className="fd-role-label">{r.label}</div>
@@ -434,7 +600,13 @@ function RolesPanel({
                 <select
                   className="fd-select"
                   value={curAgent}
-                  onChange={(e) => onSavePolicy({ roleBindings: { ...bindings, [r.id]: e.target.value } })}
+                  onChange={(e) => {
+                    const nextAgent = e.target.value
+                    onSavePolicy({
+                      roleBindings: { ...bindings, [r.id]: nextAgent },
+                      roleProfiles: { ...profiles, [r.id]: { ...prof, model: '' } }
+                    })
+                  }}
                 >
                   <option value="auto">自动选厂 (FuguNano)</option>
                   {roster.map((a: any) => (
@@ -443,6 +615,32 @@ function RolesPanel({
                     </option>
                   ))}
                 </select>
+                <input
+                  type="text"
+                  className="fd-input fd-role-model mono"
+                  list={`dl-role-model-${r.id}`}
+                  placeholder={curAgent === 'auto' ? '模型：自动' : '模型：默认（可覆盖）'}
+                  defaultValue={prof.model || ''}
+                  key={`${r.id}-${curAgent}-${prof.model || ''}`}
+                  onBlur={(e) => {
+                    const nextModel = e.target.value.trim()
+                    if (nextModel !== String(prof.model || '')) {
+                      onSavePolicy({
+                        roleProfiles: { ...profiles, [r.id]: { ...prof, model: nextModel } }
+                      })
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      ;(e.target as HTMLInputElement).blur()
+                    }
+                  }}
+                />
+                <datalist id={`dl-role-model-${r.id}`}>
+                  {modelSuggestions.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
                 <select
                   className="fd-select"
                   value={prof.effort || 'auto'}
@@ -599,6 +797,7 @@ export function RightRail(props: RightRailProps) {
             onExtendJob={props.onExtendJob}
             onCancelJob={props.onCancelJob}
             onCancelAllJobs={props.onCancelAllJobs}
+            onJumpToLogMatch={props.onJumpToLogMatch}
             onToast={props.onToast}
           />
         </Tabs.Content>

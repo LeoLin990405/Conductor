@@ -76,11 +76,11 @@
 .sp-btn-primary {
   height: 24px;
   padding: 0 8px;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: #FFFFFF;
+  border: 1px solid var(--accent-solid);
+  background: var(--accent-solid);
+  color: var(--accent-on);
 }
-.sp-btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.sp-btn-primary:hover:not(:disabled) { background: var(--accent-solid-hover); border-color: var(--accent-solid-hover); }
 .sp-btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .sp-btn-ghost {

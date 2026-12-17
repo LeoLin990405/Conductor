@@ -291,13 +291,15 @@ export function createWorkerRuntime(orca, options = {}) {
     const chatSnap = supChatSnap || (supervisorChat ? supervisorChat.getSnapshot() : null)
     const supRunning = chatSnap ? (chatSnap.runningThreadIds?.length || 0) : 0
     const ov = chatSnap?.overview || {}
+    const bgRunningJobs = Number(ov.runningJobsTotal || chatSnap?.activeJobs?.length || 0)
+    const effectiveRunning = bgRunningJobs > 0 ? Math.max(bgRunningJobs, supRunning) : supRunning
     const roster = ss?.roster || []
     const availableAgents = roster.filter((a) => a.available).length
     const readyAgents = roster.filter((a) => a.available && !a.depleted).length
     state.ts = Date.now()
     state.superAgentStatus = {
-      activeCount: supRunning,
-      runningWorkers: supRunning,
+      activeCount: effectiveRunning,
+      runningWorkers: effectiveRunning,
       attentionCount: Number(ov.attentionCount || 0),
       needsAnswerCount: Number(ov.needsAnswerCount || 0),
       needsReviewCount: Number(ov.needsReviewCount || 0),
@@ -493,6 +495,17 @@ export function createWorkerRuntime(orca, options = {}) {
           msgId: input?.msgId || null,
           pillKey: input?.pillKey || null,
           jobId: input?.jobId || null
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.searchLogs', async (input) =>
+        supervisorChat.searchStepLogs({
+          query: input?.query || '',
+          threadId: input?.threadId || null,
+          scope: input?.scope === 'all' ? 'all' : 'thread',
+          limit: Number(input?.limit || 30)
         })
       )
     )

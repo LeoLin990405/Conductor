@@ -90,6 +90,26 @@ export function OverviewView({
                   <span className="fd-subtle-meta mono tnum">{formatElapsed(Date.now() - Number(w.startedAt || Date.now()))}</span>
                 </button>
               ))}
+              {activeWorkers.length === 0 &&
+                working.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="fd-board-row"
+                    onClick={() => onSelectThread(t.id)}
+                  >
+                    <Loader2 size={14} className="fd-spin fd-accent-icon" />
+                    <div className="fd-board-row-body">
+                      <div className="fd-board-row-title">{t.title || '协作工单'}</div>
+                      <div className="fd-board-row-sub">
+                        <span>{t.worktreeName || '工作区'}</span>
+                        {t.stage?.actionHint && <span>· {t.stage.actionHint}</span>}
+                      </div>
+                    </div>
+                    <span className="fd-status-pill tone-accent">{t.stage?.label || '调度中'}</span>
+                    <ArrowUpRight size={13} className="fd-muted-icon" />
+                  </button>
+                ))}
             </div>
           )}
         </section>

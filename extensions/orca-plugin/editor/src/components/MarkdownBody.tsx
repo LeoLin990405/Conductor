@@ -31,7 +31,7 @@ function renderInline(text: string): React.ReactNode[] {
   const out: React.ReactNode[] = []
   let rest = String(text || '')
   let key = 0
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*(?!\s)[^*]+(?<!\s)\*|\[[^\]]+\]\([^)]+\))/
   while (rest.length > 0) {
     const m = rest.match(re)
     if (!m || m.index === undefined) {
@@ -50,6 +50,10 @@ function renderInline(text: string): React.ReactNode[] {
       )
     } else if (tok.startsWith('**') && tok.endsWith('**')) {
       out.push(<strong key={key++}>{renderInline(tok.slice(2, -2))}</strong>)
+    } else if (tok.startsWith('~~') && tok.endsWith('~~')) {
+      out.push(<del key={key++}>{renderInline(tok.slice(2, -2))}</del>)
+    } else if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
+      out.push(<em key={key++}>{renderInline(tok.slice(1, -1))}</em>)
     } else if (tok.startsWith('[')) {
       const lm = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
       if (lm) {

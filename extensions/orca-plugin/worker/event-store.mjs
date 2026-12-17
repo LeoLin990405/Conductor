@@ -69,15 +69,52 @@ function readAllEventsRaw(eventsPath) {
   }
 }
 
+// Per-file sequence cache so appendThreadEvent stays O(1) instead of re-reading the entire JSONL on every event.
+const lastSeqCache = new Map()
+
+function readTailLastSeq(eventsPath) {
+  if (!eventsPath || !fs.existsSync(eventsPath)) return 0
+  try {
+    const stat = fs.statSync(eventsPath)
+    if (!stat.size) return 0
+    const tailBytes = Math.min(stat.size, 8192)
+    const fd = fs.openSync(eventsPath, 'r')
+    try {
+      const buf = Buffer.allocUnsafe(tailBytes)
+      fs.readSync(fd, buf, 0, tailBytes, stat.size - tailBytes)
+      const lines = buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim())
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        try {
+          const parsed = JSON.parse(lines[i])
+          if (parsed && typeof parsed === 'object' && Number.isFinite(Number(parsed.seq))) {
+            return Number(parsed.seq)
+          }
+        } catch {
+          // continue scanning backward
+        }
+      }
+    } finally {
+      fs.closeSync(fd)
+    }
+    const all = readAllEventsRaw(eventsPath)
+    return all.length > 0 ? Number(all[all.length - 1].seq || all.length) : 0
+  } catch {
+    return 0
+  }
+}
+
 export function appendThreadEvent(threadId, event = {}, baseDir = DEFAULT_THREADS_BASE_DIR) {
   if (!threadId || !event?.type) return null
   const eventsPath = getThreadEventsPath(threadId, baseDir)
   try {
     fs.mkdirSync(path.dirname(eventsPath), { recursive: true, mode: 0o700 })
-    const existing = readAllEventsRaw(eventsPath)
-    const lastSeq = existing.length > 0 ? Number(existing[existing.length - 1].seq || existing.length) : 0
+    let lastSeq = lastSeqCache.get(eventsPath)
+    if (lastSeq === undefined) {
+      lastSeq = readTailLastSeq(eventsPath)
+    }
+    const nextSeq = lastSeq + 1
     const record = {
-      seq: lastSeq + 1,
+      seq: nextSeq,
       ts: Number(event.ts || Date.now()),
       threadId: String(threadId),
       turnId: event.turnId ? String(event.turnId) : null,
@@ -87,6 +124,11 @@ export function appendThreadEvent(threadId, event = {}, baseDir = DEFAULT_THREAD
       payload: event.payload && typeof event.payload === 'object' ? event.payload : {}
     }
     fs.appendFileSync(eventsPath, `${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: 0o600 })
+    lastSeqCache.set(eventsPath, nextSeq)
+    if (lastSeqCache.size > 256) {
+      const oldest = lastSeqCache.keys().next().value
+      lastSeqCache.delete(oldest)
+    }
     try {
       fs.chmodSync(eventsPath, 0o600)
     } catch {
@@ -248,6 +290,7 @@ export function backfillThreadEventsIfNeeded(thread, baseDir = DEFAULT_THREADS_B
     fs.writeFileSync(tmp, `${records.map((r) => JSON.stringify(r)).join('\n')}\n`, { encoding: 'utf8', mode: 0o600 })
     fs.chmodSync(tmp, 0o600)
     fs.renameSync(tmp, eventsPath)
+    lastSeqCache.set(eventsPath, seq)
     return true
   } catch {
     return false

@@ -63,8 +63,12 @@ export default function App() {
   const lastPushAtRef = useRef<number>(0)
   const snapSyncedOnceRef = useRef<boolean>(false)
   const lastSyncedThreadRef = useRef<string | null>(null)
+  const memoryOpenRef = useRef<boolean>(false)
+  const stepDetailsRef = useRef(stepDetails)
 
   activeThreadIdRef.current = activeThreadId
+  memoryOpenRef.current = memoryOpen
+  stepDetailsRef.current = stepDetails
 
   const toast = useCallback((text: string) => {
     const id = Date.now() + Math.random()
@@ -78,10 +82,11 @@ export default function App() {
     setErrorBanner(null)
     setLoading(false)
 
-    // Clear settled streaming states so `▮` caret can never linger
-    const settledIds = (next.activeThread?.messages || [])
-      .filter((m) => !['thinking', 'delegating', 'synthesizing'].includes(String(m.status || '')))
-      .map((m) => m.id)
+    // Clear settled streaming states & settled livePills so stale deltas can never mask finished state
+    const settledMsgs = (next.activeThread?.messages || []).filter(
+      (m) => !['thinking', 'delegating', 'synthesizing'].includes(String(m.status || ''))
+    )
+    const settledIds = settledMsgs.map((m) => m.id)
     if (settledIds.length > 0) {
       setLiveStreams((prev) => {
         let changed = false
@@ -89,6 +94,28 @@ export default function App() {
         for (const id of settledIds) {
           if (id in copy) {
             delete copy[id]
+            changed = true
+          }
+        }
+        return changed ? copy : prev
+      })
+    }
+
+    const settledPillKeys: string[] = []
+    for (const m of next.activeThread?.messages || []) {
+      for (const d of m.delegations || []) {
+        if (d.status && d.status !== 'working') {
+          settledPillKeys.push(`${m.id}:${d.key}`)
+        }
+      }
+    }
+    if (settledPillKeys.length > 0) {
+      setLivePills((prev) => {
+        let changed = false
+        const copy = { ...prev }
+        for (const k of settledPillKeys) {
+          if (k in copy) {
+            delete copy[k]
             changed = true
           }
         }
@@ -147,16 +174,12 @@ export default function App() {
     }) => {
       const key = msgId && pillKey ? `${msgId}:${pillKey}` : jobId || ''
       if (!key) return
-      let skip = false
-      setStepDetails((prev) => {
-        const cur = prev[key]
-        if (cur?.loading || (cur?.data && !force)) {
-          skip = true
-          return prev
-        }
-        return { ...prev, [key]: { loading: true, data: cur?.data || null, error: null } }
-      })
-      if (skip) return
+      const cur = stepDetailsRef.current[key]
+      if (cur?.loading || (cur?.data && !force)) return
+      setStepDetails((prev) => ({
+        ...prev,
+        [key]: { loading: true, data: prev[key]?.data || null, error: null }
+      }))
       try {
         const res = await callWorker<StepDetailData>(
           'supervisor.readStepDetail',
@@ -226,10 +249,22 @@ export default function App() {
         setLiveStreams((prev) => ({
           ...prev,
           [delta.msgId]: {
+            ...(prev[delta.msgId] || {}),
             phase: delta.phase || 'thinking',
             content: delta.content || '',
             reasoningTail: delta.reasoningTail || '',
             chars: Number(delta.chars || 0)
+          }
+        }))
+      } else if (delta.type === 'intro' && delta.msgId) {
+        setLiveStreams((prev) => ({
+          ...prev,
+          [delta.msgId]: {
+            phase: prev[delta.msgId]?.phase || 'thinking',
+            content: prev[delta.msgId]?.content || '',
+            reasoningTail: prev[delta.msgId]?.reasoningTail || '',
+            chars: prev[delta.msgId]?.chars || 0,
+            intro: String(delta.intro || '')
           }
         }))
       } else if (delta.type === 'pill' && delta.msgId && delta.pillKey) {
@@ -265,21 +300,42 @@ export default function App() {
       refreshSnapshot({ force: false, threadId: tid })
     })
 
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !memoryOpen) {
-        setShowRail(false)
-      }
-    }
-    window.addEventListener('keydown', onEsc)
-
     return () => {
       offTheme()
       offUpdate()
       offDelta()
       offSelect()
-      window.removeEventListener('keydown', onEsc)
     }
-  }, [applyIncomingSnapshot, refreshSnapshot, memoryOpen])
+  }, [applyIncomingSnapshot, refreshSnapshot])
+
+  // Dedicated keyboard shortcut effect (never tears down IPC / document session!)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName
+      const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      if ((e.metaKey || e.ctrlKey) && (e.key === '.' || e.key === '\\')) {
+        e.preventDefault()
+        setShowRail((v) => !v)
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setShowRail(true)
+        setRailTab('tasks')
+        setTimeout(() => {
+          const el = document.querySelector<HTMLInputElement>('[data-task-search="1"]')
+          el?.focus()
+          el?.select()
+        }, 40)
+        return
+      }
+      if (e.key === 'Escape' && !memoryOpenRef.current && !inEditable) {
+        setShowRail(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   // Active safety-net polling: includes BOTH running Brain turns AND running async background jobs
   useEffect(() => {
@@ -338,6 +394,8 @@ export default function App() {
   const handleSelectThread = (id: string) => {
     setActiveThreadId(id)
     setSelectedTaskKey(null)
+    setLiveStreams({})
+    setLivePills({})
     setView('chat')
     refreshSnapshot({ force: false, threadId: id })
   }
@@ -351,6 +409,8 @@ export default function App() {
       )
       if (res?.thread?.id) setActiveThreadId(res.thread.id)
       setSelectedTaskKey(null)
+      setLiveStreams({})
+      setLivePills({})
       setView('chat')
       if (res?.snapshot) applyIncomingSnapshot(res.snapshot, { forcePickers: true })
     } catch (err: any) {
@@ -686,6 +746,29 @@ export default function App() {
                 const res = await callWorker('supervisor.rejectRule', { ruleId }, 10000)
                 if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
                 toast('规则已退役')
+              }}
+              onJumpToLogMatch={async (match) => {
+                const key = match.msgId && match.pillKey ? `${match.msgId}:${match.pillKey}` : match.jobId || null
+                const targetTab = match.source === 'trace' ? 'trace' : 'raw'
+                if (match.threadId && match.threadId !== activeThreadIdRef.current) {
+                  setActiveThreadId(match.threadId)
+                  setLiveStreams({})
+                  setLivePills({})
+                  setView('chat')
+                  await refreshSnapshot({ force: false, threadId: match.threadId })
+                }
+                if (key) setSelectedTaskKey(key)
+                setInspectorTab(targetTab)
+                setShowRail(true)
+                setRailTab('tasks')
+                if (key) {
+                  loadStepDetail({
+                    msgId: match.msgId || null,
+                    pillKey: match.pillKey || null,
+                    jobId: match.jobId || null,
+                    force: true
+                  })
+                }
               }}
               onToast={toast}
             />

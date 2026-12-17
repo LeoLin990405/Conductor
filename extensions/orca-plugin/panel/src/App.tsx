@@ -183,7 +183,7 @@ export default function App() {
   const roster = (s.roster || []).filter((a: any) => a.available)
   const readyCount = roster.filter((a: any) => !a.depleted).length
   const attCount = Number(ov.attentionCount || 0)
-  const activeJobsCount = (s.activeJobs || []).length
+  const activeJobsCount = Number(ov.runningJobsTotal || (s.activeJobs || []).length)
   const runningCount = Math.max((s.runningThreadIds || []).length, activeJobsCount)
   const threads = s.threads || []
   const attentionThreads = threads.filter((t: any) => t.stage?.group === 'person')
