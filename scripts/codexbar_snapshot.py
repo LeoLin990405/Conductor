@@ -29,6 +29,8 @@ PROVIDER_KINDS = {
     "mimo": "quota",
     "zai": "quota",
     "zcode": "quota",
+    "alibaba-token-plan": "quota",
+    "antigravity": "quota",
     "manus": "credits",
     "deepseek": "balance",
     "deepseek-dsh": "balance",
@@ -43,6 +45,9 @@ _PROVIDER_ALIASES = {
     "deepseek-dsh": "deepseek",
     "zhipu": "zai",
     "zcode": "zai",
+    "alibabatokenplan": "alibaba-token-plan",
+    "qwen": "alibaba-token-plan",
+    "qwen-code": "alibaba-token-plan",
 }
 
 SOURCE_KINDS: frozenset[str] = frozenset(
@@ -102,7 +107,28 @@ PROVIDERS = (
     "deepseek",
     "stepfun",
     "grok",
+    "alibaba-token-plan",
+    "antigravity",
 )
+
+
+def _subprocess_env() -> dict[str, str]:
+    """Ensure launchd/non-interactive runs locate user/Homebrew CLIs without overriding user PATH order."""
+    env = dict(os.environ)
+    home = str(Path.home())
+    fallback_dirs = [
+        str(Path(home) / ".local" / "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ]
+    current = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    merged = list(dict.fromkeys([*current, *fallback_dirs]))
+    env["PATH"] = os.pathsep.join(merged)
+    return env
 DEFAULT_OUTPUT = Path.home() / ".conductor" / "usage" / "codexbar-snapshot.json"
 DEFAULT_DEEPSEEK_ENV = Path.home() / ".config" / "deepseek" / "env"
 _DEEPSEEK_URL = "https://api.deepseek.com/user/balance"
@@ -195,6 +221,8 @@ def _windows(usage: dict[str, Any]) -> list[dict[str, Any]] | None:
         for extra in extras:
             if not isinstance(extra, dict):
                 return None
+            if extra.get("usageKnown") is False:
+                continue
             raw = extra.get("window")
             if raw is None:
                 return None
@@ -344,18 +372,19 @@ def _usage_warning(
 
 
 def _single_result(payload: Any, provider: str) -> dict[str, Any] | None:
+    expected = canonical_provider(provider)
     if isinstance(payload, list):
         matches = [
             item for item in payload
             if isinstance(item, dict)
-            and item.get("provider", provider) == provider
+            and canonical_provider(item.get("provider", provider)) == expected
         ]
         return matches[0] if len(matches) == 1 else None
     if isinstance(payload, dict):
         # Some CLI versions return one provider result directly, others wrap it.
         if isinstance(payload.get("usage"), dict) or "error" in payload:
-            reported = payload.get("provider", provider)
-            return payload if reported == provider else None
+            reported = canonical_provider(payload.get("provider", provider))
+            return payload if reported == expected else None
         rows = payload.get("providers")
         if isinstance(rows, list):
             return _single_result(rows, provider)
@@ -431,6 +460,7 @@ def _read_credits_provider(codexbar: str, provider: str, timeout: float) -> dict
             text=True,
             timeout=timeout,
             check=False,
+            env=_subprocess_env(),
         )
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return {"provider": provider, "kind": "credits", "status": "unknown", "windows": []}
@@ -601,6 +631,7 @@ def _read_provider(codexbar: str, provider: str, timeout: float) -> dict[str, An
             text=True,
             timeout=timeout,
             check=False,
+            env=_subprocess_env(),
         )
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return {"provider": provider, "status": "unknown", "windows": []}

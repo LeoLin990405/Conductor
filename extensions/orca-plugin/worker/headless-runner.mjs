@@ -94,7 +94,7 @@ export const CLI_CAPABILITIES = Object.freeze({
     supportsModel: true,
     efforts: [],
     contextKind: 'budget',
-    fallbackModels: ['doubao-seed-2.1-code', 'doubao-seed-2.0-code']
+    fallbackModels: ['doubao-seed-evolving', 'doubao-seed-2-2-turbo', 'doubao-seed-2.2-turbo', 'doubao-seed-2.1-pro']
   },
   dsh: {
     supportsModel: false,

@@ -382,16 +382,17 @@ export const SUPER_AGENT_ROSTER = [
   },
   {
     id: 'doubao-21',
-    label: '豆包 2.1 Pro (OMP)',
+    label: '豆包 2.2 · Evolving (OMP)',
     vendor: 'bytedance',
     kind: 'native',
     orcaAgent: 'omp',
-    model: 'doubao/doubao-seed-2.1-pro',
-    fallbackOpenCodeModel: 'agent-plan/doubao-seed-2.1-pro',
+    model: 'doubao/doubao-seed-evolving',
+    fallbackOpenCodeModel: 'agent-plan/doubao-seed-evolving',
+    fallbackModels: ['doubao-seed-2-2-turbo', 'doubao-seed-2.2-turbo', 'doubao-seed-2.1-pro'],
     surface: 'chat',
     quotaKey: 'doubao',
     roles: ['implement', 'research', 'review'],
-    tag: 'OMP 专属 · 火山方舟'
+    tag: 'OMP 专属 · 火山方舟 2.2 / Evolving'
   },
   {
     id: 'dsh',
@@ -743,8 +744,16 @@ export function resolveTargetWorktreeSelector({
   return null
 }
 
+const QUOTA_PROVIDER_ALIASES = Object.freeze({
+  alibabatokenplan: 'alibaba-token-plan',
+  qwen: 'alibaba-token-plan',
+  'qwen-code': 'alibaba-token-plan'
+})
+
 /**
  * Read CodexBar local usage snapshot (<1ms, zero secrets).
+ * Supports percentage windows (with extra-window fallback for providers like Doubao that only
+ * emit extraRateWindows) AND currency balances (e.g. DeepSeek CNY balance).
  */
 export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH) {
   const map = new Map()
@@ -753,17 +762,31 @@ export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH) {
     const raw = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'))
     for (const p of raw?.providers ?? []) {
       if (!p || typeof p.provider !== 'string') continue
+      const key = QUOTA_PROVIDER_ALIASES[p.provider.toLowerCase()] || p.provider
       const windows = Array.isArray(p.windows) ? p.windows : []
-      let maxUsed = null
+      let maxPrimary = null
+      let maxExtra = null
       for (const w of windows) {
-        if (!w || w.role === 'extra') continue
-        if (typeof w.used_percent === 'number' && Number.isFinite(w.used_percent)) {
-          if (maxUsed === null || w.used_percent > maxUsed) maxUsed = w.used_percent
+        if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
+        if (w.role === 'extra') {
+          if (maxExtra === null || w.used_percent > maxExtra) maxExtra = w.used_percent
+        } else {
+          if (maxPrimary === null || w.used_percent > maxPrimary) maxPrimary = w.used_percent
         }
       }
+      const maxUsed = maxPrimary !== null ? maxPrimary : maxExtra
       const usedPct = maxUsed !== null ? Math.round(maxUsed) : null
       const remainingPct = usedPct !== null ? Math.max(0, 100 - usedPct) : null
-      map.set(p.provider, { usedPct, remainingPct })
+      const balance =
+        p.balance && typeof p.balance.amount === 'number' && Number.isFinite(p.balance.amount)
+          ? {
+              amount: Number(p.balance.amount),
+              currency: typeof p.balance.currency === 'string' && p.balance.currency.trim()
+                ? p.balance.currency.trim().toUpperCase()
+                : 'CNY'
+            }
+          : null
+      map.set(key, { usedPct, remainingPct, balance })
     }
     return { updatedAt: raw?.updatedAt || null, map }
   } catch {
@@ -787,6 +810,7 @@ export function buildQuotaAwareRoster({
     const q = entry.quotaKey ? map.get(entry.quotaKey) : null
     const usedPct = q?.usedPct ?? null
     const remainingPct = entry.quotaKey === null ? 100 : (q?.remainingPct ?? null)
+    const balance = q?.balance ?? null
     let available = true
     let resolvedKind = entry.kind
     let resolvedOrcaAgent = entry.orcaAgent
@@ -827,10 +851,16 @@ export function buildQuotaAwareRoster({
         }
       }
     }
-    const unknownBlocked = failClosedUnknown && entry.quotaKey !== null && usedPct === null
-    const depleted = (usedPct !== null && usedPct >= hardStop) || unknownBlocked
-    // Score for automatic routing: prefer available, non-depleted, high remaining quota
-    const quotaScore = remainingPct !== null ? remainingPct : 65
+    const hasKnownMetric = usedPct !== null || balance !== null
+    const unknownBlocked = failClosedUnknown && entry.quotaKey !== null && !hasKnownMetric
+    const balanceDepleted = balance !== null && balance.amount <= 0
+    const depleted = (usedPct !== null && usedPct >= hardStop) || balanceDepleted || unknownBlocked
+    // Score for automatic routing: prefer available, non-depleted, high remaining quota or healthy balance
+    const quotaScore = remainingPct !== null
+      ? remainingPct
+      : balance !== null
+        ? (balance.amount <= 0 ? 0 : balance.amount < 5 ? 30 : balance.amount < 20 ? 65 : 85)
+        : 65
     const nativeBonus = resolvedKind === 'native' ? 6 : resolvedKind === 'direct-bridge' ? -25 : 0
     const score = (!available ? -1000 : 0) + (depleted ? -500 : 0) + quotaScore + nativeBonus
 
@@ -843,6 +873,7 @@ export function buildQuotaAwareRoster({
       available,
       usedPct,
       remainingPct,
+      balance,
       depleted,
       unknownBlocked,
       score

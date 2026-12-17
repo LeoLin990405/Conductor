@@ -4090,16 +4090,28 @@ function renderQuotaRail(snap) {
         { className: 'wb-roster-list' },
         visible.map((a) => {
           const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : null
+          const bal = a.balance && typeof a.balance.amount === 'number' ? a.balance : null
+          const balLabel = bal
+            ? `${bal.currency === 'USD' ? '$' : 'CN¥'}${bal.amount.toFixed(2)}`
+            : null
           const tone = !a.available
             ? 'is-muted'
             : a.depleted
               ? 'is-danger'
               : rem !== null && rem <= 20
                 ? 'is-warn'
-                : rem !== null
-                  ? 'is-ok'
-                  : 'is-calm'
-          const pctWidth = !a.available || a.depleted ? 0 : rem !== null ? Math.max(4, Math.min(100, rem)) : 100
+                : bal !== null && bal.amount <= 10
+                  ? 'is-warn'
+                  : rem !== null || bal !== null
+                    ? 'is-ok'
+                    : 'is-calm'
+          const pctWidth = !a.available || a.depleted
+            ? 0
+            : rem !== null
+              ? Math.max(4, Math.min(100, rem))
+              : bal !== null
+                ? (bal.amount <= 10 ? 25 : 100)
+                : 100
           return el(
             'div',
             {
@@ -4116,11 +4128,9 @@ function renderQuotaRail(snap) {
                   className: `mono wb-roster-val ${tone}`,
                   text: !a.available
                     ? '未启用'
-                    : a.depleted && rem !== null
+                    : rem !== null
                       ? `${rem}%`
-                      : rem !== null
-                        ? `${rem}%`
-                        : '可用',
+                      : balLabel || '可用',
                 }),
               ]),
               el('div', { className: 'wb-bar' }, [

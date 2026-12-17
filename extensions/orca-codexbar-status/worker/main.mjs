@@ -85,17 +85,24 @@ const DIRECT_ITEMS = [
 
 function maxUsedWindow(entry) {
   const windows = Array.isArray(entry?.windows) ? entry.windows : []
-  let maxUsed = null
-  let resetsAt = null
+  let maxPrimary = null
+  let primaryReset = null
+  let maxExtra = null
+  let extraReset = null
   for (const w of windows) {
-    if (!w || w.role === 'extra') continue
-    if (typeof w.used_percent === 'number' && Number.isFinite(w.used_percent)) {
-      if (maxUsed === null || w.used_percent > maxUsed) {
-        maxUsed = w.used_percent
-        resetsAt = w.resets_at_utc || null
+    if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
+    if (w.role === 'extra') {
+      if (maxExtra === null || w.used_percent > maxExtra) {
+        maxExtra = w.used_percent
+        extraReset = w.resets_at_utc || null
       }
+    } else if (maxPrimary === null || w.used_percent > maxPrimary) {
+      maxPrimary = w.used_percent
+      primaryReset = w.resets_at_utc || null
     }
   }
+  const maxUsed = maxPrimary !== null ? maxPrimary : maxExtra
+  const resetsAt = maxPrimary !== null ? primaryReset : extraReset
   return { used: maxUsed !== null ? Math.round(maxUsed) : null, resetsAt }
 }
 

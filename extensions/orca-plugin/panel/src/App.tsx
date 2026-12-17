@@ -563,15 +563,22 @@ export default function App() {
                     .sort((a: any, b: any) => Number(b.remainingPct ?? 65) - Number(a.remainingPct ?? 65))
                     .map((a: any) => {
                       const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : null
-                      const tone = a.depleted ? 'err' : rem !== null && rem <= 20 ? 'warn' : 'ok'
+                      const bal = a.balance && typeof a.balance.amount === 'number' ? a.balance : null
+                      const balLabel = bal ? `${bal.currency === 'USD' ? '$' : 'CN¥'}${bal.amount.toFixed(2)}` : null
+                      const tone = a.depleted
+                        ? 'err'
+                        : (rem !== null && rem <= 20) || (bal !== null && bal.amount <= 10)
+                          ? 'warn'
+                          : 'ok'
+                      const widthPct = a.depleted ? 0 : rem !== null ? rem : bal !== null ? (bal.amount <= 10 ? 25 : 100) : 100
                       return (
                         <div key={a.id || a.label} className="quota-row">
                           <div className="quota-top">
                             <span className="quota-name">{a.label}</span>
-                            <span className="quota-val mono">{rem !== null ? `${rem}%` : '可用'}</span>
+                            <span className="quota-val mono">{rem !== null ? `${rem}%` : balLabel || '可用'}</span>
                           </div>
                           <div className="quota-bar">
-                            <div className={`quota-fill ${tone}`} style={{ width: `${a.depleted ? 0 : rem ?? 100}%` }} />
+                            <div className={`quota-fill ${tone}`} style={{ width: `${widthPct}%` }} />
                           </div>
                         </div>
                       )
