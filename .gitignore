@@ -9,6 +9,10 @@ develop-eggs/
 dist/
 !extensions/orca-workspace-views/panel/dist/
 !extensions/orca-workspace-views/panel/dist/**
+!extensions/orca-plugin/panel/dist/
+!extensions/orca-plugin/panel/dist/**
+!extensions/orca-toolkit/panel/dist/
+!extensions/orca-toolkit/panel/dist/**
 downloads/
 eggs/
 .eggs/
@@ -17,6 +21,10 @@ parts/
 sdist/
 !extensions/orca-workspace-views/panel/dist/
 !extensions/orca-workspace-views/panel/dist/**
+!extensions/orca-plugin/panel/dist/
+!extensions/orca-plugin/panel/dist/**
+!extensions/orca-toolkit/panel/dist/
+!extensions/orca-toolkit/panel/dist/**
 var/
 wheels/
 *.egg-info/
@@ -80,6 +88,10 @@ ts/node_modules/
 ts/**/dist/
 !extensions/orca-workspace-views/panel/dist/
 !extensions/orca-workspace-views/panel/dist/**
+!extensions/orca-plugin/panel/dist/
+!extensions/orca-plugin/panel/dist/**
+!extensions/orca-toolkit/panel/dist/
+!extensions/orca-toolkit/panel/dist/**
 *.tsbuildinfo
 
 # Testing

@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Orca Desktop native plugin suite — DSH Super-Agent (local.conductor), Agent Toolkit (local.agent-toolkit), CodexBar Quota Status (local.codexbar-status), and Workspace Views (local.workspace-views).",
   "scripts": {
+    "build:panels": "node scripts/build-panels.mjs",
     "build:views": "node scripts/build-workspace-views.mjs",
     "test": "npm run test:conductor && npm run test:toolkit && npm run test:codexbar && npm run test:views",
     "test:conductor": "node --test extensions/orca-plugin/tests/*.test.mjs",
