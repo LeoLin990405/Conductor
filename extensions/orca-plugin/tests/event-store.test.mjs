@@ -8,8 +8,11 @@ import {
   appendThreadEvent,
   backfillThreadEventsIfNeeded,
   buildEventCheckpointContext,
+  deleteScratchArtifact,
   getThreadEventsPath,
+  inspectScratchDirectory,
   listScratchArtifacts,
+  readScratchArtifact,
   readThreadEvents,
   upsertMemoryLedgerEntry
 } from '../worker/event-store.mjs'
@@ -273,4 +276,54 @@ test('breakpoint resume preserves completed steps in-place, injects event checkp
   assert.ok(backfilled.events.some((e) => e.type === 'step.completed' && e.payload?.title === '老工单已完成步骤'))
 
   mgr.stop()
+})
+
+test('scratch inspect/read/delete enforces strict directory confinement, rejects traversal/symlinks/binaries, and removes target safely', async () => {
+  const tmp = makeTmpDir()
+  const outsideFile = path.join(tmp, 'secret.txt')
+  fs.writeFileSync(outsideFile, 'TOP_SECRET', 'utf8')
+
+  const scratchDir = path.join(tmp, 'threads', 'st_sc_01', 'scratch')
+  fs.mkdirSync(path.join(scratchDir, 'temp-clone'), { recursive: true })
+  fs.writeFileSync(path.join(scratchDir, 'plan.md'), '# Migration Plan\n- Step 1\n', 'utf8')
+  fs.writeFileSync(path.join(scratchDir, 'step-1.log'), 'line 1\nline 2\n', 'utf8')
+  fs.writeFileSync(path.join(scratchDir, 'blob.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]))
+  fs.writeFileSync(path.join(scratchDir, 'temp-clone', 'big.txt'), 'X'.repeat(8192), 'utf8')
+  fs.writeFileSync(path.join(scratchDir, 'roster.json'), '{}', 'utf8')
+  fs.symlinkSync(outsideFile, path.join(scratchDir, 'escape.txt'))
+
+  // 1. Inspect lists docs, logs, dirs, ignores roster.json & escaping symlinks
+  const listed = await inspectScratchDirectory(scratchDir)
+  assert.equal(listed.ok, true)
+  const names = listed.items.map((x) => x.name)
+  assert.ok(names.includes('plan.md'))
+  assert.ok(names.includes('step-1.log'))
+  assert.ok(names.includes('temp-clone'))
+  assert.ok(!names.includes('roster.json'))
+  assert.ok(!names.includes('escape.txt'))
+  const dirEntry = listed.items.find((x) => x.name === 'temp-clone')
+  assert.equal(dirEntry.isDir, true)
+  assert.ok(dirEntry.bytes >= 4096)
+
+  // 2. Safe Markdown read succeeds; traversal, symlink escape, dir, and binary are all rejected
+  const readOk = readScratchArtifact(scratchDir, 'plan.md')
+  assert.equal(readOk.ok, true)
+  assert.equal(readOk.isMarkdown, true)
+  assert.match(readOk.content, /Migration Plan/)
+
+  assert.equal(readScratchArtifact(scratchDir, '../secret.txt').ok, false)
+  assert.equal(readScratchArtifact(scratchDir, 'escape.txt').ok, false)
+  assert.equal(readScratchArtifact(scratchDir, 'temp-clone').ok, false)
+  assert.equal(readScratchArtifact(scratchDir, 'blob.bin').ok, false)
+
+  // 3. Delete rejects traversal & symlink escape, cleanly removes temp-clone directory
+  assert.equal((await deleteScratchArtifact(scratchDir, '../secret.txt')).ok, false)
+  assert.equal((await deleteScratchArtifact(scratchDir, 'escape.txt')).ok, false)
+  assert.equal(fs.existsSync(outsideFile), true)
+
+  const delRes = await deleteScratchArtifact(scratchDir, 'temp-clone')
+  assert.equal(delRes.ok, true)
+  assert.equal(delRes.deleted, 'temp-clone')
+  assert.equal(fs.existsSync(path.join(scratchDir, 'temp-clone')), false)
+  assert.ok(!delRes.items.some((x) => x.name === 'temp-clone'))
 })

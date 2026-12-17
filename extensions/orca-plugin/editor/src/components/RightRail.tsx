@@ -90,6 +90,7 @@ function TasksPanel({
   const [searchScope, setSearchScope] = useState<'thread' | 'all'>('thread')
   const [searchingLogs, setSearchingLogs] = useState(false)
   const [logSearchRes, setLogSearchRes] = useState<{ query: string; matches: LogSearchMatch[]; scannedSteps: number } | null>(null)
+  const [rawLineFilter, setRawLineFilter] = useState('')
 
   const jobs = (snap.threadJobs && snap.threadJobs.length > 0 ? snap.threadJobs : snap.activeJobs) || []
   const qNorm = searchQuery.trim().toLowerCase()
@@ -471,10 +472,55 @@ function TasksPanel({
               )
             ) : (
               <div className="fd-raw-log">
+                {detail?.failoverNote && (
+                  <div className="fd-memfw-rh-note">换厂容灾：{detail.failoverNote}</div>
+                )}
                 {detail?.outputFilePath && <div className="fd-log-meta mono">自动落盘：{detail.outputFilePath}</div>}
                 {detail?.logPath && <div className="fd-log-meta mono">日志文件：{detail.logPath}</div>}
                 {detail?.command && <pre className="fd-cmd-pre mono">$ {detail.command}</pre>}
-                <pre className="fd-out-pre mono">{detail?.output || selectedJob.progressTail || '暂无输出内容'}</pre>
+                {(() => {
+                  const fullText = detail?.output || selectedJob.progressTail || ''
+                  const allLines = fullText ? fullText.split('\n') : []
+                  const qf = rawLineFilter.trim().toLowerCase()
+                  const shownText = qf
+                    ? allLines.filter((l) => l.toLowerCase().includes(qf)).join('\n')
+                    : fullText
+                  const hitCount = qf ? (shownText ? shownText.split('\n').length : 0) : allLines.length
+                  return (
+                    <>
+                      {allLines.length > 18 && (
+                        <div className="fd-task-search-input-wrap">
+                          <Search size={11} className="fd-muted-icon" />
+                          <input
+                            type="text"
+                            className="fd-task-search-input"
+                            placeholder={`筛选本步日志行（共 ${allLines.length} 行）…`}
+                            value={rawLineFilter}
+                            onChange={(e) => setRawLineFilter(e.target.value)}
+                          />
+                          {qf && (
+                            <span className="fd-subtle-meta mono tnum">
+                              {hitCount}/{allLines.length}
+                            </span>
+                          )}
+                          {rawLineFilter && (
+                            <button
+                              type="button"
+                              className="fd-task-search-clear"
+                              onClick={() => setRawLineFilter('')}
+                              title="清空行筛选"
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      <pre className="fd-out-pre mono">
+                        {shownText || (qf ? `本步日志中无包含 “${rawLineFilter.trim()}” 的行` : '暂无输出内容')}
+                      </pre>
+                    </>
+                  )
+                })()}
               </div>
             )}
           </div>

@@ -1,6 +1,11 @@
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+const SCRATCH_BUDGET_WARN_BYTES = 500 * 1024 * 1024
 
 const DEFAULT_THREADS_BASE_DIR = path.join(os.homedir(), '.conductor', 'threads')
 const LEDGER_START = '<!-- SA_EVENT_LEDGER_START -->'
@@ -322,6 +327,185 @@ export function listScratchArtifacts(scratchDir, { maxFiles = 20 } = {}) {
     return out.slice(0, maxFiles)
   } catch {
     return []
+  }
+}
+
+function resolveSafeScratchTarget(scratchDir, name) {
+  const cleanName = String(name || '').trim()
+  if (!scratchDir || !cleanName) return { ok: false, error: '无效的文件或目录名' }
+  if (
+    cleanName === '.' ||
+    cleanName === '..' ||
+    cleanName.includes('/') ||
+    cleanName.includes('\\') ||
+    cleanName.includes('\0') ||
+    /^\.sa-meta-/i.test(cleanName)
+  ) {
+    return { ok: false, error: '非法路径名称（仅允许访问当前工单 scratch 一级条目）' }
+  }
+  try {
+    if (!fs.existsSync(scratchDir)) return { ok: false, error: '当前工单尚无 scratch 产物目录' }
+    const baseReal = fs.realpathSync(scratchDir)
+    const targetPath = path.resolve(baseReal, cleanName)
+    if (!targetPath.startsWith(`${baseReal}${path.sep}`)) {
+      return { ok: false, error: '路径越界，已拒绝访问' }
+    }
+    if (!fs.existsSync(targetPath)) return { ok: false, error: '目标文件或目录不存在' }
+    const lst = fs.lstatSync(targetPath)
+    if (lst.isSymbolicLink()) {
+      const linkReal = fs.realpathSync(targetPath)
+      if (!linkReal.startsWith(`${baseReal}${path.sep}`)) {
+        return { ok: false, error: '符号链接指向 scratch 目录之外，已拒绝' }
+      }
+    }
+    return { ok: true, baseReal, targetPath, name: cleanName, stat: lst }
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) }
+  }
+}
+
+async function measureDirectoryBytes(dirPath) {
+  try {
+    const { stdout } = await execFileAsync('du', ['-sk', dirPath], { timeout: 2500, maxBuffer: 64 * 1024 })
+    const kb = Number(String(stdout || '').trim().split(/\s+/)[0])
+    if (Number.isFinite(kb) && kb >= 0) return kb * 1024
+  } catch {
+    // fallback to bounded JS walk
+  }
+  let total = 0
+  let visited = 0
+  const stack = [dirPath]
+  while (stack.length > 0 && visited < 4000) {
+    const cur = stack.pop()
+    try {
+      const ents = fs.readdirSync(cur, { withFileTypes: true })
+      for (const e of ents) {
+        visited += 1
+        if (visited >= 4000) break
+        const p = path.join(cur, e.name)
+        try {
+          if (e.isDirectory()) stack.push(p)
+          else if (e.isFile()) total += fs.statSync(p).size
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return total
+}
+
+function classifyScratchItem(name, isDir) {
+  if (isDir) return 'dir'
+  if (/\.log$/i.test(name)) return 'log'
+  if (/\.(?:md|markdown|txt|patch|diff|json|ya?ml|csv|sql|py|ts|tsx|js|mjs|sh)$/i.test(name)) return 'doc'
+  return 'file'
+}
+
+export async function inspectScratchDirectory(scratchDir, { maxItems = 80 } = {}) {
+  if (!scratchDir || !fs.existsSync(scratchDir)) {
+    return { ok: true, dir: scratchDir || '', totalBytes: 0, overBudget: false, items: [] }
+  }
+  try {
+    const entries = fs.readdirSync(scratchDir, { withFileTypes: true })
+    const rawItems = []
+    for (const ent of entries) {
+      if (/^(?:roster\.json|\.sa-meta-|\.)/i.test(ent.name)) continue
+      const full = path.join(scratchDir, ent.name)
+      try {
+        const st = fs.lstatSync(full)
+        if (st.isSymbolicLink()) continue
+        const isDir = st.isDirectory()
+        if (!isDir && !st.isFile()) continue
+        rawItems.push({ name: ent.name, full, isDir, mtimeMs: st.mtimeMs, fileBytes: isDir ? 0 : st.size })
+      } catch {
+        // ignore vanished entries
+      }
+    }
+
+    const items = await Promise.all(
+      rawItems.map(async (it) => {
+        const bytes = it.isDir ? await measureDirectoryBytes(it.full) : it.fileBytes
+        return {
+          name: it.name,
+          kind: classifyScratchItem(it.name, it.isDir),
+          isDir: it.isDir,
+          bytes,
+          mtimeMs: it.mtimeMs
+        }
+      })
+    )
+
+    items.sort((a, b) => {
+      // Surface oversized directories (>10 MB) or newest docs clearly
+      if (a.isDir !== b.isDir && (a.bytes >= 10 * 1024 * 1024 || b.bytes >= 10 * 1024 * 1024)) {
+        return b.bytes - a.bytes
+      }
+      return b.mtimeMs - a.mtimeMs
+    })
+
+    const totalBytes = items.reduce((acc, x) => acc + Number(x.bytes || 0), 0)
+    return {
+      ok: true,
+      dir: scratchDir,
+      totalBytes,
+      overBudget: totalBytes >= SCRATCH_BUDGET_WARN_BYTES,
+      budgetWarnBytes: SCRATCH_BUDGET_WARN_BYTES,
+      items: items.slice(0, maxItems)
+    }
+  } catch (err) {
+    return { ok: false, dir: scratchDir, totalBytes: 0, overBudget: false, items: [], error: String(err?.message || err) }
+  }
+}
+
+export function readScratchArtifact(scratchDir, name, { maxBytes = 120 * 1024 } = {}) {
+  const resolved = resolveSafeScratchTarget(scratchDir, name)
+  if (!resolved.ok) return { ok: false, error: resolved.error }
+  if (resolved.stat.isDirectory()) {
+    return { ok: false, error: '该条目是目录，无法按文本预览（可在列表查看空间占用或按需清理）' }
+  }
+  try {
+    const totalBytes = resolved.stat.size
+    const readLen = Math.min(totalBytes, Math.max(4096, Number(maxBytes) || 120 * 1024))
+    const fd = fs.openSync(resolved.targetPath, 'r')
+    let buf
+    try {
+      buf = Buffer.allocUnsafe(readLen)
+      fs.readSync(fd, buf, 0, readLen, 0)
+    } finally {
+      fs.closeSync(fd)
+    }
+    const probeLen = Math.min(buf.length, 4096)
+    for (let i = 0; i < probeLen; i += 1) {
+      if (buf[i] === 0) {
+        return { ok: false, error: '该文件为二进制产物，不支持文本预览' }
+      }
+    }
+    return {
+      ok: true,
+      name: resolved.name,
+      path: resolved.targetPath,
+      bytes: totalBytes,
+      truncated: totalBytes > readLen,
+      isMarkdown: /\.(?:md|markdown)$/i.test(resolved.name),
+      content: buf.toString('utf8')
+    }
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) }
+  }
+}
+
+export async function deleteScratchArtifact(scratchDir, name) {
+  const resolved = resolveSafeScratchTarget(scratchDir, name)
+  if (!resolved.ok) return { ok: false, error: resolved.error }
+  try {
+    fs.rmSync(resolved.targetPath, { recursive: true, force: true })
+    const next = await inspectScratchDirectory(scratchDir)
+    return { ok: true, deleted: resolved.name, ...next }
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) }
   }
 }
 

@@ -559,6 +559,30 @@ export function createWorkerRuntime(orca, options = {}) {
     )
 
     trackDisposable(
+      orca.panels.handle('supervisor.listScratch', async (input) =>
+        supervisorChat.listThreadScratch(input?.threadId || null)
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.readScratch', async (input) =>
+        supervisorChat.readThreadScratchFile({
+          threadId: input?.threadId || null,
+          name: input?.name || ''
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.deleteScratch', async (input) =>
+        supervisorChat.deleteThreadScratchItem({
+          threadId: input?.threadId || null,
+          name: input?.name || ''
+        })
+      )
+    )
+
+    trackDisposable(
       orca.panels.handle('supervisor.answerAttention', async (input) =>
         supervisorChat.answerAttention({
           threadId: input?.threadId || null,

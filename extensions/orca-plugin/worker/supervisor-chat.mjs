@@ -17,7 +17,10 @@ import {
   appendThreadEvent,
   backfillThreadEventsIfNeeded,
   buildEventCheckpointContext,
+  deleteScratchArtifact,
+  inspectScratchDirectory,
   listScratchArtifacts,
+  readScratchArtifact,
   readThreadEvents,
   upsertMemoryLedgerEntry,
   writeStepDigest
@@ -4033,6 +4036,33 @@ export function createSupervisorChatManager({
     return { ...res, threadId: th.id, snapshot: getSnapshot(th.id) }
   }
 
+  function getThreadScratchDir(threadId) {
+    const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0] || ensureDefaultThread()
+    const safeId = String(th?.id || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+    return { thread: th, scratchDir: path.join(threadsBaseDir, safeId, 'scratch') }
+  }
+
+  async function listThreadScratch(threadId = null) {
+    const { thread: th, scratchDir } = getThreadScratchDir(threadId)
+    const res = await inspectScratchDirectory(scratchDir)
+    return { ...res, threadId: th?.id || null }
+  }
+
+  function readThreadScratchFile({ threadId = null, name = '' } = {}) {
+    const { thread: th, scratchDir } = getThreadScratchDir(threadId)
+    const res = readScratchArtifact(scratchDir, name)
+    return { ...res, threadId: th?.id || null }
+  }
+
+  async function deleteThreadScratchItem({ threadId = null, name = '' } = {}) {
+    const { thread: th, scratchDir } = getThreadScratchDir(threadId)
+    const res = await deleteScratchArtifact(scratchDir, name)
+    if (res?.ok && th?.id) {
+      persistAndNotify()
+    }
+    return { ...res, threadId: th?.id || null }
+  }
+
   function readEvents(threadId, { limit = 120, worktreeOnly = false } = {}) {
     const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0] || ensureDefaultThread()
     backfillThreadEventsIfNeeded(th, threadsBaseDir)
@@ -4751,6 +4781,9 @@ export function createSupervisorChatManager({
     writeMemory,
     clearMemory,
     readEvents,
+    listThreadScratch,
+    readThreadScratchFile,
+    deleteThreadScratchItem,
     getMemfwHealthInfo,
     searchMemfw,
     showMemfw,

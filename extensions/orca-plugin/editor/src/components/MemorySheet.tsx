@@ -1,14 +1,38 @@
 import React, { useEffect, useState } from 'react'
 import { Dialog, Tabs } from 'radix-ui'
-import { ArrowLeft, BookOpen, Copy, Link2, RefreshCw, Save, Search, ShieldCheck, ShieldAlert, Trash2, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BookOpen,
+  Copy,
+  FileCode2,
+  FileText,
+  Folder,
+  Link2,
+  RefreshCw,
+  Save,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  X
+} from 'lucide-react'
 import { callWorker, copyTextToClipboard, formatRelativeTime } from '../../../ui-shared/ipc'
 import { SupervisorSnapshot } from '../lib/types'
 import { MarkdownBody } from './MarkdownBody'
 
+function formatBytesHuman(bytes: number): string {
+  const n = Math.max(0, Number(bytes) || 0)
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${n} B`
+}
+
 interface MemorySheetProps {
   open: boolean
   onOpenChange: (v: boolean) => void
-  initialTab: 'thread' | 'events' | 'memfw'
+  initialTab: 'thread' | 'artifacts' | 'events' | 'memfw'
   snap: SupervisorSnapshot
   threadId: string | null
   onToast: (msg: string) => void
@@ -24,11 +48,18 @@ export function MemorySheet({
   onToast,
   onSnapshotUpdated
 }: MemorySheetProps) {
-  const [tab, setTab] = useState<'thread' | 'events' | 'memfw'>(initialTab)
+  const [tab, setTab] = useState<'thread' | 'artifacts' | 'events' | 'memfw'>(initialTab)
   const [memContent, setMemContent] = useState('')
   const [memPath, setMemPath] = useState('')
   const [memLoading, setMemLoading] = useState(false)
   const [memSaving, setMemSaving] = useState(false)
+  const [scratchData, setScratchData] = useState<any>(null)
+  const [scratchLoading, setScratchLoading] = useState(false)
+  const [scratchFilter, setScratchFilter] = useState<'all' | 'doc' | 'dir' | 'log'>('all')
+  const [selectedScratch, setSelectedScratch] = useState<any>(null)
+  const [scratchReading, setScratchReading] = useState(false)
+  const [confirmScratchDel, setConfirmScratchDel] = useState<string | null>(null)
+  const [deletingScratch, setDeletingScratch] = useState<string | null>(null)
   const [eventsData, setEventsData] = useState<any>(null)
   const [eventsLoading, setEventsLoading] = useState(false)
   const [worktreeOnly, setWorktreeOnly] = useState(false)
@@ -113,9 +144,62 @@ export function MemorySheet({
     }
   }
 
+  const loadScratch = async () => {
+    setScratchLoading(true)
+    try {
+      const res = await callWorker('supervisor.listScratch', { threadId }, 12000)
+      setScratchData(res)
+    } catch (err: any) {
+      onToast(`读取产物目录失败：${err?.message || err}`)
+    } finally {
+      setScratchLoading(false)
+    }
+  }
+
+  const openScratchDoc = async (name: string) => {
+    setScratchReading(true)
+    try {
+      const res = await callWorker('supervisor.readScratch', { threadId, name }, 10000)
+      if (res?.ok) {
+        setSelectedScratch(res)
+      } else {
+        onToast(res?.error || '无法预览该产物')
+      }
+    } catch (err: any) {
+      onToast(`读取产物失败：${err?.message || err}`)
+    } finally {
+      setScratchReading(false)
+    }
+  }
+
+  const handleDeleteScratch = async (name: string) => {
+    if (confirmScratchDel !== name) {
+      setConfirmScratchDel(name)
+      setTimeout(() => setConfirmScratchDel((cur) => (cur === name ? null : cur)), 3200)
+      return
+    }
+    setConfirmScratchDel(null)
+    setDeletingScratch(name)
+    try {
+      const res = await callWorker('supervisor.deleteScratch', { threadId, name }, 20000)
+      if (res?.ok) {
+        setScratchData(res)
+        if (selectedScratch?.name === name) setSelectedScratch(null)
+        onToast(`已清理 scratch 产物：${name}`)
+      } else {
+        onToast(`清理失败：${res?.error || '未知错误'}`)
+      }
+    } catch (err: any) {
+      onToast(`清理失败：${err?.message || err}`)
+    } finally {
+      setDeletingScratch(null)
+    }
+  }
+
   useEffect(() => {
     if (!open) return
     if (tab === 'thread') loadMemory()
+    else if (tab === 'artifacts') loadScratch()
     else if (tab === 'events') loadEvents(worktreeOnly)
     else if (tab === 'memfw') searchMemfw(memfwQuery)
   }, [open, tab, threadId])
@@ -180,11 +264,14 @@ export function MemorySheet({
           </div>
 
           <Tabs.Root value={tab} onValueChange={(v) => setTab(v as any)} className="fd-sheet-tabs">
-            <Tabs.List className="fd-rail-tablist">
-              <Tabs.Trigger value="thread" className="fd-rail-tab">工作记忆 (memory.md)</Tabs.Trigger>
+            <Tabs.List className="fd-rail-tablist fd-sheet-tablist-4">
+              <Tabs.Trigger value="thread" className="fd-rail-tab">工作记忆</Tabs.Trigger>
+              <Tabs.Trigger value="artifacts" className="fd-rail-tab">
+                产物 ({scratchData?.items?.length ?? snap.activeEventStore?.artifactCount ?? 0})
+              </Tabs.Trigger>
               <Tabs.Trigger value="events" className="fd-rail-tab">事件库 ({eventsData?.stats?.total ?? snap.activeEventStore?.stats?.total ?? 0})</Tabs.Trigger>
               <Tabs.Trigger value="memfw" className="fd-rail-tab">
-                memfw {memfwHealth?.version ? `v${memfwHealth.version}` : '长期记忆'}
+                memfw {memfwHealth?.version ? `v${memfwHealth.version}` : ''}
               </Tabs.Trigger>
             </Tabs.List>
 
@@ -210,6 +297,133 @@ export function MemorySheet({
                       <span>{memSaving ? '保存中…' : '保存 memory.md'}</span>
                     </button>
                   </div>
+                </>
+              )}
+            </Tabs.Content>
+
+            <Tabs.Content value="artifacts" className="fd-sheet-body">
+              <div className="fd-memfw-health">
+                <div className="fd-row-gap">
+                  <span className="fd-rail-section-title">
+                    Scratch 产物 ({scratchData?.items?.length || 0} 项 · {formatBytesHuman(scratchData?.totalBytes || 0)})
+                  </span>
+                  {scratchData?.overBudget && (
+                    <span className="fd-status-pill tone-warn" title="单工单 scratch 超过 500 MB，可按需清理不再需要的临时克隆或日志">
+                      <AlertTriangle size={11} />
+                      <span>占用偏大</span>
+                    </span>
+                  )}
+                </div>
+                <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={loadScratch} disabled={scratchLoading}>
+                  <RefreshCw size={11} className={scratchLoading ? 'fd-spin' : ''} />
+                  <span>刷新</span>
+                </button>
+              </div>
+              {scratchData?.dir && <div className="fd-log-meta mono">{scratchData.dir}</div>}
+
+              {selectedScratch ? (
+                <div className="fd-memfw-detail">
+                  <div className="fd-rail-section-head">
+                    <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={() => setSelectedScratch(null)}>
+                      <ArrowLeft size={12} />
+                      <span>返回产物列表</span>
+                    </button>
+                    <div className="fd-row-gap">
+                      <span className="fd-subtle-meta mono tnum">{formatBytesHuman(selectedScratch.bytes)}</span>
+                      <button
+                        type="button"
+                        className="fd-btn-ghost fd-btn-xs"
+                        onClick={async () => {
+                          const ok = await copyTextToClipboard(selectedScratch.content || '')
+                          onToast(ok ? '已复制产物内容' : '复制失败')
+                        }}
+                      >
+                        <Copy size={11} />
+                        <span>复制全文</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="fd-memfw-detail-title mono">{selectedScratch.name}</div>
+                  {selectedScratch.truncated && (
+                    <div className="fd-memfw-rh-note">文件较大，当前仅预览前 120 KB。</div>
+                  )}
+                  <div className="fd-memfw-detail-body">
+                    {selectedScratch.isMarkdown ? (
+                      <MarkdownBody text={selectedScratch.content || ''} />
+                    ) : (
+                      <pre className="fd-out-pre mono">{selectedScratch.content || ''}</pre>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="fd-seg fd-seg--sm">
+                    {([
+                      ['all', '全部'],
+                      ['doc', '文档'],
+                      ['dir', '目录'],
+                      ['log', '日志']
+                    ] as const).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`fd-seg-btn${scratchFilter === id ? ' is-active' : ''}`}
+                        onClick={() => setScratchFilter(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {scratchLoading || scratchReading ? (
+                    <div className="fd-inspector-empty">{scratchReading ? '正在读取产物正文…' : '正在扫描 scratch 目录…'}</div>
+                  ) : (
+                    <div className="fd-memfw-list">
+                      {(scratchData?.items || [])
+                        .filter((it: any) => scratchFilter === 'all' || it.kind === scratchFilter)
+                        .map((it: any) => {
+                          const isConfirm = confirmScratchDel === it.name
+                          const isBusyDel = deletingScratch === it.name
+                          return (
+                            <div key={it.name} className="fd-scratch-row">
+                              <button
+                                type="button"
+                                className="fd-scratch-main"
+                                disabled={it.isDir}
+                                title={it.isDir ? '目录不可直接文本预览，可在右侧按需清理' : '点击预览产物全文'}
+                                onClick={() => !it.isDir && openScratchDoc(it.name)}
+                              >
+                                {it.isDir ? (
+                                  <Folder size={13} className="fd-muted-icon" />
+                                ) : it.kind === 'doc' ? (
+                                  <FileText size={13} className="fd-accent-icon" />
+                                ) : (
+                                  <FileCode2 size={13} className="fd-muted-icon" />
+                                )}
+                                <span className="fd-scratch-name mono">{it.name}</span>
+                                <span className={`fd-chip-meta mono tnum${it.bytes >= 100 * 1024 * 1024 ? ' tone-warn' : ''}`}>
+                                  {formatBytesHuman(it.bytes)}
+                                </span>
+                                <span className="fd-subtle-meta tnum">{formatRelativeTime(it.mtimeMs)}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={`fd-btn-ghost fd-btn-xs${isConfirm ? ' is-danger' : ''}`}
+                                disabled={isBusyDel}
+                                title={isConfirm ? '再点一次永久删除该 scratch 条目' : '删除此 scratch 条目释放空间'}
+                                onClick={() => handleDeleteScratch(it.name)}
+                              >
+                                <Trash2 size={11} />
+                                <span>{isBusyDel ? '清理中…' : isConfirm ? '确认删？' : '清理'}</span>
+                              </button>
+                            </div>
+                          )
+                        })}
+                      {(scratchData?.items || []).filter((it: any) => scratchFilter === 'all' || it.kind === scratchFilter).length === 0 && (
+                        <div className="fd-inspector-empty">当前分类下暂无 scratch 产物。</div>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </Tabs.Content>

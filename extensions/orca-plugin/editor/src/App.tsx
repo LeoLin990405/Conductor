@@ -54,7 +54,7 @@ export default function App() {
   const [stepDetails, setStepDetails] = useState<Record<string, { loading: boolean; data: StepDetailData | null; error: string | null }>>({})
 
   const [memoryOpen, setMemoryOpen] = useState(false)
-  const [memoryTab, setMemoryTab] = useState<'thread' | 'events' | 'memfw'>('thread')
+  const [memoryTab, setMemoryTab] = useState<'thread' | 'artifacts' | 'events' | 'memfw'>('thread')
   const [liveStreams, setLiveStreams] = useState<Record<string, LiveStreamState>>({})
   const [livePills, setLivePills] = useState<Record<string, LivePillPatch>>({})
   const [toasts, setToasts] = useState<Array<{ id: number; text: string }>>([])

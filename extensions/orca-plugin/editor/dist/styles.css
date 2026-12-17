@@ -1851,6 +1851,9 @@ button, input, textarea, select {
   border-bottom: 1px solid var(--line-1);
   flex: 0 0 auto;
 }
+.fd-sheet-tabs .fd-sheet-tablist-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .fd-sheet-body {
   flex: 1;
   min-height: 0;
@@ -1954,6 +1957,40 @@ button, input, textarea, select {
   flex-direction: column;
   gap: 6px;
   margin-top: 4px;
+}
+
+.fd-scratch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+}
+.fd-scratch-row:hover { border-color: var(--line-2); }
+.fd-scratch-main {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.fd-scratch-main:disabled { cursor: default; }
+.fd-scratch-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---------- Toasts ---------- */

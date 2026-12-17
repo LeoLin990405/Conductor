@@ -25,7 +25,7 @@ interface TopBarProps {
   onSelectThread: (id: string) => void
   onNewThread: () => void
   onDeleteThread: (id: string) => void
-  onOpenMemory: (tab?: 'thread' | 'events' | 'memfw') => void
+  onOpenMemory: (tab?: 'thread' | 'artifacts' | 'events' | 'memfw') => void
   showRail: boolean
   onToggleRail: () => void
   refreshing: boolean
