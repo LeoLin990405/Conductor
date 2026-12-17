@@ -153,3 +153,6 @@ data_routing.yaml
 
 # Pending auto-dispatch summaries (legacy cwd default; now under the Conductor state dir)
 /proposed/
+
+!extensions/orca-plugin/editor/dist/
+!extensions/orca-plugin/editor/dist/**
