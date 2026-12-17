@@ -460,13 +460,13 @@ async function loadCandidateBody(id) {
   }
 }
 
-async function decideCandidate(id, decision) {
+async function decideCandidate(id, decision, { overrideTombstone = false } = {}) {
   if (!id || ui.decidingCandId) return
   ui.decidingCandId = id
   render()
   try {
     const reason = (ui.candReasons[id] || '').trim()
-    const res = await rpc('candidates.decide', { id, decision, reason }, 30_000)
+    const res = await rpc('candidates.decide', { id, decision, reason, overrideTombstone }, 30_000)
     if (res?.ok) {
       delete ui.candBodies[id]
       delete ui.candReasons[id]
@@ -476,6 +476,9 @@ async function decideCandidate(id, decision) {
       if (ui.selectedCandId) loadCandidateBody(ui.selectedCandId)
       showToast(decision === 'approve' ? '已写入远端权威库并触发本机同步' : '已拒绝该候选并同步权威库')
     } else {
+      if (res?.tombstoned && ui.candBodies[id]) {
+        ui.candBodies[id].tombstoned = true
+      }
       showToast(`提交失败：${res?.error || '未知错误'}`)
     }
   } catch (err) {
@@ -1145,10 +1148,13 @@ function renderCandidatesView() {
       ? el('div', { className: 'empty-box', style: 'margin:auto', text: '选择左侧待审候选即可在此阅读脱敏全文并一键通过或拒绝。' })
       : el('div', { style: 'display:flex;flex-direction:column;flex:1' }, [
           el('div', { className: 'detail-head' }, [
-            el('div', { className: 'detail-title-row' }, [
-              el('div', { className: 'detail-title', text: selected.title }),
-              el('span', { className: 'pill pill--warn', text: selected.source })
-            ]),
+              el('div', { className: 'detail-title-row' }, [
+                el('div', { className: 'detail-title', text: selected.title }),
+                el('span', { className: 'pill pill--warn', text: selected.source }),
+                (selected.tombstoned || detail?.tombstoned)
+                  ? el('span', { className: 'pill pill--warn', title: 'memfw 0.8.3 检测到正文命中已删除记忆墓碑', text: '墓碑受阻' })
+                  : null
+              ].filter(Boolean)),
             el('div', { className: 'detail-meta mono' }, [
               selected.type ? el('span', { text: selected.type }) : null,
               selected.created ? el('span', { text: `创建 ${fmtDate(selected.created)}` }) : null,
@@ -1178,8 +1184,8 @@ function renderCandidatesView() {
               className: 'btn btn--primary',
               type: 'button',
               disabled: Boolean(ui.decidingCandId),
-              text: deciding ? '提交中…' : '通过入库',
-              onClick: () => decideCandidate(selected.id, 'approve')
+              text: deciding ? '提交中…' : ((selected.tombstoned || detail?.tombstoned) ? '覆盖墓碑并通过' : '通过入库'),
+              onClick: () => decideCandidate(selected.id, 'approve', { overrideTombstone: Boolean(selected.tombstoned || detail?.tombstoned) })
             })
           ])
         ])
@@ -1336,13 +1342,22 @@ function render() {
 
   const pendingTotal = ui.candidates?.stats?.pendingTotal ?? ui.overview?.pendingCounts?.total ?? 0
   const ver = ui.overview?.memfwVersion || 'memfw'
+  const pa = ui.overview?.privacyAudit
+  const privacyPill = pa?.supported
+    ? el('span', {
+        className: `pill ${pa.affectedCount === 0 ? 'pill--ok' : 'pill--warn'} mono`,
+        title: 'memfw 0.8.3 只读隐私审计（检查历史未标注记忆在统一 fail-closed 规则下的远端可见影响）',
+        text: pa.affectedCount === 0 ? '隐私审计 0 影响' : `隐私待核 ${pa.affectedCount}`
+      })
+    : null
 
   const header = el('header', { className: 'mh-header' }, [
     el('div', { className: 'mh-header-left' }, [
       el('span', { className: 'mh-title', text: '记忆全景大屏' }),
       el('span', { className: 'pill pill--ok mono', text: `● ${ver}` }),
+      privacyPill,
       el('span', { className: 'pill', text: 'fleet-vault · 权威记忆库' })
-    ]),
+    ].filter(Boolean)),
     el('div', { className: 'mh-header-right' }, [
       el('div', { className: 'seg' }, [
         el('button', {

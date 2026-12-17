@@ -17,6 +17,7 @@ import fs from 'node:fs'
 import {
   DEFAULT_MEMFW_VAULT,
   addMemfwMemory,
+  auditMemfwPrivacy,
   getMemfwHandoff,
   listMemfwConversations,
   recallHydratedMemories,
@@ -24,7 +25,7 @@ import {
 } from '../worker/memfw-bridge.mjs'
 
 function parseFlags(args) {
-  const out = { pos: [], n: 4, limit: 8, project: '', title: '', body: '', type: 'decision', vault: process.env.SA_MEMFW_VAULT || DEFAULT_MEMFW_VAULT }
+  const out = { pos: [], n: 4, limit: 8, project: '', title: '', body: '', type: 'decision', privacy: '', vault: process.env.SA_MEMFW_VAULT || DEFAULT_MEMFW_VAULT }
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]
     if (a === '--') {
@@ -41,6 +42,7 @@ function parseFlags(args) {
     else if (a === '--title' || a === '-t') out.title = args[++i] || ''
     else if (a === '--body' || a === '-b') out.body = args[++i] || ''
     else if (a === '--type') out.type = args[++i] || 'decision'
+    else if (a === '--privacy') out.privacy = args[++i] || ''
     else if (a === '-r' || a === '--vault') out.vault = args[++i] || out.vault
     else out.pos.push(a)
   }
@@ -114,10 +116,24 @@ async function main() {
     return
   }
 
+  if (sub === 'privacy-audit' || sub === 'audit') {
+    const res = await auditMemfwPrivacy({ vaultRoot: opts.vault })
+    if (!res.ok) {
+      console.error(`[sa-mem] error: ${res.error}`)
+      process.exit(1)
+    }
+    if (!res.supported) {
+      console.log('当前 memfw 版本不支持 privacy audit（需 >= 0.8.3）。')
+      return
+    }
+    console.log(JSON.stringify({ affectedCount: res.affectedCount, entries: res.entries }, null, 2))
+    return
+  }
+
   if (sub === 'propose') {
     const title = opts.title || opts.pos[0] || ''
     const body = opts.body || opts.pos.slice(1).join(' ')
-    const check = await addMemfwMemory({ title, body, type: opts.type, vaultRoot: opts.vault, dryRun: true })
+    const check = await addMemfwMemory({ title, body, type: opts.type, privacy: opts.privacy, vaultRoot: opts.vault, dryRun: true })
     if (!check.ok) {
       console.error(`[sa-mem] proposal rejected: ${check.error}`)
       process.exit(1)

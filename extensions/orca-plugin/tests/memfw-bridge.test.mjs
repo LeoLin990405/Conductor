@@ -6,6 +6,8 @@ import path from 'node:path'
 
 import {
   addMemfwMemory,
+  auditMemfwPrivacy,
+  classifyMemfwError,
   extractCleanConversationTitle,
   getMemfwHandoff,
   isReadableProjectName,
@@ -313,4 +315,64 @@ test('v5.0 supervisor-chat closes full memfw loop: recall hydrate -> save -> han
     mgr.stop()
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
+})
+
+test('memfw 0.8.3: classifyMemfwError, addMemfwMemory --privacy & tombstoned refusal, and auditMemfwPrivacy', async () => {
+  // 1. Structured 0.8.3 error classification
+  const tomb = classifyMemfwError('{"error": "tombstoned", "status": "tombstoned"}')
+  assert.equal(tomb.errorCode, 'tombstoned')
+  assert.equal(tomb.tombstoned, true)
+
+  const unreadable = classifyMemfwError('error: vault_unreadable')
+  assert.equal(unreadable.errorCode, 'vault_unreadable')
+
+  const cfgErr = classifyMemfwError('config_error: privacy.missing_default_unified must be bool')
+  assert.equal(cfgErr.errorCode, 'config_error')
+
+  // 2. addMemfwMemory passes --privacy and detects tombstoned refusal
+  const seenArgs = []
+  const okAdd = await addMemfwMemory({
+    title: 'Explicit privacy decision',
+    body: 'Always tag shared architecture decisions explicitly.',
+    type: 'decision',
+    privacy: 'shared',
+    execRunner: async (_bin, args) => {
+      seenArgs.push(args)
+      return { stdout: 'Added memory abc123def456' }
+    }
+  })
+  assert.equal(okAdd.ok, true)
+  assert.equal(okAdd.privacy, 'shared')
+  assert.ok(seenArgs[0].includes('--privacy'))
+  assert.equal(seenArgs[0][seenArgs[0].indexOf('--privacy') + 1], 'shared')
+
+  const blockedAdd = await addMemfwMemory({
+    title: 'Deleted memory content',
+    body: 'Previously deleted secret decision text.',
+    execRunner: async () => {
+      return { stdout: '{"error": "tombstoned", "status": "tombstoned"}' }
+    }
+  })
+  assert.equal(blockedAdd.ok, false)
+  assert.equal(blockedAdd.tombstoned, true)
+  assert.equal(blockedAdd.errorCode, 'tombstoned')
+
+  // 3. auditMemfwPrivacy parses 0.8.3 JSON counts & degrades gracefully on older versions
+  const auditOk = await auditMemfwPrivacy({
+    execRunner: async (_bin, args) => {
+      assert.deepEqual(args.slice(0, 2), ['privacy', 'audit'])
+      return { stdout: JSON.stringify({ entries: { cli_recall: 0, fleet_recall: 2 } }) }
+    }
+  })
+  assert.equal(auditOk.ok, true)
+  assert.equal(auditOk.supported, true)
+  assert.equal(auditOk.affectedCount, 2)
+
+  const auditOld = await auditMemfwPrivacy({
+    execRunner: async () => {
+      throw new Error('No such command "audit"')
+    }
+  })
+  assert.equal(auditOld.ok, true)
+  assert.equal(auditOld.supported, false)
 })

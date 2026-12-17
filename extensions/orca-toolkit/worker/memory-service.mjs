@@ -146,15 +146,34 @@ async function runJsonCommand(bin, args, timeout = 12_000) {
   }
 }
 
+export async function fetchPrivacyAudit(vaultRoot = DEFAULT_VAULT_ROOT, { runner = runJsonCommand } = {}) {
+  const { memfwBin } = resolveMemfwBinaries()
+  const res = await runner(memfwBin, ['privacy', 'audit', '-r', vaultRoot, '--json'], 6000)
+  if (!res.ok) {
+    if (/no such command|unknown command|unrecognized/i.test(String(res.error || ''))) {
+      return { supported: false, affectedCount: 0, entries: null }
+    }
+    return { supported: true, affectedCount: null, entries: null, error: res.error || 'privacy audit failed' }
+  }
+  const entries = res.data?.entries && typeof res.data.entries === 'object' ? res.data.entries : {}
+  const counts = Object.values(entries).map((v) => Number(v) || 0)
+  return {
+    supported: true,
+    affectedCount: counts.length > 0 ? Math.max(...counts) : 0,
+    entries
+  }
+}
+
 export async function fetchOverview(vaultRoot = DEFAULT_VAULT_ROOT) {
   const { memfwBin } = resolveMemfwBinaries()
-  const [orcaIdx, memStatus, convStatus, verOut] = await Promise.all([
+  const [orcaIdx, memStatus, convStatus, verOut, privacyAudit] = await Promise.all([
     runJsonCommand(ORCA_BIN, ['search', '--index-status', '--json'], 8000),
     runJsonCommand(memfwBin, ['status', '-r', vaultRoot, '--json'], 8000),
     runJsonCommand(memfwBin, ['conversations', 'status', '-r', vaultRoot], 8000),
     execFileAsync(memfwBin, ['--version'], { timeout: 4000 })
       .then((r) => (r.stdout || r.stderr || '').trim())
-      .catch(() => '')
+      .catch(() => ''),
+    fetchPrivacyAudit(vaultRoot).catch(() => ({ supported: false, affectedCount: 0, entries: null }))
   ])
 
   const pendingCounts = { total: 0, remember: 0, nightly: 0, imports: 0 }
@@ -212,6 +231,7 @@ export async function fetchOverview(vaultRoot = DEFAULT_VAULT_ROOT) {
     vaultRoot,
     memfwVersion: verOut || null,
     memfwBin,
+    privacyAudit: privacyAudit || null,
     orcaIndex: orcaIdx.ok ? orcaIdx.data?.result || null : null,
     memfwStatus: memStatus.ok ? memStatus.data : null,
     convStatus: convStatus.ok ? convStatus.data : null,

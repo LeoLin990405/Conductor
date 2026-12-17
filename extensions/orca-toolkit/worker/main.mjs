@@ -809,7 +809,8 @@ export default async function activate(orca) {
 
   orca.panels.handle('candidates.decide', async (input) => {
     const res = await decideHa500Candidate(input?.id || '', input?.decision || '', {
-      reason: input?.reason || ''
+      reason: input?.reason || '',
+      overrideTombstone: Boolean(input?.overrideTombstone)
     })
     if (res.ok) {
       const refreshed = await listHa500Candidates({ limit: 120 })

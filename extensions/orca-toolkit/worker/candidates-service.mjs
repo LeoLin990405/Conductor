@@ -135,7 +135,8 @@ export async function listHa500Candidates({
         type: String(item.type || ''),
         description: String(item.description || ''),
         created: String(item.created || ''),
-        bytes: Number(item.bytes || 0)
+        bytes: Number(item.bytes || 0),
+        tombstoned: Boolean(item.tombstoned)
       })),
       stats: {
         pendingRemember: Number(statsData?.pending_remember ?? 0),
@@ -193,6 +194,7 @@ export async function showHa500Candidate(
       title: String(data?.title || validId),
       file: String(data?.file || ''),
       outer: data?.outer && typeof data.outer === 'object' ? data.outer : {},
+      tombstoned: Boolean(data?.tombstoned || data?.outer?.tombstoned),
       body: redactedBody,
       bytes: Number(data?.bytes || rawBody.length)
     }
@@ -214,6 +216,7 @@ export async function decideHa500Candidate(
   decision,
   {
     reason = '',
+    overrideTombstone = false,
     host = null,
     cliPath = DEFAULT_CANDIDATES_CLI,
     sshRunner = defaultSshRunner,
@@ -237,27 +240,50 @@ export async function decideHa500Candidate(
   if (cleanReason) {
     parts.push('--reason', shellQuote(cleanReason))
   }
+  if (overrideTombstone && cleanDecision === 'approve') {
+    parts.push('--override-tombstone')
+  }
   parts.push('--json')
   const decideCmd = parts.join(' ')
 
   try {
     const out = await sshRunner(targetHost, decideCmd, { timeoutMs: 20_000 })
     const result = parseJsonStrict(out.stdout, 'fleet-candidates decide')
+    const errCode = String(result?.error || result?.status || '').toLowerCase()
+    const tombstoned = errCode === 'tombstoned' || Boolean(result?.tombstoned)
+    if (tombstoned && result?.ok === false) {
+      return {
+        ok: false,
+        id: validId,
+        decision: cleanDecision,
+        tombstoned: true,
+        errorCode: 'tombstoned',
+        error: '该候选正文命中已删除记忆的墓碑保护（memfw 0.8.3 阻止自动复写）；如确认需要恢复，请使用「覆盖墓碑并批准」',
+        result
+      }
+    }
     const syncTriggered = Boolean(syncTrigger?.())
     return {
       ok: result?.ok !== false,
       id: validId,
       decision: cleanDecision,
       reason: cleanReason,
+      overrideTombstone: Boolean(overrideTombstone),
       result,
       syncTriggered
     }
   } catch (err) {
+    const raw = String(err?.stderr || err?.message || err)
+    const tombstoned = /\btombstoned\b/i.test(raw)
     return {
       ok: false,
       id: validId,
       decision: cleanDecision,
-      error: `写入远端审阅决定失败：${String(err?.message || err).slice(0, 240)}`
+      tombstoned,
+      errorCode: tombstoned ? 'tombstoned' : null,
+      error: tombstoned
+        ? '该候选正文命中已删除记忆的墓碑保护（memfw 0.8.3）；如确认恢复请使用「覆盖墓碑并批准」'
+        : `写入远端审阅决定失败：${raw.slice(0, 240)}`
     }
   }
 }

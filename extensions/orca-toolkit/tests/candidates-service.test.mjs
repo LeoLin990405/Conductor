@@ -8,6 +8,7 @@ import {
   showHa500Candidate,
   validateCandidateId
 } from '../worker/candidates-service.mjs'
+import { fetchPrivacyAudit } from '../worker/memory-service.mjs'
 
 test('candidates-service: shellQuote and validateCandidateId block traversal and injection', () => {
   assert.equal(shellQuote("it's safe"), "'it'\\''s safe'")
@@ -98,4 +99,40 @@ test('candidates-service: list, show (with redaction), and decide invoke allowli
   // Invalid decision rejected before SSH
   const badRes = await decideHa500Candidate('cand-1', 'delete_all', { host: 'nas', sshRunner: mockSsh })
   assert.equal(badRes.ok, false)
+})
+
+test('memfw 0.8.3: candidates-service handles tombstoned refusal, --override-tombstone, and fetchPrivacyAudit', async () => {
+  const cmds = []
+  const mockSsh = async (_host, cmd) => {
+    cmds.push(cmd)
+    if (cmd.includes('--override-tombstone')) {
+      return { stdout: JSON.stringify({ ok: true, id: 'cand-tomb', decision: 'approve', overridden: true }) }
+    }
+    return { stdout: JSON.stringify({ ok: false, error: 'tombstoned', status: 'tombstoned' }) }
+  }
+
+  const blocked = await decideHa500Candidate('cand-tomb', 'approve', {
+    host: 'nas',
+    sshRunner: mockSsh,
+    syncTrigger: () => false
+  })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.tombstoned, true)
+  assert.equal(blocked.errorCode, 'tombstoned')
+
+  const overridden = await decideHa500Candidate('cand-tomb', 'approve', {
+    host: 'nas',
+    overrideTombstone: true,
+    sshRunner: mockSsh,
+    syncTrigger: () => true
+  })
+  assert.equal(overridden.ok, true)
+  assert.equal(overridden.overrideTombstone, true)
+  assert.match(cmds[1], /--override-tombstone/)
+
+  const audit = await fetchPrivacyAudit('/tmp/vault', {
+    runner: async () => ({ ok: true, data: { entries: { cli_recall: 0, fleet_recall: 0 } } })
+  })
+  assert.equal(audit.supported, true)
+  assert.equal(audit.affectedCount, 0)
 })
