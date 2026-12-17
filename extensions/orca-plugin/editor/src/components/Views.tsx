@@ -1,8 +1,18 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ArrowUpRight, FolderGit2, Loader2, ShieldAlert } from 'lucide-react'
 import { formatElapsed, formatRelativeTime } from '../../../ui-shared/ipc'
 import { AgentBadge } from '../../../ui-shared/VendorIcon'
 import { SupervisorSnapshot, ThreadSummary } from '../lib/types'
+
+function LiveElapsed({ startedAt }: { startedAt?: number | null }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!startedAt) return
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [startedAt])
+  return <span className="fd-subtle-meta mono tnum">{formatElapsed(Math.max(0, now - Number(startedAt || now)))}</span>
+}
 
 export function OverviewView({
   snap,
@@ -87,7 +97,7 @@ export function OverviewView({
                     </div>
                   </div>
                   <AgentBadge agentId={w.agentId} agentLabel={w.agentLabel} vendor={w.vendor} size={12} />
-                  <span className="fd-subtle-meta mono tnum">{formatElapsed(Date.now() - Number(w.startedAt || Date.now()))}</span>
+                  <LiveElapsed startedAt={w.startedAt} />
                 </button>
               ))}
               {activeWorkers.length === 0 &&

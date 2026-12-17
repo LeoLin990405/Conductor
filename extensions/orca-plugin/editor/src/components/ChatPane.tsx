@@ -51,6 +51,7 @@ interface ChatPaneProps {
   onQuickPrompt: (text: string) => void
   onFocusTask: (params: { msgId?: string | null; pillKey?: string | null; jobId?: string | null; tab?: 'trace' | 'files' | 'raw' }) => void
   onAnswerAttention: (answer: string, saveToMemfw: boolean) => void
+  onDismissAttention?: (msgId?: string | null) => void
   onConfirmDispatch: (items: any[], rememberRole: boolean) => void
   onRejectDispatch: (reason: string) => void
   onSaveToMemfw: (msg: ChatMessage) => void
@@ -142,11 +143,13 @@ function TaskChip({
 function AttentionCard({
   attention,
   answering,
-  onSubmit
+  onSubmit,
+  onDismiss
 }: {
   attention: AttentionPayload
   answering: boolean
   onSubmit: (answer: string, saveToMemfw: boolean) => void
+  onDismiss?: () => void
 }) {
   const [custom, setCustom] = useState('')
   const [saveMem, setSaveMem] = useState(false)
@@ -212,10 +215,17 @@ function AttentionCard({
               {answering ? '提交中…' : '拍板执行'}
             </button>
           </div>
-          <label className="fd-check-label">
-            <input type="checkbox" checked={saveMem} onChange={(e) => setSaveMem(e.target.checked)} />
-            <span>同时沉淀此决定到 memfw 长期记忆</span>
-          </label>
+          <div className="fd-dispatch-foot">
+            <label className="fd-check-label">
+              <input type="checkbox" checked={saveMem} onChange={(e) => setSaveMem(e.target.checked)} />
+              <span>同时沉淀此决定到 memfw 长期记忆</span>
+            </label>
+            {onDismiss && (
+              <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={answering} onClick={onDismiss}>
+                跳过此拍板
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -365,6 +375,7 @@ export function ChatPane({
   onQuickPrompt,
   onFocusTask,
   onAnswerAttention,
+  onDismissAttention,
   onConfirmDispatch,
   onRejectDispatch,
   onSaveToMemfw,
@@ -426,13 +437,26 @@ export function ChatPane({
             <span className="fd-status-pill tone-danger">需你拍板</span>
             <span className="fd-pinned-q">{pendingAtt.attention.question}</span>
           </div>
-          <button
-            type="button"
-            className="fd-btn-primary fd-btn-xs"
-            onClick={() => scrollToMessage(pendingAtt.msgId)}
-          >
-            定位拍板卡
-          </button>
+          <div className="fd-row-gap">
+            {onDismissAttention && (
+              <button
+                type="button"
+                className="fd-btn-ghost fd-btn-xs"
+                disabled={answering}
+                onClick={() => onDismissAttention(pendingAtt.msgId)}
+                title="标记此旧拍板为已跳过，不再置顶提醒"
+              >
+                跳过
+              </button>
+            )}
+            <button
+              type="button"
+              className="fd-btn-primary fd-btn-xs"
+              onClick={() => scrollToMessage(pendingAtt.msgId)}
+            >
+              定位拍板卡
+            </button>
+          </div>
         </div>
       )}
 
@@ -569,6 +593,7 @@ export function ChatPane({
                         attention={msg.attention}
                         answering={answering}
                         onSubmit={onAnswerAttention}
+                        onDismiss={onDismissAttention ? () => onDismissAttention(msg.id) : undefined}
                       />
                     )}
 

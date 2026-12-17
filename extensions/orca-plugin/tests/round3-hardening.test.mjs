@@ -21,7 +21,7 @@ import {
   extractReadableOutput,
   parseStructuredCliEvent
 } from '../worker/headless-runner.mjs'
-import { classifyFailureKind } from '../worker/routing-learner.mjs'
+import { classifyFailureKind, pruneInfraPollutedExperience, sanitizeExperienceModel } from '../worker/routing-learner.mjs'
 import {
   MAX_TRANSPORT_SNAPSHOT_BYTES,
   createSupervisorChatManager,
@@ -413,4 +413,78 @@ test('appendThreadEvent O(1) sequence cache maintains strictly monotonic sequenc
     read.events.map((e) => e.seq),
     [1, 2, 3]
   )
+})
+
+test('sanitizeExperienceModel & pruneInfraPollutedExperience strip ·默认 suffixes from experience rows', () => {
+  assert.equal(sanitizeExperienceModel('grok-4.7·默认'), 'grok-4.7')
+  assert.equal(sanitizeExperienceModel('gpt-6.3-astra • 默认'), 'gpt-6.3-astra')
+  assert.equal(sanitizeExperienceModel('opus'), 'opus')
+
+  const tmpDir = makeTmpDir('exp-norm-')
+  const ledgerPath = path.join(tmpDir, 'routing-experience.jsonl')
+  fs.writeFileSync(
+    ledgerPath,
+    [
+      JSON.stringify({ id: 'ep1', role: 'research', agentId: 'grok', model: 'grok-4.7·默认', ok: true }),
+      JSON.stringify({ id: 'ep2', role: 'review', agentId: 'codex', model: 'gpt-6.3-astra·默认', ok: true }),
+      JSON.stringify({ id: 'ep3', role: 'implement', agentId: 'claude', model: 'opus', ok: true })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+  const res = pruneInfraPollutedExperience({ ledgerPath })
+  assert.equal(res.ok, true)
+  assert.equal(res.removed, 0)
+  assert.equal(res.normalized, 2)
+  const rows = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.deepEqual(
+    rows.map((r) => r.model),
+    ['grok-4.7', 'gpt-6.3-astra', 'opus']
+  )
+})
+
+test('dismissAttention clears pending needs_answer without starting a new turn & deleteThread cleans workspace dir', async () => {
+  const tmpDir = makeTmpDir('sup-r4-')
+  const storePath = path.join(tmpDir, 'super-threads.json')
+  const threadsBaseDir = path.join(tmpDir, 'threads')
+  let fetchCalls = 0
+  const mgr = createSupervisorChatManager({
+    storePath,
+    threadsBaseDir,
+    asyncWorkers: true,
+    superAgent: {
+      getSnapshot: () => ({
+        roster: [],
+        worktrees: [{ id: 'wt1', name: 'demo', branch: 'main', path: tmpDir, isMain: true }],
+        policy: { confirmBeforeDispatch: 'off' }
+      })
+    },
+    fetchImpl: async () => {
+      fetchCalls += 1
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ action: 'ask', question: '是否先核对基线？', options: ['是', '否'] }) } }]
+        })
+      }
+    }
+  })
+
+  const sent = await mgr.sendMessage({ text: '帮我确认一下', worktreeSelector: 'id:wt1' })
+  await new Promise((r) => setTimeout(r, 80))
+  const snapBefore = mgr.getSnapshot(sent.threadId)
+  assert.equal(snapBefore.activeThread.stage.code, 'needs_answer')
+  const callsBeforeDismiss = fetchCalls
+
+  const dismissed = mgr.dismissAttention({ threadId: sent.threadId })
+  assert.equal(dismissed.ok, true)
+  assert.equal(dismissed.snapshot.activeThread.stage.code, 'idle')
+  assert.equal(dismissed.snapshot.activeThread.pendingAttention, null)
+  assert.equal(fetchCalls, callsBeforeDismiss)
+
+  // Verify thread workspace folder exists, then deleteThread cleans it up safely
+  const wsDir = path.join(threadsBaseDir, sent.threadId)
+  assert.equal(fs.existsSync(wsDir), true)
+  mgr.deleteThread(sent.threadId)
+  assert.equal(fs.existsSync(wsDir), false)
+  mgr.stop()
 })

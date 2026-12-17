@@ -34,6 +34,7 @@ export function MemorySheet({
   const [worktreeOnly, setWorktreeOnly] = useState(false)
   const [memfwHealth, setMemfwHealth] = useState<any>(null)
   const [memfwQuery, setMemfwQuery] = useState('')
+  const [memfwSearchedQuery, setMemfwSearchedQuery] = useState('')
   const [memfwResults, setMemfwResults] = useState<any[]>([])
   const [memfwRetrievalHealth, setMemfwRetrievalHealth] = useState<any>(null)
   const [memfwLoading, setMemfwLoading] = useState(false)
@@ -80,9 +81,12 @@ export function MemorySheet({
       ])
       if (hRes) setMemfwHealth(hRes)
       if (q.trim()) {
+        setMemfwSearchedQuery(q.trim())
         setMemfwResults(sRes?.items || [])
         setMemfwRetrievalHealth(sRes?.retrievalHealth || null)
         if (sRes?.error) onToast(`检索告警：${sRes.error}`)
+      } else {
+        setMemfwSearchedQuery('')
       }
       if (Array.isArray(cRes?.sessions)) setHandoffList(cRes.sessions)
     } catch (err: any) {
@@ -351,6 +355,10 @@ export function MemorySheet({
                   )}
 
                   {selectedMemLoading && <div className="fd-inspector-empty">正在读取记忆正文与关联边…</div>}
+
+                  {!memfwLoading && memfwSearchedQuery && memfwResults.length === 0 && (
+                    <div className="fd-inspector-empty">未找到与 “{memfwSearchedQuery}” 匹配的长期记忆，可尝试更短的关键词。</div>
+                  )}
 
                   {memfwResults.length > 0 && (
                     <div className="fd-memfw-list">

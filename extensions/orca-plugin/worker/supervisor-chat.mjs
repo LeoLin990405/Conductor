@@ -257,11 +257,34 @@ function loadThreadsSync(storePath) {
   return []
 }
 
+function compactThreadsForDisk(threads) {
+  return threads.slice(0, 30).map((t) => {
+    if (!t || !Array.isArray(t.messages)) return t
+    return {
+      ...t,
+      messages: t.messages.map((m) => {
+        if (!m || !Array.isArray(m.delegations) || m.delegations.length === 0) return m
+        return {
+          ...m,
+          delegations: m.delegations.map((d) => {
+            if (!d || d.status === 'working') return d
+            // When full log is already persisted on disk, keep a crisp 1200-char inline preview in super-threads.json
+            if (d.logPath && typeof d.output === 'string' && d.output.length > 1200) {
+              return { ...d, output: d.output.slice(0, 1200) }
+            }
+            return d
+          })
+        }
+      })
+    }
+  })
+}
+
 function saveThreadsSync(threads, storePath) {
   fs.mkdirSync(path.dirname(storePath), { recursive: true })
-  const trimmed = threads.slice(0, 30)
+  const compact = compactThreadsForDisk(threads)
   const tmp = `${storePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
+  fs.writeFileSync(tmp, `${JSON.stringify(compact)}\n`, { encoding: 'utf8', mode: 0o600 })
   fs.chmodSync(tmp, 0o600)
   fs.renameSync(tmp, storePath)
 }
@@ -3541,6 +3564,8 @@ export function createSupervisorChatManager({
               const cmdSpec = parseSaWorkerCommandSpec(act.command)
               const expRepo = worktreeInfo.remoteRepoName || worktreeInfo.folderName || ''
               const testsPassed = Boolean(res.ok && detectVerifiedTestPass(pill.output))
+              // Do NOT penalize the backup rescue agent with `failover: true` when it cleanly rescued a broken primary vendor!
+              const rescuedPrimary = Boolean(res.ok && finalWorkerMeta?.failoverFromAgentId && finalWorkerMeta.failoverFromAgentId !== pill.agentId)
               recordRoutingExperience(
                 {
                   repo: expRepo,
@@ -3553,7 +3578,8 @@ export function createSupervisorChatManager({
                   context: pill.contextPreset || cmdSpec?.context || 'auto',
                   ok: Boolean(res.ok),
                   errorText: pill.error || (!res.ok ? pill.output : ''),
-                  failover: Boolean(pill.failoverNote),
+                  failover: Boolean(pill.failoverNote) && !rescuedPrimary,
+                  rescuedFailover: rescuedPrimary,
                   reviewVerdict: pill.reviewVerdict || null,
                   testsPassed,
                   hasDiff: Boolean(assistantMsg.diffStat),
@@ -4271,6 +4297,42 @@ export function createSupervisorChatManager({
     return sendMessage({ threadId, text: clean, brainId, targetHost })
   }
 
+  /**
+   * Dismiss/skip an unanswered decision card without triggering a new Brain turn,
+   * clearing stale `needs_answer` banners while keeping full audit history.
+   */
+  function dismissAttention({ threadId = null, msgId = null, reason = '' } = {}) {
+    const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
+    if (!th) return { ok: false, error: '未找到对应对话线程' }
+    const targetMsg =
+      (msgId ? (th.messages || []).find((m) => m?.id === msgId && m.attention && !m.attention.answeredAt) : null) ||
+      [...(th.messages || [])].reverse().find((m) => m?.role === 'assistant' && m.attention && !m.attention.answeredAt) ||
+      null
+    if (!targetMsg || !targetMsg.attention) {
+      return { ok: true, alreadySettled: true, snapshot: getSnapshot(th.id) }
+    }
+    const label = String(reason || '').trim() || '（用户已跳过此拍板）'
+    targetMsg.attention.answeredAt = Date.now()
+    targetMsg.attention.answer = label
+    targetMsg.attention.dismissed = true
+    if (targetMsg.status === 'awaiting_answer') {
+      targetMsg.status = 'done'
+    }
+    th.updatedAt = Date.now()
+    recordThreadEvent(th.id, {
+      turnId: targetMsg.id,
+      worktreePath: targetMsg.worktreePath || th.worktreePath || null,
+      worktreeName: targetMsg.worktreeName || th.worktreeName || '',
+      type: 'attention.dismissed',
+      payload: {
+        question: String(targetMsg.attention.question || '').slice(0, 260),
+        reason: label.slice(0, 160)
+      }
+    })
+    persistAndNotify()
+    return { ok: true, threadId: th.id, msgId: targetMsg.id, snapshot: getSnapshot(th.id) }
+  }
+
   async function getMemfwHealthInfo() {
     return bridge.health({ vaultRoot: memfwVaultRoot })
   }
@@ -4620,6 +4682,19 @@ export function createSupervisorChatManager({
       activeJobs.delete(job.id)
     }
     threads = threads.filter((t) => t.id !== threadId)
+    // Safely remove deleted thread's isolated workspace folder (memory/events/scratch) so orphans don't pile up
+    const safeTid = String(threadId || '').trim()
+    if (/^st_[a-zA-Z0-9_-]{4,60}$/.test(safeTid) && threadsBaseDir) {
+      try {
+        const baseAbs = path.resolve(threadsBaseDir)
+        const targetDir = path.resolve(baseAbs, safeTid)
+        if (targetDir.startsWith(`${baseAbs}${path.sep}`) && fs.existsSync(targetDir)) {
+          fs.rmSync(targetDir, { recursive: true, force: true })
+        }
+      } catch {
+        // fail-open on disk cleanup
+      }
+    }
     ensureDefaultThread()
     persistAndNotify()
     return { ok: true, snapshot: getSnapshot() }
@@ -4653,6 +4728,7 @@ export function createSupervisorChatManager({
     probeFleet,
     sendMessage,
     answerAttention,
+    dismissAttention,
     confirmDispatch,
     rejectDispatch,
     distillExperience,

@@ -526,6 +526,23 @@ export default function App() {
     }
   }
 
+  const handleDismissAttention = async (msgId?: string | null) => {
+    setAnswering(true)
+    try {
+      const res = await callWorker(
+        'supervisor.dismissAttention',
+        { threadId: activeThreadId, msgId: msgId || null },
+        10000
+      )
+      if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+      toast('已跳过该拍板项')
+    } catch (err: any) {
+      toast(`跳过失败：${err?.message || err}`)
+    } finally {
+      setAnswering(false)
+    }
+  }
+
   const handleConfirmDispatch = async (items: any[], rememberRole: boolean) => {
     setConfirmingDispatch(true)
     try {
@@ -664,6 +681,7 @@ export default function App() {
                   onQuickPrompt={(txt) => sendMessage(txt)}
                   onFocusTask={handleFocusTask}
                   onAnswerAttention={handleAnswerAttention}
+                  onDismissAttention={handleDismissAttention}
                   onConfirmDispatch={handleConfirmDispatch}
                   onRejectDispatch={handleRejectDispatch}
                   onSaveToMemfw={handleSaveToMemfw}

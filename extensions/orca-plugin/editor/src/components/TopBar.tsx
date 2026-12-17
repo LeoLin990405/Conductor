@@ -207,7 +207,7 @@ export function TopBar({
           type="button"
           className={`fd-btn-ghost fd-btn-sm${showRail ? ' is-active' : ''}`}
           onClick={onToggleRail}
-          title="展开 / 收起右侧任务与额度侧栏"
+          title="展开 / 收起右侧任务与额度侧栏 (⌘.) · 搜日志 (⌘K)"
         >
           {activeJobsCount > 0 ? (
             <span className="fd-live-dot tone-warn is-pulse" />

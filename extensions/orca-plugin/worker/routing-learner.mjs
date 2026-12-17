@@ -58,6 +58,19 @@ function cleanToken(val, maxLen = 64) {
   return s.replace(/[\r\n\t]+/g, ' ').slice(0, maxLen)
 }
 
+/**
+ * Strip UI display suffixes like `·默认` / `•默认` from model identifiers before
+ * persisting or comparing against live CLI model allowlists.
+ */
+export function sanitizeExperienceModel(val, maxLen = 96) {
+  return cleanToken(
+    String(val || '')
+      .replace(/[·•\s]*默认$/u, '')
+      .trim(),
+    maxLen
+  )
+}
+
 function makeRuleId() {
   return `rule_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`
 }
@@ -257,13 +270,14 @@ export function recordRoutingExperience(entry, { ledgerPath = DEFAULT_EXPERIENCE
     role,
     agentId,
     vendor: cleanToken(entry.vendor, 32),
-    model: cleanToken(entry.model, 96),
+    model: sanitizeExperienceModel(entry.model, 96),
     mode: cleanToken(entry.mode, 16),
     effort: cleanToken(entry.effort, 16),
     context: cleanToken(entry.context, 24),
     verifierStatus,
     ok: Boolean(entry.ok),
     failover: Boolean(entry.failover),
+    rescuedFailover: Boolean(entry.rescuedFailover),
     reviewVerdict,
     hasDiff: Boolean(entry.hasDiff),
     elapsedMs: Math.max(0, Math.round(Number(entry.elapsedMs) || 0)),
@@ -273,7 +287,7 @@ export function recordRoutingExperience(entry, { ledgerPath = DEFAULT_EXPERIENCE
       entry.baselinePick && typeof entry.baselinePick === 'object' && entry.baselinePick.agentId
         ? {
             agentId: cleanToken(entry.baselinePick.agentId, 48),
-            model: cleanToken(entry.baselinePick.model, 96)
+            model: sanitizeExperienceModel(entry.baselinePick.model, 96)
           }
         : null,
     decisionScore:
@@ -290,7 +304,7 @@ export function recordRoutingExperience(entry, { ledgerPath = DEFAULT_EXPERIENCE
       entry.shadowPick && typeof entry.shadowPick === 'object' && entry.shadowPick.agentId
         ? {
             agentId: cleanToken(entry.shadowPick.agentId, 48),
-            model: cleanToken(entry.shadowPick.model, 96),
+            model: sanitizeExperienceModel(entry.shadowPick.model, 96),
             source: cleanToken(entry.shadowPick.source, 32),
             confidence: Number.isFinite(Number(entry.shadowPick.confidence))
               ? Number(Number(entry.shadowPick.confidence).toFixed(3))
@@ -376,7 +390,7 @@ export function attachReviewOutcomeToLastImplement({
 
 export function pruneInfraPollutedExperience({ ledgerPath = DEFAULT_EXPERIENCE_PATH } = {}) {
   try {
-    if (!fs.existsSync(ledgerPath)) return { ok: true, removed: 0, kept: 0 }
+    if (!fs.existsSync(ledgerPath)) return { ok: true, removed: 0, normalized: 0, kept: 0 }
     const rawLines = fs
       .readFileSync(ledgerPath, 'utf8')
       .split(/\r?\n/)
@@ -384,6 +398,7 @@ export function pruneInfraPollutedExperience({ ledgerPath = DEFAULT_EXPERIENCE_P
       .filter(Boolean)
     const keptLines = []
     let removed = 0
+    let normalized = 0
     for (const line of rawLines) {
       try {
         const obj = JSON.parse(line)
@@ -394,17 +409,30 @@ export function pruneInfraPollutedExperience({ ledgerPath = DEFAULT_EXPERIENCE_P
           removed += 1
           continue
         }
-        keptLines.push(line)
+        let dirty = false
+        if (typeof obj?.model === 'string') {
+          const cleanM = sanitizeExperienceModel(obj.model, 96)
+          if (cleanM !== obj.model) {
+            obj.model = cleanM
+            dirty = true
+          }
+        }
+        if (dirty) {
+          normalized += 1
+          keptLines.push(JSON.stringify(obj))
+        } else {
+          keptLines.push(line)
+        }
       } catch {
         removed += 1
       }
     }
-    if (removed > 0) {
+    if (removed > 0 || normalized > 0) {
       writeFileAtomic0600(ledgerPath, keptLines.length > 0 ? `${keptLines.join('\n')}\n` : '')
     }
-    return { ok: true, removed, kept: keptLines.length }
+    return { ok: true, removed, normalized, kept: keptLines.length }
   } catch (err) {
-    return { ok: false, removed: 0, kept: 0, error: String(err?.message || err) }
+    return { ok: false, removed: 0, normalized: 0, kept: 0, error: String(err?.message || err) }
   }
 }
 
@@ -421,6 +449,9 @@ export function loadRoutingExperience({ ledgerPath = DEFAULT_EXPERIENCE_PATH, li
       try {
         const obj = JSON.parse(line)
         if (obj && typeof obj === 'object' && obj.agentId && obj.role) {
+          if (typeof obj.model === 'string') {
+            obj.model = sanitizeExperienceModel(obj.model, 96)
+          }
           // Backfill verifierStatus for pre-v5.3.0 ledger records
           if (!obj.verifierStatus) {
             obj.verifierStatus = classifyVerifierStatus({

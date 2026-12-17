@@ -571,6 +571,16 @@ export function createWorkerRuntime(orca, options = {}) {
     )
 
     trackDisposable(
+      orca.panels.handle('supervisor.dismissAttention', async (input) =>
+        supervisorChat.dismissAttention({
+          threadId: input?.threadId || null,
+          msgId: input?.msgId || null,
+          reason: input?.reason || ''
+        })
+      )
+    )
+
+    trackDisposable(
       orca.panels.handle('supervisor.memfwHealth', async () => supervisorChat.getMemfwHealthInfo())
     )
 
