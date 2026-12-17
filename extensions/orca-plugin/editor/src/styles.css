@@ -1607,6 +1607,71 @@
 .fd-event-type { color: var(--accent); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
 .fd-event-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-1); }
 
+/* memfw 0.8.3 health, reader & cards */
+.fd-memfw-health {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+}
+.fd-memfw-rh-note {
+  font-size: 11px;
+  color: var(--warn);
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+}
+.fd-memfw-clickable {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.fd-memfw-clickable:hover { border-color: var(--accent); background: var(--bg-surface); }
+.fd-memfw-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.fd-memfw-item-foot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.fd-memfw-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fd-memfw-detail-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-1);
+  line-height: 1.4;
+}
+.fd-memfw-detail-body {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+  font-size: 12.5px;
+}
+.fd-memfw-related {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
 /* ---------- Toasts ---------- */
 .fd-toast-stack {
   position: fixed;

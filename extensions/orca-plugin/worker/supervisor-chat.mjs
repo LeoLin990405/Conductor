@@ -86,6 +86,8 @@ import {
   DEFAULT_MEMFW_VAULT,
   addMemfwMemory,
   getMemfwHandoff,
+  getMemfwHealth,
+  getRelatedMemfwMemories,
   listMemfwConversations,
   recallHydratedMemories,
   showMemfwMemory,
@@ -987,6 +989,8 @@ export function createSupervisorChatManager({
   const bridge = {
     recall: memfwBridge?.recall || recallHydratedMemories,
     show: memfwBridge?.show || showMemfwMemory,
+    related: memfwBridge?.related || getRelatedMemfwMemories,
+    health: memfwBridge?.health || getMemfwHealth,
     add: memfwBridge?.add || addMemfwMemory,
     supersede: memfwBridge?.supersede || supersedeMemfwMemory,
     listConversations: memfwBridge?.listConversations || listMemfwConversations,
@@ -4267,19 +4271,31 @@ export function createSupervisorChatManager({
     return sendMessage({ threadId, text: clean, brainId, targetHost })
   }
 
+  async function getMemfwHealthInfo() {
+    return bridge.health({ vaultRoot: memfwVaultRoot })
+  }
+
   async function searchMemfw({ query, limit = 6 } = {}) {
-    return bridge.recall({ query, vaultRoot: memfwVaultRoot, limit, hydrateTop: Math.min(3, limit) })
+    return bridge.recall({ query, vaultRoot: memfwVaultRoot, limit, hydrateTop: Math.min(4, limit) })
   }
 
-  async function showMemfw({ id } = {}) {
-    return bridge.show({ id, vaultRoot: memfwVaultRoot })
+  async function showMemfw({ id, includeRelated = true } = {}) {
+    const detail = await bridge.show({ id, vaultRoot: memfwVaultRoot })
+    if (!detail?.ok || !includeRelated || typeof bridge.related !== 'function') return detail
+    const rel = await bridge.related({ id, vaultRoot: memfwVaultRoot, limit: 6 }).catch(() => ({ ok: false, related: [] }))
+    return {
+      ...detail,
+      related: Array.isArray(rel?.related) ? rel.related : [],
+      relatedErrorCode: rel?.errorCode || null
+    }
   }
 
-  async function saveToMemfw({ threadId = null, msgId = null, title = '', body = '', type = 'decision' } = {}) {
+  async function saveToMemfw({ threadId = null, msgId = null, title = '', body = '', type = 'decision', privacy = '' } = {}) {
     const res = await bridge.add({
       title,
       body,
       type,
+      privacy,
       epistemic: type === 'decision' ? 'judgment' : 'fact',
       vaultRoot: memfwVaultRoot,
       dryRun: false
@@ -4289,7 +4305,7 @@ export function createSupervisorChatManager({
     if (th && msgId) {
       const targetMsg = (th.messages || []).find((m) => m.id === msgId)
       if (targetMsg) {
-        targetMsg.savedToMemfw = { id: res.id || null, title: res.title, type: res.type, savedAt: Date.now() }
+        targetMsg.savedToMemfw = { id: res.id || null, title: res.title, type: res.type, privacy: res.privacy || null, savedAt: Date.now() }
         th.updatedAt = Date.now()
         persistAndNotify()
       }
@@ -4301,16 +4317,17 @@ export function createSupervisorChatManager({
     return bridge.listConversations({ projectHint, limit, interactiveOnly: true, vaultRoot: memfwVaultRoot })
   }
 
-  async function handoffFromMemfw({ sessionId, app = '', project = '', worktreeSelector = 'active', brainId = null, targetHost = null } = {}) {
-    const res = await bridge.getHandoff({ sessionId, forApp: 'orca', maxBytes: 6000, vaultRoot: memfwVaultRoot })
+  async function handoffFromMemfw({ sessionId, app = '', project = '', title = '', worktreeSelector = 'active', brainId = null, targetHost = null } = {}) {
+    const res = await bridge.getHandoff({ sessionId, forApp: 'orca', maxBytes: 8000, vaultRoot: memfwVaultRoot })
     if (!res?.ok || !res.markdown) {
       return { ok: false, error: res?.error || '获取交接包失败' }
     }
+    const cleanHandoffTitle = String(title || '').trim()
     const th = makeNewThread({
       worktreeSelector: worktreeSelector || 'active',
       brainId: brainId || 'deepseek-flash',
       targetHost: targetHost || getLocalHostId(),
-      title: `续做 · ${project || app || sessionId.slice(0, 12)}`
+      title: `续做 · ${cleanHandoffTitle || project || app || sessionId.slice(0, 12)}`
     })
     const header = [
       `# 跨 App 交接包（来源: ${app || 'memfw'} · session: ${sessionId}）`,
@@ -4658,6 +4675,7 @@ export function createSupervisorChatManager({
     writeMemory,
     clearMemory,
     readEvents,
+    getMemfwHealthInfo,
     searchMemfw,
     showMemfw,
     saveToMemfw,

@@ -9,7 +9,10 @@ import {
   auditMemfwPrivacy,
   classifyMemfwError,
   extractCleanConversationTitle,
+  extractDisplayTitleFromMemory,
   getMemfwHandoff,
+  getMemfwHealth,
+  getRelatedMemfwMemories,
   isReadableProjectName,
   listMemfwConversations,
   recallHydratedMemories,
@@ -375,4 +378,117 @@ test('memfw 0.8.3: classifyMemfwError, addMemfwMemory --privacy & tombstoned ref
   })
   assert.equal(auditOld.ok, true)
   assert.equal(auditOld.supported, false)
+})
+
+test('memfw 0.8.3: human-readable displayTitle, getMemfwHealth, getRelatedMemfwMemories, retrieval_health & --as-app orca', async () => {
+  // 1. Slug title extracts readable Markdown H1 heading from body
+  assert.equal(
+    extractDisplayTitleFromMemory(
+      'decision_conductor_superagent_assigns_20261112',
+      '# Super-agent 派配置，Reviewer 兜底（N73）\n\n正文内容'
+    ),
+    'Super-agent 派配置，Reviewer 兜底（N73）'
+  )
+  assert.equal(extractDisplayTitleFromMemory('已有中文标题', '# 忽略'), '已有中文标题')
+
+  // 2. getMemfwHealth aggregates version + status + privacy audit
+  const health = await getMemfwHealth({
+    execRunner: async (_bin, args) => {
+      if (args[0] === '--version') return { stdout: 'memfw 0.8.3\n' }
+      if (args[0] === 'status') {
+        return {
+          stdout: JSON.stringify({
+            memories: 1859,
+            memory_documents: 386,
+            change_event_documents: 1473,
+            layers: { current: 1859 },
+            tiers: { hot: 1859 },
+            index_exists: true
+          })
+        }
+      }
+      if (args[0] === 'privacy' && args[1] === 'audit') {
+        return { stdout: JSON.stringify({ entries: { cli_recall: 0, fleet_recall: 0 } }) }
+      }
+      throw new Error(`unexpected ${args.join(' ')}`)
+    }
+  })
+  assert.equal(health.ok, true)
+  assert.equal(health.version, '0.8.3')
+  assert.equal(health.memoryDocuments, 386)
+  assert.equal(health.changeEvents, 1473)
+  assert.equal(health.privacyAudit.affectedCount, 0)
+
+  // 3. recallHydratedMemories surfaces retrievalHealth, hydrated privacy, and readable title
+  const recalled = await recallHydratedMemories({
+    query: 'Super-agent',
+    limit: 2,
+    hydrateTop: 1,
+    execRunner: async (_bin, args) => {
+      if (args[0] === 'recall') {
+        return {
+          stdout: JSON.stringify({
+            results: [{ id: 'f0266f732be9d', title: 'decision_conductor_superagent_assigns_20261112', layer: 'current', why: 'lexical', score: 0.016 }],
+            retrieval_health: { mode: 'degraded', confidence: 'medium', reasons: ['keyword_only'], note: '降级提示', memory_documents: 386, change_event_documents: 1473 }
+          })
+        }
+      }
+      if (args[0] === 'show') {
+        return {
+          stdout: JSON.stringify({
+            id: 'f0266f732be9d',
+            title: 'decision_conductor_superagent_assigns_20261112',
+            privacy: 'shared',
+            body: '# Super-agent 派配置，Reviewer 兜底\n\n核心决定内容。'
+          })
+        }
+      }
+      return { stdout: '{}' }
+    }
+  })
+  assert.equal(recalled.ok, true)
+  assert.equal(recalled.items[0].title, 'Super-agent 派配置，Reviewer 兜底')
+  assert.equal(recalled.items[0].privacy, 'shared')
+  assert.equal(recalled.retrievalHealth.mode, 'degraded')
+
+  // 4. getRelatedMemfwMemories parses related list & classifies related_unavailable
+  const relOk = await getRelatedMemfwMemories({
+    id: 'f0266f732be9d',
+    execRunner: async () => ({
+      stdout: JSON.stringify({
+        memory_id: 'f0266f732be9d',
+        related: [{ id: 'f9b33a2b714f8', title: 'decision_north_star', score: 0.88, evidence: ['tag'] }]
+      })
+    })
+  })
+  assert.equal(relOk.ok, true)
+  assert.equal(relOk.related.length, 1)
+
+  const relErr = await getRelatedMemfwMemories({
+    id: 'f0266f732be9d',
+    execRunner: async () => {
+      throw new Error('error: related_unavailable')
+    }
+  })
+  assert.equal(relErr.ok, false)
+  assert.equal(relErr.errorCode, 'related_unavailable')
+
+  // 5. conversations list & handoff pass --as-app orca & --with-archive-state
+  const seenConvArgs = []
+  const convs = await listMemfwConversations({
+    limit: 2,
+    hydrateTitles: false,
+    execRunner: async (_bin, args) => {
+      seenConvArgs.push(args)
+      return {
+        stdout: JSON.stringify({
+          sessions: [{ session_id: 'sess-orca-1', app: 'claude', project: 'Demo', turns: 12, archived: true, updated_at: '2026-12-17T10:00:00Z' }]
+        })
+      }
+    }
+  })
+  assert.equal(convs.ok, true)
+  assert.ok(seenConvArgs[0].includes('--as-app'))
+  assert.ok(seenConvArgs[0].includes('--with-archive-state'))
+  assert.equal(convs.sessions[0].archived, true)
 })

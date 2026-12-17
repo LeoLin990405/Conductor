@@ -571,13 +571,19 @@ export function createWorkerRuntime(orca, options = {}) {
     )
 
     trackDisposable(
+      orca.panels.handle('supervisor.memfwHealth', async () => supervisorChat.getMemfwHealthInfo())
+    )
+
+    trackDisposable(
       orca.panels.handle('supervisor.memfwSearch', async (input) =>
         supervisorChat.searchMemfw({ query: input?.query || '', limit: Number(input?.limit || 6) })
       )
     )
 
     trackDisposable(
-      orca.panels.handle('supervisor.memfwShow', async (input) => supervisorChat.showMemfw({ id: input?.id || '' }))
+      orca.panels.handle('supervisor.memfwShow', async (input) =>
+        supervisorChat.showMemfw({ id: input?.id || '', includeRelated: input?.includeRelated !== false })
+      )
     )
 
     trackDisposable(
@@ -587,7 +593,8 @@ export function createWorkerRuntime(orca, options = {}) {
           msgId: input?.msgId || null,
           title: input?.title || '',
           body: input?.body || '',
-          type: input?.type || 'decision'
+          type: input?.type || 'decision',
+          privacy: input?.privacy || ''
         })
       )
     )
@@ -607,6 +614,7 @@ export function createWorkerRuntime(orca, options = {}) {
           sessionId: input?.sessionId || '',
           app: input?.app || '',
           project: input?.project || '',
+          title: input?.title || '',
           worktreeSelector: input?.worktreeSelector || 'active',
           brainId: input?.brainId || null,
           targetHost: input?.targetHost || null
