@@ -605,7 +605,9 @@ export function createWorkerRuntime(orca, options = {}) {
     )
 
     trackDisposable(
-      orca.panels.handle('supervisor.memfwHealth', async () => supervisorChat.getMemfwHealthInfo())
+      orca.panels.handle('supervisor.memfwHealth', async (input) =>
+        supervisorChat.getMemfwHealthInfo({ force: Boolean(input?.force) })
+      )
     )
 
     trackDisposable(

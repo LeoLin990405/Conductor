@@ -794,102 +794,129 @@ export const MAX_TRANSPORT_SNAPSHOT_BYTES = 180 * 1024
 
 function slimDelegationForTransport(d, { isRecentMsg = false } = {}) {
   if (!d || typeof d !== 'object') return d
+  const isWorking = d.status === 'working'
   const rawCmd = String(d.command || '')
   const rawOut = String(d.output || '')
-  const outCap = isRecentMsg ? 480 : 180
-  const traceCap = d.status === 'working' ? 14 : isRecentMsg ? 10 : 4
-  const files = Array.isArray(d.changedFiles) ? d.changedFiles.slice(0, 24) : []
-  const traces = Array.isArray(d.traceEvents) ? d.traceEvents.slice(-traceCap) : []
-  return {
+  const traceCount = Array.isArray(d.traceEvents) ? d.traceEvents.length : Number(d.traceCount || 0)
+  const changedFileCount = Array.isArray(d.changedFiles) ? d.changedFiles.length : Number(d.changedFileCount || 0)
+  const out = {
     key: d.key,
     title: d.title,
     role: d.role,
     agentId: d.agentId,
-    agentLabel: d.agentLabel,
-    vendor: d.vendor,
-    command: rawCmd.length > 260 ? `${rawCmd.slice(0, 260)}…` : rawCmd,
-    hasFullDetail: Boolean(rawCmd.length > 260 || rawOut.length > outCap || d.logPath || d.digestPath),
-    timeoutSec: d.timeoutSec ?? null,
-    maxSec: d.maxSec ?? null,
-    idleSec: d.idleSec ?? null,
-    timeoutMode: d.timeoutMode || null,
-    extendedSec: Number(d.extendedSec || 0),
-    activityState: d.activityState || null,
-    idleMs: Number(d.idleMs || 0),
     status: d.status,
-    progressTail: String(d.progressTail || '').slice(-240),
-    output: rawOut.length > outCap ? `${rawOut.slice(0, outCap)}…` : rawOut,
-    outputLength: rawOut.length,
-    traceEvents: traces,
-    traceCount: Array.isArray(d.traceEvents) ? d.traceEvents.length : 0,
-    changedFiles: files,
-    changedFileCount: Array.isArray(d.changedFiles) ? d.changedFiles.length : 0,
-    logPath: d.logPath || null,
-    digestPath: d.digestPath || null,
-    outputFilePath: d.outputFilePath || null,
-    exitCode: d.exitCode ?? null,
-    error: d.error ? String(d.error).slice(0, 260) : null,
     elapsedMs: Number(d.elapsedMs || 0),
-    startedAt: d.startedAt || null,
-    finishedAt: d.finishedAt || null,
-    execMode: d.execMode || null,
-    effort: d.effort || null,
-    modelUsed: d.modelUsed || null,
-    contextPreset: d.contextPreset || null,
-    failoverNote: d.failoverNote ? String(d.failoverNote).slice(0, 180) : null,
-    reviewVerdict: d.reviewVerdict || null,
-    procCount: Number(d.procCount || 1),
-    jobId: d.jobId || null,
-    async: Boolean(d.async),
-    isolatedBranch: d.isolatedBranch || null,
-    mergeConflictBranch: d.mergeConflictBranch || null
+    traceCount,
+    changedFileCount,
+    hasFullDetail: Boolean(rawCmd || rawOut || d.logPath || d.digestPath || traceCount > 0 || changedFileCount > 0)
+  }
+  if (d.agentLabel && d.agentLabel !== d.agentId) out.agentLabel = d.agentLabel
+  if (d.vendor) out.vendor = d.vendor
+  if (d.jobId) out.jobId = d.jobId
+  if (d.async) out.async = true
+  if (d.startedAt) out.startedAt = d.startedAt
+  if (d.finishedAt) out.finishedAt = d.finishedAt
+  if (d.execMode) out.execMode = d.execMode
+  if (d.effort) out.effort = d.effort
+  if (d.modelUsed) out.modelUsed = d.modelUsed
+  if (d.contextPreset && d.contextPreset !== 'auto') out.contextPreset = d.contextPreset
+  if (d.reviewVerdict) out.reviewVerdict = d.reviewVerdict
+  if (d.failoverNote) out.failoverNote = String(d.failoverNote).slice(0, 180)
+  if (d.error) out.error = String(d.error).slice(0, 260)
+  if (d.exitCode !== undefined && d.exitCode !== null) out.exitCode = d.exitCode
+  if (d.isolatedBranch) out.isolatedBranch = d.isolatedBranch
+  if (d.mergeConflictBranch) out.mergeConflictBranch = d.mergeConflictBranch
+  if (rawOut.length > 0) out.outputLength = rawOut.length
+
+  // Live working pills need streaming tail, watchdog timers & recent traces; settled pills load full details on-demand via `readStepDetail`
+  if (isWorking) {
+    if (d.progressTail) out.progressTail = String(d.progressTail).slice(-240)
+    if (Array.isArray(d.traceEvents) && d.traceEvents.length > 0) out.traceEvents = d.traceEvents.slice(-12)
+    if (d.timeoutSec != null) out.timeoutSec = d.timeoutSec
+    if (d.maxSec != null) out.maxSec = d.maxSec
+    if (d.idleSec != null) out.idleSec = d.idleSec
+    if (d.extendedSec) out.extendedSec = Number(d.extendedSec)
+    if (d.activityState) out.activityState = d.activityState
+    if (d.idleMs) out.idleMs = Number(d.idleMs)
+    if (d.procCount && Number(d.procCount) > 1) out.procCount = Number(d.procCount)
+  } else if (isRecentMsg && rawOut.length > 0 && !d.logPath) {
+    out.output = rawOut.length > 320 ? `${rawOut.slice(0, 320)}…` : rawOut
+  }
+  return out
+}
+
+function slimDispatchApprovalForTransport(ap) {
+  if (!ap || typeof ap !== 'object') return ap
+  const settled = ap.status && ap.status !== 'pending'
+  if (!settled) return ap
+  return {
+    id: ap.id,
+    status: ap.status,
+    decision: ap.decision || null,
+    items: (ap.items || []).map((it) => ({
+      index: it.index,
+      isWorker: Boolean(it.isWorker),
+      label: it.label,
+      role: it.role,
+      agentId: it.agentId,
+      model: it.model,
+      mode: it.mode,
+      effort: it.effort,
+      context: it.context
+    }))
   }
 }
 
 function slimMessageForTransport(m, { isRecentMsg = false, contentCap = 6000 } = {}) {
   if (!m || typeof m !== 'object') return m
   const rawContent = String(m.content || '')
-  const recalled = Array.isArray(m.recalledMemories)
-    ? m.recalledMemories.slice(0, 4).map((r) => ({
-        id: r?.id || '',
-        title: String(r?.title || r?.id || '').slice(0, 96),
-        layer: r?.layer || 'current',
-        excerpt: isRecentMsg ? String(r?.excerpt || '').slice(0, 140) : ''
-      }))
-    : undefined
-  return {
+  const recalled =
+    Array.isArray(m.recalledMemories) && m.recalledMemories.length > 0
+      ? m.recalledMemories.slice(0, 4).map((r) => ({
+          id: r?.id || '',
+          title: String(r?.title || r?.id || '').slice(0, 96),
+          layer: r?.layer || 'current',
+          ...(isRecentMsg && r?.excerpt ? { excerpt: String(r.excerpt).slice(0, 140) } : {})
+        }))
+      : undefined
+  const out = {
     id: m.id,
     role: m.role,
     content: rawContent.length > contentCap ? `${rawContent.slice(0, contentCap)}\n…[已截断，完整内容见本地记录]` : rawContent,
-    createdAt: m.createdAt,
-    status: m.status,
-    engine: m.engine,
-    brainId: m.brainId,
-    brainLabel: m.brainLabel,
-    targetHost: m.targetHost,
-    targetHostLabel: m.targetHostLabel,
-    worktreePath: m.worktreePath,
-    worktreeName: m.worktreeName,
-    intro: m.intro ? String(m.intro).slice(0, 240) : '',
-    delegations: Array.isArray(m.delegations)
-      ? m.delegations.map((d) => slimDelegationForTransport(d, { isRecentMsg }))
-      : [],
-    meter: m.meter || null,
-    diffStat: m.diffStat ? String(m.diffStat).slice(0, 400) : '',
-    error: m.error ? String(m.error).slice(0, 320) : null,
-    finishedAt: m.finishedAt || null,
-    ...(recalled ? { recalledMemories: recalled } : {}),
-    ...(m.savedToMemfw ? { savedToMemfw: m.savedToMemfw } : {}),
-    ...(m.attention ? { attention: m.attention } : {}),
-    ...(m.dispatchApproval ? { dispatchApproval: m.dispatchApproval } : {}),
-    ...(m.resumeCount ? { resumeCount: m.resumeCount } : {}),
-    ...(m.isAsyncWakeup ? { isAsyncWakeup: true } : {}),
-    ...(m.wakeupJobId ? { wakeupJobId: m.wakeupJobId } : {}),
-    ...(m.wakeupJobTitle ? { wakeupJobTitle: m.wakeupJobTitle } : {}),
-    ...(m.wakeupJobStatus ? { wakeupJobStatus: m.wakeupJobStatus } : {}),
-    ...(m.wakeupWorkerLabel ? { wakeupWorkerLabel: m.wakeupWorkerLabel } : {}),
-    ...(m.wakeupElapsedSec !== undefined ? { wakeupElapsedSec: m.wakeupElapsedSec } : {})
+    createdAt: m.createdAt
   }
+  if (m.status) out.status = m.status
+  if (m.engine) out.engine = m.engine
+  if (m.brainId) out.brainId = m.brainId
+  if (m.brainLabel) out.brainLabel = m.brainLabel
+  if (m.targetHost) out.targetHost = m.targetHost
+  if (m.worktreePath) out.worktreePath = m.worktreePath
+  if (m.worktreeName) out.worktreeName = m.worktreeName
+  if (m.role === 'assistant') {
+    out.intro = m.intro ? String(m.intro).slice(0, 240) : ''
+    out.delegations = Array.isArray(m.delegations)
+      ? m.delegations.map((d) => slimDelegationForTransport(d, { isRecentMsg }))
+      : []
+  } else if (Array.isArray(m.delegations) && m.delegations.length > 0) {
+    out.delegations = m.delegations.map((d) => slimDelegationForTransport(d, { isRecentMsg }))
+  }
+  if (m.meter) out.meter = m.meter
+  if (m.diffStat) out.diffStat = String(m.diffStat).slice(0, 400)
+  if (m.reviewedAt) out.reviewedAt = m.reviewedAt
+  if (m.error) out.error = String(m.error).slice(0, 320)
+  if (m.finishedAt) out.finishedAt = m.finishedAt
+  if (recalled) out.recalledMemories = recalled
+  if (m.savedToMemfw) out.savedToMemfw = m.savedToMemfw
+  if (m.attention) out.attention = m.attention
+  if (m.dispatchApproval) out.dispatchApproval = slimDispatchApprovalForTransport(m.dispatchApproval)
+  if (m.resumeCount) out.resumeCount = m.resumeCount
+  if (m.isAsyncWakeup) out.isAsyncWakeup = true
+  if (m.wakeupJobId) out.wakeupJobId = m.wakeupJobId
+  if (m.wakeupJobTitle) out.wakeupJobTitle = m.wakeupJobTitle
+  if (m.wakeupJobStatus) out.wakeupJobStatus = m.wakeupJobStatus
+  if (m.wakeupWorkerLabel) out.wakeupWorkerLabel = m.wakeupWorkerLabel
+  if (m.wakeupElapsedSec !== undefined) out.wakeupElapsedSec = m.wakeupElapsedSec
+  return out
 }
 
 export function slimSnapshotForTransport(snap, { maxBytes = MAX_TRANSPORT_SNAPSHOT_BYTES } = {}) {
@@ -897,7 +924,7 @@ export function slimSnapshotForTransport(snap, { maxBytes = MAX_TRANSPORT_SNAPSH
   const clone = { ...snap }
   if (clone.activeThread && Array.isArray(clone.activeThread.messages)) {
     const allMsgs = clone.activeThread.messages
-    const MAX_WIRE_MSGS = 36
+    const MAX_WIRE_MSGS = 48
     const omitted = Math.max(0, allMsgs.length - MAX_WIRE_MSGS)
     const kept = omitted > 0 ? allMsgs.slice(-MAX_WIRE_MSGS) : allMsgs
     clone.activeThread = {
@@ -1155,7 +1182,8 @@ export function createSupervisorChatManager({
           runningByKey.delete(rk)
           continue
         }
-        items.push({
+        const isLive = d.status === 'working'
+        const jobEntry = {
           jobId: d.jobId || `step_${m.id}_${d.key}`,
           threadId: th.id,
           turnId: m.id,
@@ -1165,27 +1193,26 @@ export function createSupervisorChatManager({
           agentId: d.agentId || 'sa-worker',
           agentLabel: d.agentLabel || d.agentId || 'sa-worker',
           vendor: d.vendor || '',
-          modelUsed: d.modelUsed || null,
-          execMode: d.execMode || null,
-          effort: d.effort || null,
-          status: d.status === 'working' ? 'running' : d.status || 'done',
+          status: isLive ? 'running' : d.status || 'done',
           startedAt: d.startedAt || m.createdAt || null,
-          finishedAt: d.finishedAt || null,
           elapsedMs: Number(d.elapsedMs || 0),
-          maxSec: d.maxSec || null,
-          idleSec: d.idleSec || null,
-          idleMs: Number(d.idleMs || 0),
-          activityState: d.activityState || 'active',
-          procCount: Number(d.procCount || 1),
-          progressTail: String(d.progressTail || '').slice(-180),
           changedFileCount: Array.isArray(d.changedFiles) ? d.changedFiles.length : 0,
-          traceCount: Array.isArray(d.traceEvents) ? d.traceEvents.length : 0,
-          error: d.error ? String(d.error).slice(0, 180) : null,
-          logPath: d.logPath || null,
-          digestPath: d.digestPath || null,
-          outputFilePath: d.outputFilePath || null,
-          worktreeName: m.worktreeName || th.worktreeName || ''
-        })
+          traceCount: Array.isArray(d.traceEvents) ? d.traceEvents.length : 0
+        }
+        if (d.modelUsed) jobEntry.modelUsed = d.modelUsed
+        if (d.execMode) jobEntry.execMode = d.execMode
+        if (d.effort) jobEntry.effort = d.effort
+        if (d.finishedAt) jobEntry.finishedAt = d.finishedAt
+        if (d.error) jobEntry.error = String(d.error).slice(0, 180)
+        if (isLive) {
+          if (d.maxSec) jobEntry.maxSec = d.maxSec
+          if (d.idleSec) jobEntry.idleSec = d.idleSec
+          if (d.idleMs) jobEntry.idleMs = Number(d.idleMs)
+          if (d.activityState) jobEntry.activityState = d.activityState
+          if (d.procCount && Number(d.procCount) > 1) jobEntry.procCount = Number(d.procCount)
+          if (d.progressTail) jobEntry.progressTail = String(d.progressTail).slice(-180)
+        }
+        items.push(jobEntry)
       }
     }
     for (const rem of runningByKey.values()) items.unshift(rem)
@@ -4363,8 +4390,19 @@ export function createSupervisorChatManager({
     return { ok: true, threadId: th.id, msgId: targetMsg.id, snapshot: getSnapshot(th.id) }
   }
 
-  async function getMemfwHealthInfo() {
-    return bridge.health({ vaultRoot: memfwVaultRoot })
+  let cachedMemfwHealth = null // { data, ts }
+  const MEMFW_HEALTH_TTL_MS = 60_000
+
+  async function getMemfwHealthInfo({ force = false } = {}) {
+    const now = Date.now()
+    if (!force && cachedMemfwHealth && now - cachedMemfwHealth.ts < MEMFW_HEALTH_TTL_MS) {
+      return { ...cachedMemfwHealth.data, cached: true }
+    }
+    const data = await bridge.health({ vaultRoot: memfwVaultRoot })
+    if (data?.ok) {
+      cachedMemfwHealth = { data, ts: now }
+    }
+    return { ...data, cached: false }
   }
 
   async function searchMemfw({ query, limit = 6 } = {}) {

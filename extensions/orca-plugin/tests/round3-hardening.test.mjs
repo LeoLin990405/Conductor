@@ -488,3 +488,34 @@ test('dismissAttention clears pending needs_answer without starting a new turn &
   assert.equal(fs.existsSync(wsDir), false)
   mgr.stop()
 })
+
+test('getMemfwHealthInfo caches healthy responses for 60s and honors force:true bypass', async () => {
+  const tmpDir = makeTmpDir('memfw-cache-')
+  let healthCalls = 0
+  const mgr = createSupervisorChatManager({
+    storePath: path.join(tmpDir, 'threads.json'),
+    threadsBaseDir: path.join(tmpDir, 'threads'),
+    memfwBridge: {
+      health: async () => {
+        healthCalls += 1
+        return { ok: true, version: '0.8.3', memoryDocuments: 386, changeEvents: 1473 }
+      }
+    }
+  })
+
+  const h1 = await mgr.getMemfwHealthInfo()
+  assert.equal(h1.ok, true)
+  assert.equal(h1.cached, false)
+  assert.equal(healthCalls, 1)
+
+  const h2 = await mgr.getMemfwHealthInfo()
+  assert.equal(h2.ok, true)
+  assert.equal(h2.cached, true)
+  assert.equal(healthCalls, 1)
+
+  const h3 = await mgr.getMemfwHealthInfo({ force: true })
+  assert.equal(h3.ok, true)
+  assert.equal(h3.cached, false)
+  assert.equal(healthCalls, 2)
+  mgr.stop()
+})

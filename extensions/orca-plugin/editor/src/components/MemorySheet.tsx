@@ -102,24 +102,37 @@ export function MemorySheet({
     }
   }
 
-  const searchMemfw = async (q = memfwQuery) => {
+  const loadMemfwOverview = async (forceHealth = false) => {
     setMemfwLoading(true)
     try {
-      const [hRes, sRes, cRes] = await Promise.all([
-        callWorker('supervisor.memfwHealth', {}, 8000).catch(() => null),
-        q.trim() ? callWorker('supervisor.memfwSearch', { query: q.trim(), limit: 8 }, 12000) : Promise.resolve({ items: [], retrievalHealth: null }),
+      const [hRes, cRes] = await Promise.all([
+        callWorker('supervisor.memfwHealth', { force: forceHealth }, 8000).catch(() => null),
         callWorker('supervisor.memfwConversations', { projectHint: snap.activeThread?.worktreeName || '', limit: 6 }, 15000).catch(() => ({ sessions: [] }))
       ])
       if (hRes) setMemfwHealth(hRes)
-      if (q.trim()) {
-        setMemfwSearchedQuery(q.trim())
-        setMemfwResults(sRes?.items || [])
-        setMemfwRetrievalHealth(sRes?.retrievalHealth || null)
-        if (sRes?.error) onToast(`检索告警：${sRes.error}`)
-      } else {
-        setMemfwSearchedQuery('')
-      }
       if (Array.isArray(cRes?.sessions)) setHandoffList(cRes.sessions)
+    } catch (err: any) {
+      onToast(`加载 memfw 状态失败：${err?.message || err}`)
+    } finally {
+      setMemfwLoading(false)
+    }
+  }
+
+  const searchMemfw = async (q = memfwQuery) => {
+    const clean = q.trim()
+    if (!clean) {
+      setMemfwSearchedQuery('')
+      setMemfwResults([])
+      setMemfwRetrievalHealth(null)
+      return
+    }
+    setMemfwLoading(true)
+    try {
+      const sRes = await callWorker('supervisor.memfwSearch', { query: clean, limit: 8 }, 12000)
+      setMemfwSearchedQuery(clean)
+      setMemfwResults(sRes?.items || [])
+      setMemfwRetrievalHealth(sRes?.retrievalHealth || null)
+      if (sRes?.error) onToast(`检索告警：${sRes.error}`)
     } catch (err: any) {
       onToast(`检索 memfw 失败：${err?.message || err}`)
     } finally {
@@ -201,7 +214,7 @@ export function MemorySheet({
     if (tab === 'thread') loadMemory()
     else if (tab === 'artifacts') loadScratch()
     else if (tab === 'events') loadEvents(worktreeOnly)
-    else if (tab === 'memfw') searchMemfw(memfwQuery)
+    else if (tab === 'memfw') loadMemfwOverview(false)
   }, [open, tab, threadId])
 
   const saveMemory = async () => {
@@ -477,15 +490,26 @@ export function MemorySheet({
                       </span>
                     )}
                   </div>
-                  {privacyAudit?.supported && (
-                    <span
-                      className={`fd-status-pill ${privacyAffected === 0 && privacyAudit.ok ? 'tone-ok' : 'tone-warn'}`}
-                      title="memfw 0.8.3 隐私 fail-closed 审计"
+                  <div className="fd-row-gap">
+                    {privacyAudit?.supported && (
+                      <span
+                        className={`fd-status-pill ${privacyAffected === 0 && privacyAudit.ok ? 'tone-ok' : 'tone-warn'}`}
+                        title="memfw 0.8.3 隐私 fail-closed 审计"
+                      >
+                        {privacyAffected === 0 && privacyAudit.ok ? <ShieldCheck size={11} /> : <ShieldAlert size={11} />}
+                        <span>{privacyAudit.ok ? `隐私审计 ${privacyAffected} 异常` : privacyAudit.errorCode || '审计异常'}</span>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="fd-icon-btn"
+                      title="强制刷新 memfw 健康状态与会话列表"
+                      disabled={memfwLoading}
+                      onClick={() => loadMemfwOverview(true)}
                     >
-                      {privacyAffected === 0 && privacyAudit.ok ? <ShieldCheck size={11} /> : <ShieldAlert size={11} />}
-                      <span>{privacyAudit.ok ? `隐私审计 ${privacyAffected} 异常` : privacyAudit.errorCode || '审计异常'}</span>
-                    </span>
-                  )}
+                      <RefreshCw size={11} className={memfwLoading ? 'fd-spin' : ''} />
+                    </button>
+                  </div>
                 </div>
               )}
               {memfwHealth && !memfwHealth.ok && memfwHealth.error && (
