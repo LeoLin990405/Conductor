@@ -58,6 +58,7 @@ import {
 import {
   CLI_CAPABILITIES,
   CONTEXT_PRESETS,
+  extractReadableOutput,
   resolveEffectiveModelLabel,
   resolveWorkerExecutionProfile,
   runHeadlessWorker
@@ -69,6 +70,7 @@ import {
   DEFAULT_PLAYBOOK_PATH,
   assembleFuguTeam,
   attachReviewOutcomeToLastImplement,
+  classifyFailureKind,
   distillRoutingPlaybookWithLocalQwen,
   exportDecisionTrainingDataset,
   extractTaskFeatures,
@@ -754,6 +756,183 @@ async function callSupervisorBrain({
   throw lastErr || new Error('Supervisor brain unavailable')
 }
 
+/**
+ * Compact wire-safe serializer for Orca IPC transport:
+ * Orca Host caps `panels.post` pushes at 256 KiB and RPC responses at 1 MiB.
+ * Keeping every snapshot <= 180 KiB (typically 35–75 KiB) eliminates silent push drops
+ * and 1 MiB RPC disconnects while preserving 100% of full logs on disk via `readStepDetail`.
+ */
+export const MAX_TRANSPORT_SNAPSHOT_BYTES = 180 * 1024
+
+function slimDelegationForTransport(d, { isRecentMsg = false } = {}) {
+  if (!d || typeof d !== 'object') return d
+  const rawCmd = String(d.command || '')
+  const rawOut = String(d.output || '')
+  const outCap = isRecentMsg ? 480 : 180
+  const traceCap = d.status === 'working' ? 14 : isRecentMsg ? 10 : 4
+  const files = Array.isArray(d.changedFiles) ? d.changedFiles.slice(0, 24) : []
+  const traces = Array.isArray(d.traceEvents) ? d.traceEvents.slice(-traceCap) : []
+  return {
+    key: d.key,
+    title: d.title,
+    role: d.role,
+    agentId: d.agentId,
+    agentLabel: d.agentLabel,
+    vendor: d.vendor,
+    command: rawCmd.length > 260 ? `${rawCmd.slice(0, 260)}…` : rawCmd,
+    hasFullDetail: Boolean(rawCmd.length > 260 || rawOut.length > outCap || d.logPath || d.digestPath),
+    timeoutSec: d.timeoutSec ?? null,
+    maxSec: d.maxSec ?? null,
+    idleSec: d.idleSec ?? null,
+    timeoutMode: d.timeoutMode || null,
+    extendedSec: Number(d.extendedSec || 0),
+    activityState: d.activityState || null,
+    idleMs: Number(d.idleMs || 0),
+    status: d.status,
+    progressTail: String(d.progressTail || '').slice(-240),
+    output: rawOut.length > outCap ? `${rawOut.slice(0, outCap)}…` : rawOut,
+    outputLength: rawOut.length,
+    traceEvents: traces,
+    traceCount: Array.isArray(d.traceEvents) ? d.traceEvents.length : 0,
+    changedFiles: files,
+    changedFileCount: Array.isArray(d.changedFiles) ? d.changedFiles.length : 0,
+    logPath: d.logPath || null,
+    digestPath: d.digestPath || null,
+    outputFilePath: d.outputFilePath || null,
+    exitCode: d.exitCode ?? null,
+    error: d.error ? String(d.error).slice(0, 260) : null,
+    elapsedMs: Number(d.elapsedMs || 0),
+    startedAt: d.startedAt || null,
+    finishedAt: d.finishedAt || null,
+    execMode: d.execMode || null,
+    effort: d.effort || null,
+    modelUsed: d.modelUsed || null,
+    contextPreset: d.contextPreset || null,
+    failoverNote: d.failoverNote ? String(d.failoverNote).slice(0, 180) : null,
+    reviewVerdict: d.reviewVerdict || null,
+    procCount: Number(d.procCount || 1),
+    jobId: d.jobId || null,
+    async: Boolean(d.async),
+    isolatedBranch: d.isolatedBranch || null,
+    mergeConflictBranch: d.mergeConflictBranch || null
+  }
+}
+
+function slimMessageForTransport(m, { isRecentMsg = false, contentCap = 6000 } = {}) {
+  if (!m || typeof m !== 'object') return m
+  const rawContent = String(m.content || '')
+  const recalled = Array.isArray(m.recalledMemories)
+    ? m.recalledMemories.slice(0, 4).map((r) => ({
+        id: r?.id || '',
+        title: String(r?.title || r?.id || '').slice(0, 96),
+        layer: r?.layer || 'current',
+        excerpt: isRecentMsg ? String(r?.excerpt || '').slice(0, 140) : ''
+      }))
+    : undefined
+  return {
+    id: m.id,
+    role: m.role,
+    content: rawContent.length > contentCap ? `${rawContent.slice(0, contentCap)}\n…[已截断，完整内容见本地记录]` : rawContent,
+    createdAt: m.createdAt,
+    status: m.status,
+    engine: m.engine,
+    brainId: m.brainId,
+    brainLabel: m.brainLabel,
+    targetHost: m.targetHost,
+    targetHostLabel: m.targetHostLabel,
+    worktreePath: m.worktreePath,
+    worktreeName: m.worktreeName,
+    intro: m.intro ? String(m.intro).slice(0, 240) : '',
+    delegations: Array.isArray(m.delegations)
+      ? m.delegations.map((d) => slimDelegationForTransport(d, { isRecentMsg }))
+      : [],
+    meter: m.meter || null,
+    diffStat: m.diffStat ? String(m.diffStat).slice(0, 400) : '',
+    error: m.error ? String(m.error).slice(0, 320) : null,
+    finishedAt: m.finishedAt || null,
+    ...(recalled ? { recalledMemories: recalled } : {}),
+    ...(m.savedToMemfw ? { savedToMemfw: m.savedToMemfw } : {}),
+    ...(m.attention ? { attention: m.attention } : {}),
+    ...(m.dispatchApproval ? { dispatchApproval: m.dispatchApproval } : {}),
+    ...(m.resumeCount ? { resumeCount: m.resumeCount } : {}),
+    ...(m.isAsyncWakeup ? { isAsyncWakeup: true } : {}),
+    ...(m.wakeupJobId ? { wakeupJobId: m.wakeupJobId } : {}),
+    ...(m.wakeupJobTitle ? { wakeupJobTitle: m.wakeupJobTitle } : {}),
+    ...(m.wakeupJobStatus ? { wakeupJobStatus: m.wakeupJobStatus } : {}),
+    ...(m.wakeupWorkerLabel ? { wakeupWorkerLabel: m.wakeupWorkerLabel } : {}),
+    ...(m.wakeupElapsedSec !== undefined ? { wakeupElapsedSec: m.wakeupElapsedSec } : {})
+  }
+}
+
+export function slimSnapshotForTransport(snap, { maxBytes = MAX_TRANSPORT_SNAPSHOT_BYTES } = {}) {
+  if (!snap || typeof snap !== 'object') return snap
+  const clone = { ...snap }
+  if (clone.activeThread && Array.isArray(clone.activeThread.messages)) {
+    const allMsgs = clone.activeThread.messages
+    const MAX_WIRE_MSGS = 36
+    const omitted = Math.max(0, allMsgs.length - MAX_WIRE_MSGS)
+    const kept = omitted > 0 ? allMsgs.slice(-MAX_WIRE_MSGS) : allMsgs
+    clone.activeThread = {
+      ...clone.activeThread,
+      omittedMessageCount: omitted,
+      messages: kept.map((m, i) => slimMessageForTransport(m, { isRecentMsg: i >= kept.length - 3 }))
+    }
+  }
+  if (clone.overview && Array.isArray(clone.overview.activeWorkers)) {
+    clone.overview = {
+      ...clone.overview,
+      activeWorkers: clone.overview.activeWorkers.slice(0, 20).map((w) => ({
+        ...w,
+        progressTail: String(w.progressTail || '').slice(-160)
+      }))
+    }
+  }
+  if (clone.experience && Array.isArray(clone.experience.recent)) {
+    clone.experience = {
+      ...clone.experience,
+      recent: clone.experience.recent.slice(-15)
+    }
+  }
+
+  const toPureJson = (obj) => JSON.parse(JSON.stringify(obj))
+  const measure = (obj) => Buffer.byteLength(JSON.stringify(obj), 'utf8')
+  if (measure(clone) <= maxBytes) return toPureJson(clone)
+
+  // Progressive safety-net trim if a huge thread still exceeds budget
+  if (clone.activeThread && Array.isArray(clone.activeThread.messages)) {
+    const msgs = clone.activeThread.messages
+    for (let i = 0; i < Math.max(0, msgs.length - 4); i += 1) {
+      const m = msgs[i]
+      if (m.content && m.content.length > 600) m.content = `${m.content.slice(0, 600)}…`
+      if (Array.isArray(m.delegations)) {
+        for (const d of m.delegations) {
+          d.output = ''
+          d.progressTail = ''
+          d.command = String(d.command || '').slice(0, 120)
+          d.traceEvents = []
+        }
+      }
+      if (m.recalledMemories) m.recalledMemories = []
+    }
+    if (measure(clone) <= maxBytes) return toPureJson(clone)
+
+    // Last resort: keep latest 14 messages + always preserve any unanswered attention
+    const keepCount = Math.min(14, msgs.length)
+    const dropped = msgs.length - keepCount
+    clone.activeThread = {
+      ...clone.activeThread,
+      omittedMessageCount: Number(clone.activeThread.omittedMessageCount || 0) + dropped,
+      messages: msgs.slice(-keepCount)
+    }
+    if (measure(clone) <= maxBytes) return toPureJson(clone)
+  }
+
+  if (clone.experience && Array.isArray(clone.experience.recent)) {
+    clone.experience = { ...clone.experience, recent: [] }
+  }
+  return toPureJson(clone)
+}
+
 export function createSupervisorChatManager({
   storePath = DEFAULT_THREADS_PATH,
   threadsBaseDir = DEFAULT_THREADS_DIR,
@@ -820,6 +999,53 @@ export function createSupervisorChatManager({
   const activeAborts = new Map() // threadId -> AbortController (active Brain turn)
   const activeJobs = new Map() // jobId -> Async Background Job record
   const threadTurnChains = new Map() // threadId -> Promise FIFO serializer for Brain turns
+  const consecutiveWakeupsByThread = new Map() // threadId -> count of consecutive auto-wakeups without user input
+  const recentInfraFailures = new Map() // agentId -> { count, lastTs, reason }
+  const MAX_CONSECUTIVE_AUTO_WAKEUPS = 5
+  const INFRA_COOLDOWN_WINDOW_MS = 10 * 60 * 1000
+
+  function recordInfraCooldown(agentId, reason = '') {
+    const aid = String(agentId || '').trim().toLowerCase()
+    if (!aid || aid === 'sa-worker' || aid === 'auto') return
+    const now = Date.now()
+    const prev = recentInfraFailures.get(aid)
+    const count = prev && now - prev.lastTs <= INFRA_COOLDOWN_WINDOW_MS ? prev.count + 1 : 1
+    recentInfraFailures.set(aid, { count, lastTs: now, reason: String(reason || '').slice(0, 120) })
+  }
+
+  function getActiveInfraCooldowns() {
+    const now = Date.now()
+    const out = {}
+    for (const [aid, info] of recentInfraFailures.entries()) {
+      if (now - info.lastTs <= INFRA_COOLDOWN_WINDOW_MS) {
+        out[aid] = info.count
+      } else {
+        recentInfraFailures.delete(aid)
+      }
+    }
+    return out
+  }
+
+  function findUnansweredAttention(th) {
+    if (!th || !Array.isArray(th.messages)) return null
+    for (let i = th.messages.length - 1; i >= 0; i -= 1) {
+      const m = th.messages[i]
+      if (m?.role === 'assistant' && m.attention && !m.attention.answeredAt) {
+        return { msgId: m.id, attention: m.attention, createdAt: m.createdAt }
+      }
+    }
+    return null
+  }
+
+  function isThreadAsyncEnabled(th) {
+    if (th && typeof th.asyncWorkers === 'boolean') return th.asyncWorkers
+    return Boolean(asyncWorkers)
+  }
+
+  function isThreadAutoContinueEnabled(th) {
+    if (th && typeof th.autoContinueOnWakeup === 'boolean') return th.autoContinueOnWakeup
+    return true
+  }
 
   function enqueueThreadBrainTurn(threadId, fn) {
     const prev = threadTurnChains.get(threadId) || Promise.resolve()
@@ -862,15 +1088,85 @@ export function createSupervisorChatManager({
       effort: p.effort || null,
       status: job.status,
       startedAt: job.startedAt,
-      elapsedMs: Date.now() - job.startedAt,
+      finishedAt: job.finishedAt || null,
+      elapsedMs: job.finishedAt ? Math.max(0, job.finishedAt - job.startedAt) : Date.now() - job.startedAt,
       maxSec: p.maxSec || null,
       idleSec: p.idleSec || null,
       idleMs: Number(p.idleMs || 0),
       activityState: p.activityState || 'active',
       procCount: Number(p.procCount || 1),
-      progressTail: p.progressTail || '',
+      progressTail: String(p.progressTail || '').slice(-220),
+      changedFileCount: Array.isArray(p.changedFiles) ? p.changedFiles.length : 0,
+      traceCount: Array.isArray(p.traceEvents) ? p.traceEvents.length : 0,
+      error: p.error ? String(p.error).slice(0, 180) : null,
+      logPath: p.logPath || null,
+      digestPath: p.digestPath || null,
+      outputFilePath: p.outputFilePath || null,
       worktreeName: job.worktreeInfo?.displayName || ''
     }
+  }
+
+  function collectThreadJobsHistory(th, limit = 24) {
+    if (!th || !Array.isArray(th.messages)) return []
+    const runningByKey = new Map()
+    for (const j of getRunningJobsForThread(th.id)) {
+      runningByKey.set(`${j.turnId}:${j.pillKey}`, serializeJobSummary(j))
+    }
+    const items = []
+    for (let i = th.messages.length - 1; i >= 0 && items.length < limit; i -= 1) {
+      const m = th.messages[i]
+      if (m?.role !== 'assistant' || !Array.isArray(m.delegations)) continue
+      for (let k = m.delegations.length - 1; k >= 0 && items.length < limit; k -= 1) {
+        const d = m.delegations[k]
+        if (!d || (d.role !== 'worker' && d.role !== 'fleet')) continue
+        const rk = `${m.id}:${d.key}`
+        if (runningByKey.has(rk)) {
+          items.push(runningByKey.get(rk))
+          runningByKey.delete(rk)
+          continue
+        }
+        items.push({
+          jobId: d.jobId || `step_${m.id}_${d.key}`,
+          threadId: th.id,
+          turnId: m.id,
+          pillKey: d.key,
+          title: d.title || '后台任务',
+          role: d.role || 'worker',
+          agentId: d.agentId || 'sa-worker',
+          agentLabel: d.agentLabel || d.agentId || 'sa-worker',
+          vendor: d.vendor || '',
+          modelUsed: d.modelUsed || null,
+          execMode: d.execMode || null,
+          effort: d.effort || null,
+          status: d.status === 'working' ? 'running' : d.status || 'done',
+          startedAt: d.startedAt || m.createdAt || null,
+          finishedAt: d.finishedAt || null,
+          elapsedMs: Number(d.elapsedMs || 0),
+          maxSec: d.maxSec || null,
+          idleSec: d.idleSec || null,
+          idleMs: Number(d.idleMs || 0),
+          activityState: d.activityState || 'active',
+          procCount: Number(d.procCount || 1),
+          progressTail: String(d.progressTail || '').slice(-180),
+          changedFileCount: Array.isArray(d.changedFiles) ? d.changedFiles.length : 0,
+          traceCount: Array.isArray(d.traceEvents) ? d.traceEvents.length : 0,
+          error: d.error ? String(d.error).slice(0, 180) : null,
+          logPath: d.logPath || null,
+          digestPath: d.digestPath || null,
+          outputFilePath: d.outputFilePath || null,
+          worktreeName: m.worktreeName || th.worktreeName || ''
+        })
+      }
+    }
+    for (const rem of runningByKey.values()) items.unshift(rem)
+    // Put running jobs first, then newest settled jobs
+    items.sort((a, b) => {
+      const ar = a.status === 'running' ? 0 : 1
+      const br = b.status === 'running' ? 0 : 1
+      if (ar !== br) return ar - br
+      return Number(b.startedAt || 0) - Number(a.startedAt || 0)
+    })
+    return items.slice(0, limit)
   }
 
   function recordThreadEvent(threadId, ev) {
@@ -985,10 +1281,114 @@ export function createSupervisorChatManager({
     const th = threads.find((t) => t.id === job.threadId)
     if (!th) return
 
+    // 1. Attention Pinning: if the user already has an unanswered `awaiting_answer` question,
+    // NEVER silently overwrite or auto-push past their decision! Just record completion in the
+    // Tasks tab & event store so the pinned decision card stays front-and-center.
+    const openAttention = findUnansweredAttention(th)
+    if (openAttention) {
+      persistAndNotify()
+      return
+    }
+
+    // 2. Respect per-thread "仅汇报等我拍板" (autoContinueOnWakeup === false)
+    const p = job.pill || {}
+    const sec = Math.round(Number(p.elapsedMs || 0) / 1000)
+    const cleanOutputText = extractReadableOutput(String(p.output || ''))
+    if (!isThreadAutoContinueEnabled(th)) {
+      const now = Date.now()
+      const reportMsg = {
+        id: `m_a_${now.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+        role: 'assistant',
+        status: job.status === 'done' ? 'done' : 'error',
+        engine: 'freehand',
+        isAsyncWakeup: true,
+        wakeupJobId: job.id,
+        wakeupJobTitle: p.title || '后台任务',
+        wakeupJobStatus: job.status,
+        wakeupWorkerLabel: [p.agentLabel || p.agentId || 'worker', p.modelUsed].filter(Boolean).join(' · '),
+        wakeupElapsedSec: sec,
+        worktreePath: job.worktreeInfo?.path || th.worktreePath || null,
+        worktreeName: job.worktreeInfo?.displayName || th.worktreeName || '',
+        intro: '',
+        content: [
+          `后台任务 **${p.title || job.id}** 已${job.status === 'done' ? '完成' : '异常结束'}（耗时 ${sec}s，当前为「仅汇报」模式，已暂停自动继续派发）。`,
+          p.outputFilePath ? `- 已落盘：\`${p.outputFilePath}\`` : null,
+          p.digestPath ? `- 摘要：\`${p.digestPath}\`` : null,
+          p.error ? `- 错误：${p.error}` : null,
+          cleanOutputText ? `\n${cleanOutputText.slice(0, 1200)}` : null
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        delegations: [],
+        meter: null,
+        diffStat: '',
+        error: job.status === 'done' ? null : p.error || null,
+        createdAt: now,
+        finishedAt: now
+      }
+      th.messages.push(reportMsg)
+      th.updatedAt = now
+      persistAndNotify()
+      return
+    }
+
+    // 3. Consecutive Auto-Wakeup Circuit Breaker: stop runaway retry storms after 5 back-to-back
+    // automatic wakeups with no user turn in between, asking the user to confirm continuing.
+    const wakeCount = (consecutiveWakeupsByThread.get(th.id) || 0) + 1
+    consecutiveWakeupsByThread.set(th.id, wakeCount)
+    if (wakeCount > MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+      const now = Date.now()
+      const pauseMsg = {
+        id: `m_a_${now.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+        role: 'assistant',
+        status: 'awaiting_answer',
+        engine: 'freehand',
+        isAsyncWakeup: true,
+        wakeupJobId: job.id,
+        wakeupJobTitle: p.title || '后台任务',
+        wakeupJobStatus: job.status,
+        wakeupWorkerLabel: [p.agentLabel || p.agentId || 'worker', p.modelUsed].filter(Boolean).join(' · '),
+        wakeupElapsedSec: sec,
+        worktreePath: job.worktreeInfo?.path || th.worktreePath || null,
+        worktreeName: job.worktreeInfo?.displayName || th.worktreeName || '',
+        intro: '',
+        content: `已连续自动唤醒推进 ${MAX_CONSECUTIVE_AUTO_WAKEUPS} 轮（最新完成：**${p.title || job.id}**，${sec}s）。为防止连环空转，已自动熔断暂停，请确认是否继续推进。`,
+        attention: {
+          question: `连续自动推进已达 ${MAX_CONSECUTIVE_AUTO_WAKEUPS} 轮上限，是否继续自动推进下一阶段？`,
+          options: ['继续推进下一步', '先停下来，我先复核当前产物'],
+          context: `最新完成任务：${p.title || job.id}（${p.agentLabel || p.agentId || 'worker'}，${sec}s，status=${job.status}）`,
+          askedAt: now,
+          answeredAt: null,
+          answer: null
+        },
+        delegations: [],
+        meter: null,
+        diffStat: '',
+        error: null,
+        createdAt: now,
+        finishedAt: now
+      }
+      th.messages.push(pauseMsg)
+      th.updatedAt = now
+      recordThreadEvent(th.id, {
+        turnId: pauseMsg.id,
+        worktreePath: pauseMsg.worktreePath,
+        worktreeName: pauseMsg.worktreeName,
+        type: 'attention.asked',
+        payload: { question: pauseMsg.attention.question, breaker: true, wakeCount }
+      })
+      persistAndNotify()
+      return
+    }
+
     enqueueThreadBrainTurn(th.id, async () => {
       if (stopped) return
       const liveThread = threads.find((t) => t.id === job.threadId)
       if (!liveThread) return
+      if (findUnansweredAttention(liveThread)) {
+        persistAndNotify()
+        return
+      }
       const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
       syncThreadPinnedWorktree(liveThread, saSnap)
       const worktreeInfo = resolveWorktreeInfo(liveThread.worktreeSelector, '', saSnap, {
@@ -1004,21 +1404,21 @@ export function createSupervisorChatManager({
           : liveFleetHosts.find((h) => h.id === hostId) || liveFleetHosts[0]
 
       const now = Date.now()
-      const p = job.pill || {}
-      const sec = Math.round(Number(p.elapsedMs || 0) / 1000)
       const filesTxt =
         Array.isArray(p.changedFiles) && p.changedFiles.length > 0
           ? p.changedFiles.slice(0, 12).map((f) => `${f.status}:${f.path}`).join(', ')
           : 'none'
+      const readableExcerpt = extractReadableOutput(String(p.output || '(no output)'))
       const wakeupPrompt = [
         `[ASYNC_JOB_COMPLETED jobId=${job.id} status=${job.status} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
         `Title: ${p.title || '后台任务'}`,
         `Worker: ${p.agentLabel || p.agentId || 'worker'}${p.modelUsed ? ` / ${p.modelUsed}` : ''}`,
         `Changed files: ${filesTxt}`,
+        p.outputFilePath ? `Saved output file: ${p.outputFilePath}` : null,
         p.digestPath ? `Digest file: ${p.digestPath}` : null,
         p.logPath ? `Full log: ${p.logPath}` : null,
         p.error ? `Error: ${p.error}` : null,
-        `Output excerpt:\n${String(p.output || '(no output)').slice(0, 2600)}`,
+        `Output excerpt:\n${readableExcerpt.slice(0, 2600)}`,
         '',
         'Instruction: A background worker just finished asynchronously. Summarize the key result concisely for the user in Chinese, and either dispatch the next planned step (if obvious and authorized by the user’s earlier goal), ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}.'
       ]
@@ -1034,6 +1434,8 @@ export function createSupervisorChatManager({
         wakeupJobId: job.id,
         wakeupJobTitle: p.title || '后台任务',
         wakeupJobStatus: job.status,
+        wakeupWorkerLabel: [p.agentLabel || p.agentId || 'worker', p.modelUsed].filter(Boolean).join(' · '),
+        wakeupElapsedSec: sec,
         brainId: brain.id,
         brainLabel: brain.label,
         targetHost: hostId,
@@ -1183,6 +1585,111 @@ export function createSupervisorChatManager({
       persistAndNotify()
     }
     return { ...res, jobId, threadId: job.threadId, snapshot: getSnapshot(job.threadId) }
+  }
+
+  function cancelAllJobs(threadId = null) {
+    const targetTid = threadId || threads[0]?.id || null
+    const cancelledIds = []
+    for (const job of Array.from(activeJobs.values())) {
+      if (targetTid && job.threadId !== targetTid) continue
+      job.status = 'cancelled'
+      try {
+        job.abortController.abort()
+      } catch {
+        // ignore
+      }
+      activeJobs.delete(job.id)
+      if (job.pill) {
+        job.pill.status = 'cancelled'
+        job.pill.error = '用户一键停止全部后台任务'
+        job.pill.finishedAt = Date.now()
+      }
+      cancelledIds.push(job.id)
+    }
+    if (cancelledIds.length > 0) persistAndNotify()
+    return { ok: true, cancelledCount: cancelledIds.length, cancelledIds, snapshot: getSnapshot(targetTid) }
+  }
+
+  function setThreadPrefs({ threadId = null, asyncWorkers: nextAsync = undefined, autoContinueOnWakeup = undefined } = {}) {
+    const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0] || ensureDefaultThread()
+    if (typeof nextAsync === 'boolean') th.asyncWorkers = nextAsync
+    if (typeof autoContinueOnWakeup === 'boolean') th.autoContinueOnWakeup = autoContinueOnWakeup
+    th.updatedAt = Date.now()
+    persistAndNotify()
+    return {
+      ok: true,
+      threadId: th.id,
+      asyncWorkers: isThreadAsyncEnabled(th),
+      autoContinueOnWakeup: isThreadAutoContinueEnabled(th),
+      snapshot: getSnapshot(th.id)
+    }
+  }
+
+  function readStepDetail({ threadId = null, msgId = null, pillKey = null, jobId = null } = {}) {
+    const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0] || null
+    if (!th) return { ok: false, error: '未找到对应对话线程' }
+    let foundMsg = null
+    let foundPill = null
+    for (let i = (th.messages || []).length - 1; i >= 0; i -= 1) {
+      const m = th.messages[i]
+      if (msgId && m.id !== msgId) continue
+      for (const d of m.delegations || []) {
+        if ((jobId && d.jobId === jobId) || (pillKey && d.key === pillKey && (!msgId || m.id === msgId))) {
+          foundMsg = m
+          foundPill = d
+          break
+        }
+      }
+      if (foundPill) break
+    }
+    if (!foundPill) return { ok: false, error: '未找到该步骤记录' }
+
+    let fullOutput = String(foundPill.output || '')
+    const MAX_LOG_READ = 120 * 1024
+    if (foundPill.logPath && fs.existsSync(foundPill.logPath)) {
+      try {
+        const diskTxt = fs.readFileSync(foundPill.logPath, 'utf8')
+        if (diskTxt && diskTxt.length > fullOutput.length) {
+          fullOutput =
+            diskTxt.length > MAX_LOG_READ
+              ? `...[前部已截断 ${diskTxt.length - MAX_LOG_READ} 字符，完整日志见 ${foundPill.logPath}]...\n\n${diskTxt.slice(-MAX_LOG_READ)}`
+              : diskTxt
+        }
+      } catch {
+        // fallback to in-memory output
+      }
+    }
+    let digestContent = ''
+    if (foundPill.digestPath && fs.existsSync(foundPill.digestPath)) {
+      try {
+        digestContent = fs.readFileSync(foundPill.digestPath, 'utf8').slice(0, 12000)
+      } catch {
+        // ignore
+      }
+    }
+    return {
+      ok: true,
+      threadId: th.id,
+      msgId: foundMsg.id,
+      pillKey: foundPill.key,
+      jobId: foundPill.jobId || null,
+      title: foundPill.title || '',
+      agentId: foundPill.agentId || '',
+      agentLabel: foundPill.agentLabel || '',
+      modelUsed: foundPill.modelUsed || null,
+      status: foundPill.status,
+      command: String(foundPill.command || ''),
+      output: fullOutput,
+      digestContent,
+      progressTail: String(foundPill.progressTail || ''),
+      traceEvents: Array.isArray(foundPill.traceEvents) ? foundPill.traceEvents : [],
+      changedFiles: Array.isArray(foundPill.changedFiles) ? foundPill.changedFiles : [],
+      logPath: foundPill.logPath || null,
+      digestPath: foundPill.digestPath || null,
+      outputFilePath: foundPill.outputFilePath || null,
+      failoverNote: foundPill.failoverNote || null,
+      error: foundPill.error || null
+    }
   }
 
   function makeNewThread({
@@ -1455,17 +1962,29 @@ export function createSupervisorChatManager({
     const activeStage = current ? computeTicketStage(current, { isRunning: activeAborts.has(current.id) }) : null
 
     const currentJobs = current?.id ? getRunningJobsForThread(current.id).map(serializeJobSummary) : []
+    const currentThreadJobs = current ? collectThreadJobsHistory(current, 24) : []
+    const pendingAttention = current ? findUnansweredAttention(current) : null
     const allRunningJobThreadIds = new Set(Array.from(activeJobs.values()).filter((j) => j.status === 'running').map((j) => j.threadId))
 
     const runningIds = new Set([...activeAborts.keys(), ...threadTurnChains.keys()])
-    return {
+    const rawSnap = {
       mode: 'freehand-single-pane-supervisor',
       architecture: 'dsh-superagent',
-      asyncWorkers: Boolean(asyncWorkers),
+      asyncWorkers: current ? isThreadAsyncEnabled(current) : Boolean(asyncWorkers),
+      autoContinueOnWakeup: current ? isThreadAutoContinueEnabled(current) : true,
       brains: SUPERVISOR_BRAINS.map(({ id, label }) => ({ id, label })),
       threads: threadSummaries,
-      activeThread: current ? { ...current, stage: activeStage } : current,
+      activeThread: current
+        ? {
+            ...current,
+            stage: activeStage,
+            asyncWorkers: isThreadAsyncEnabled(current),
+            autoContinueOnWakeup: isThreadAutoContinueEnabled(current),
+            pendingAttention
+          }
+        : current,
       activeJobs: currentJobs,
+      threadJobs: currentThreadJobs,
       activeMemory: {
         path: memMeta.path,
         bytes: memMeta.bytes
@@ -1499,6 +2018,7 @@ export function createSupervisorChatManager({
       experience: getRoutingExperienceSnapshot({ ledgerPath: experiencePath, playbookPath }),
       circuitBreaker: saSnap.circuitBreaker || { tripped: false }
     }
+    return slimSnapshotForTransport(rawSnap)
   }
 
   function resolveWorktreeInfo(selector, goal, saSnap, { fallbackPath = null, fallbackName = null } = {}) {
@@ -1744,10 +2264,10 @@ export function createSupervisorChatManager({
 
         const historyMsgs = thread.messages
           .filter((m) => m.id !== assistantMsg.id && (m.role === 'user' || (m.role === 'assistant' && m.content)))
-          .slice(-8)
+          .slice(-6)
           .map((m) => ({
             role: m.role,
-            content: String(m.content || '').slice(0, 1800)
+            content: String(m.content || '').slice(0, 1200)
           }))
 
         loopMessages = []
@@ -2180,6 +2700,7 @@ export function createSupervisorChatManager({
                 memfwHints,
                 excludeVendors,
                 recentVendors: threadRecentVendors,
+                recentInfraFailures: getActiveInfraCooldowns(),
                 fetchImpl
               })
               const unified = resolveUnifiedWorkerDispatch({
@@ -2405,6 +2926,7 @@ export function createSupervisorChatManager({
                   learningMode === 'prefill' ||
                   ['user-explicit', 'role-binding', 'paired-reviewer', 'fugu-trusted'].includes(unified.authority)
                 if (canApplyAuthority) {
+                  const origCmd = act.command
                   act.command = rewriteSaWorkerCommand(act.command, {
                     agentId: unified.agent.id,
                     model: unified.profile?.model || '',
@@ -2412,6 +2934,9 @@ export function createSupervisorChatManager({
                     effort: unified.profile?.effort && unified.profile.effort !== 'auto' ? unified.profile.effort : '',
                     context: unified.profile?.context && unified.profile.context !== 'auto' ? unified.profile.context : ''
                   })
+                  if (act.command !== origCmd && (!spec.agent || spec.agent === 'auto')) {
+                    act._autoRoutedNote = `[auto-routed by local router from --agent auto -> ${unified.agent.id}${unified.profile?.model ? ` / ${unified.profile.model}` : ''}]`
+                  }
                 }
               }
 
@@ -2576,6 +3101,10 @@ export function createSupervisorChatManager({
                 pill.failoverNote = wm.failoverNote
                 changed = true
               }
+              if (wm.savedOutputPath && pill.outputFilePath !== wm.savedOutputPath) {
+                pill.outputFilePath = wm.savedOutputPath
+                changed = true
+              }
               return changed
             }
 
@@ -2590,6 +3119,7 @@ export function createSupervisorChatManager({
                 cwd: effectiveCwd,
                 timeoutSec: act.timeoutSec,
                 stepIndex: isParallelBatch ? Number(`${step}${idx + 1}`) : step,
+                turnTag: assistantMsg.id,
                 memoryFile: ws.memoryFile,
                 scratchDir: ws.scratchDir,
                 rosterFile: ws.rosterFile,
@@ -2605,7 +3135,8 @@ export function createSupervisorChatManager({
                   }
                 },
                 onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, procCount, workerMeta }) => {
-                  const metaChanged = applyWorkerMeta(workerMeta || parseSaWorkerMetadata(tail))
+                  // Only stamp worker identity onto actual `sa-worker` pills — never let `shell cat step.log` hijack pill metadata
+                  const metaChanged = meta.isWorker ? applyWorkerMeta(workerMeta || parseSaWorkerMetadata(tail)) : false
                   if (tail) {
                     pill.progressTail = tail
                     const freshEvents = extractStructuredTraceEvents(tail, { maxEvents: 12 })
@@ -2660,13 +3191,19 @@ export function createSupervisorChatManager({
               if (extEntry) removeActiveExtender(thread.id, extEntry)
             }
 
-            applyWorkerMeta(res.workerMeta || parseSaWorkerMetadata(res.output))
+            const finalWorkerMeta = meta.isWorker ? res.workerMeta || parseSaWorkerMetadata(res.output) : null
+            if (meta.isWorker) applyWorkerMeta(finalWorkerMeta)
+            // Credit infra cooldown to the pre-failover agent so broken adapters never loop 10x
+            if (meta.isWorker && finalWorkerMeta?.failoverFromAgentId) {
+              recordInfraCooldown(finalWorkerMeta.failoverFromAgentId, finalWorkerMeta.failoverReason || 'failover')
+            }
             pill.elapsedMs = res.elapsedMs || Date.now() - pill.startedAt
             pill.finishedAt = Date.now()
             pill.exitCode = res.exitCode
             pill.logPath = res.logPath || null
-            pill.output = String(res.output || '').slice(0, 8000)
-            pill.progressTail = String(res.output || '').trim().slice(-260)
+            const cleanStepOut = meta.isWorker ? extractReadableOutput(String(res.output || '')) : String(res.output || '')
+            pill.output = cleanStepOut.slice(0, 8000)
+            pill.progressTail = cleanStepOut.trim().slice(-260)
             const finalTraces = extractStructuredTraceEvents(pill.output, { maxEvents: 50 })
             if (finalTraces.length > 0) {
               const existingKeys = new Set((pill.traceEvents || []).map((e) => `${e.kind}|${e.detail}`))
@@ -2749,6 +3286,7 @@ export function createSupervisorChatManager({
               res.ok && (meta.isWorker || meta.isFleet)
                 ? writeStepDigest({
                     scratchDir: ws.scratchDir,
+                    turnId: assistantMsg.id,
                     pillKey: pill.key,
                     title: pill.title,
                     agentLabel: pill.agentLabel,
@@ -2802,6 +3340,12 @@ export function createSupervisorChatManager({
               })
             }
             if (meta.isWorker && !res.cancelled) {
+              if (!res.ok) {
+                const fKind = classifyFailureKind(pill.error || pill.output || '', { model: pill.modelUsed || '' })
+                if (fKind === 'infra_error') {
+                  recordInfraCooldown(pill.agentId, pill.error || 'infra_error')
+                }
+              }
               const cmdSpec = parseSaWorkerCommandSpec(act.command)
               const expRepo = worktreeInfo.remoteRepoName || worktreeInfo.folderName || ''
               const testsPassed = Boolean(res.ok && detectVerifiedTestPass(pill.output))
@@ -2845,7 +3389,7 @@ export function createSupervisorChatManager({
 
           // Async Background Job Plane (Plan A): detach heavy sa-worker / sa-fleet steps
           // so Super-Agent returns immediately and keeps chat permanently unlocked while workers run.
-          if (asyncWorkers) {
+          if (isThreadAsyncEnabled(thread)) {
             const syncEntries = batchEntries.filter((e) => !e.meta.isWorker && !e.meta.isFleet)
             const asyncEntries = batchEntries.filter((e) => e.meta.isWorker || e.meta.isFleet)
             if (asyncEntries.length > 0) {
@@ -2863,7 +3407,7 @@ export function createSupervisorChatManager({
               const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
               const dispatchLines = spawnedJobs.map(
                 (j) =>
-                  `- [ASYNC_JOB_DISPATCHED jobId=${j.id} title="${j.pill.title}" agent=${j.act?._resolvedAgent || j.pill.agentLabel} status=running]`
+                  `- [ASYNC_JOB_DISPATCHED jobId=${j.id} title="${j.pill.title}" agent=${j.act?._resolvedAgent || j.pill.agentLabel} status=running${j.act?._autoRoutedNote ? ` ${j.act._autoRoutedNote}` : ''}]`
               )
               const syncLines = syncSettled.map(
                 ({ act, pill, res }) =>
@@ -3104,7 +3648,7 @@ export function createSupervisorChatManager({
         targetHost: validatedHost || getLocalHostId()
       })
     }
-    if (!asyncWorkers && activeAborts.has(thread.id)) {
+    if (!isThreadAsyncEnabled(thread) && activeAborts.has(thread.id)) {
       throw new Error('当前对话正在执行中，请等待完成或先点击「停止」')
     }
 
@@ -3213,6 +3757,8 @@ export function createSupervisorChatManager({
 
     thread.messages.push(userMsg, assistantMsg)
     thread.updatedAt = now
+    // Fresh user message resets the consecutive auto-wakeup circuit breaker
+    consecutiveWakeupsByThread.set(thread.id, 0)
     threads = [thread, ...threads.filter((t) => t.id !== thread.id)]
 
     const startThisTurn = async () => {
@@ -3240,7 +3786,7 @@ export function createSupervisorChatManager({
       })
     }
 
-    if (asyncWorkers) {
+    if (isThreadAsyncEnabled(thread)) {
       persistAndNotify()
       void enqueueThreadBrainTurn(thread.id, startThisTurn)
     } else {
@@ -3494,6 +4040,7 @@ export function createSupervisorChatManager({
   async function answerAttention({ threadId, answer, brainId = null, targetHost = null, saveToMemfw = false } = {}) {
     const clean = String(answer || '').trim()
     if (!clean) throw new Error('请输入决策回答')
+    if (threadId) consecutiveWakeupsByThread.set(threadId, 0)
     if (saveToMemfw) {
       const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
       const openAttMsg = th
@@ -3903,7 +4450,10 @@ export function createSupervisorChatManager({
     extendTurnTimeout,
     cancelTurn,
     cancelJob,
+    cancelAllJobs,
     extendJob,
+    setThreadPrefs,
+    readStepDetail,
     deleteThread,
     readMemory,
     writeMemory,

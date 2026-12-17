@@ -135,6 +135,7 @@ export function scoreWithLocalBandit({
   memfwHints = [],
   excludeVendors = [],
   recentVendors = [],
+  recentInfraFailures = null,
   now = Date.now(),
   confidenceThreshold = DEFAULT_CONFIDENCE_THRESHOLD
 } = {}) {
@@ -217,6 +218,27 @@ export function scoreWithLocalBandit({
     return (cp.tier === 'free' || cp.tier === 'economy') && pct >= 80
   })
 
+  // Short-term infra cooldown (10 min): any agent that recently hit an infra_error (e.g. missing
+  // headless adapter, cyber_policy, auth/rate-limit) is heavily penalized so it cannot loop 10x.
+  const INFRA_COOLDOWN_MS = 10 * 60 * 1000
+  const recentInfraFailCount = new Map()
+  for (const e of entries || []) {
+    if (!e || e.ok !== false || e.failureKind !== 'infra_error') continue
+    const ts = Number(e.ts || 0)
+    if (ts > 0 && now - ts <= INFRA_COOLDOWN_MS) {
+      const aid = String(e.agentId || '').trim().toLowerCase()
+      if (aid) recentInfraFailCount.set(aid, (recentInfraFailCount.get(aid) || 0) + 1)
+    }
+  }
+  if (recentInfraFailures && typeof recentInfraFailures === 'object') {
+    const iter = recentInfraFailures instanceof Map ? recentInfraFailures.entries() : Object.entries(recentInfraFailures)
+    for (const [k, v] of iter) {
+      const aid = String(k || '').trim().toLowerCase()
+      const cnt = typeof v === 'number' ? v : Number(v?.count || 0)
+      if (aid && cnt > 0) recentInfraFailCount.set(aid, (recentInfraFailCount.get(aid) || 0) + cnt)
+    }
+  }
+
   // Count sliding-window vendor share across recent steps (last 6) so interleaved
   // Claude -> Codex -> Claude -> Codex ping-pong STILL triggers flagship cooldown!
   const recentWindow = Array.isArray(recentVendors) ? recentVendors.slice(-6) : []
@@ -270,9 +292,16 @@ export function scoreWithLocalBandit({
 
     // Bounded UCB exploration bonus: give zero-sample high-quota domestic economy models a real chance
     // to accumulate verified runs instead of being permanently overshadowed by a flagship's history.
+    const infraCooldownHits = recentInfraFailCount.get(String(a.id || '').toLowerCase()) || 0
+    const infraCooldownPenalty = infraCooldownHits > 0 ? -(32 + Math.min(20, (infraCooldownHits - 1) * 10)) : 0
     const agentRuns = stat ? stat.runs : 0
-    let ucbBonus = totalRoleRuns >= 3 ? Math.min(4.5, 2.2 * Math.sqrt(Math.log(totalRoleRuns + 1) / (agentRuns + 1))) : 0
-    if (agentRuns === 0 && (costProf.tier === 'economy' || costProf.tier === 'free') && quotaPct >= 85) {
+    let ucbBonus =
+      infraCooldownHits > 0
+        ? 0
+        : totalRoleRuns >= 3
+          ? Math.min(4.5, 2.2 * Math.sqrt(Math.log(totalRoleRuns + 1) / (agentRuns + 1)))
+          : 0
+    if (infraCooldownHits === 0 && agentRuns === 0 && (costProf.tier === 'economy' || costProf.tier === 'free') && quotaPct >= 85) {
       ucbBonus += isHighComplexity ? 3.5 : 8.5
     }
     // Prefer high-context models slightly for large multi-file tasks
@@ -291,7 +320,8 @@ export function scoreWithLocalBandit({
       costScore +
       streakPenalty +
       ucbBonus +
-      largeScopeBonus
+      largeScopeBonus +
+      infraCooldownPenalty
 
     // Cap flagship model tier on low/medium complexity so Claude never defaults to Opus for routine tasks
     let pickedModel = (trustedRule?.agentId === a.id && trustedRule.model) || stat?.model || ''
@@ -426,6 +456,7 @@ export async function runDecisionModel({
   memfwHints = [],
   excludeVendors = [],
   recentVendors = [],
+  recentInfraFailures = null,
   timeoutMs = 2500,
   fetchImpl = globalThis.fetch,
   env = process.env,
@@ -443,6 +474,7 @@ export async function runDecisionModel({
     memfwHints,
     excludeVendors,
     recentVendors,
+    recentInfraFailures,
     now,
     confidenceThreshold: cleanThreshold
   })

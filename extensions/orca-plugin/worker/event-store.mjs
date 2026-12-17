@@ -519,11 +519,12 @@ export function appendBrainTrace(threadId, entry = {}, baseDir = DEFAULT_THREADS
 
 /**
  * Auto-distill large worker outputs (> 1500 chars) into a clean, compact markdown digest
- * inside `$SA_SCRATCH_DIR/digest-<pillKey>.md` so downstream workers don't waste time
- * reading 50KB+ raw terminal logs.
+ * inside `$SA_SCRATCH_DIR/digest-<turnTag>-<pillKey>.md` so downstream workers don't waste
+ * time reading 50KB+ raw terminal logs or colliding across turns.
  */
 export function writeStepDigest({
   scratchDir,
+  turnId = '',
   pillKey = 'step',
   title = '',
   agentLabel = '',
@@ -538,7 +539,12 @@ export function writeStepDigest({
   try {
     fs.mkdirSync(scratchDir, { recursive: true, mode: 0o700 })
     const safeKey = String(pillKey || 'step').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)
-    const digestPath = path.join(scratchDir, `digest-${safeKey}.md`)
+    const shortTurn = String(turnId || '')
+      .replace(/^m_[au]_/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(-10)
+    const fileName = shortTurn ? `digest-${shortTurn}-${safeKey}.md` : `digest-${safeKey}.md`
+    const digestPath = path.join(scratchDir, fileName)
     const cleanedLines = raw
       .replace(/\r\n/g, '\n')
       .split('\n')
@@ -547,6 +553,8 @@ export function writeStepDigest({
         const t = l.trim()
         if (!t) return false
         if (t.startsWith('[sa-worker]') || t.startsWith('[sa-worker:')) return false
+        // Never allow raw stream-json protocol frames (init / user prompt echo) to pollute step digests
+        if (t.startsWith('{"type":')) return false
         if (/^执行命令:|^thinking\b|^Reading\b/i.test(t)) return false
         return true
       })

@@ -75,7 +75,7 @@ export function classifyFailureKind(errorText = '', { model = '' } = {}) {
   const mod = String(model || '').trim().toLowerCase()
   if (mod === 'pytest' || /^--?[a-z]/.test(mod)) return 'infra_error'
   if (
-    /unrecognized_model|unknown\s+flag|unknown\s+option|cli_arg_error|took\s+"--dangerously-skip-permissions"|auth_error|unauthorized|invalid[_\s-]*api[_\s-]*key|quota[_\s-]*exhausted|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|ENOENT|spawn\s+\S+\s+ENOENT|aborted|cancelled/i.test(
+    /unrecognized_model|unknown\s+flag|unknown\s+option|cli_arg_error|took\s+"--dangerously-skip-permissions"|auth_error|unauthorized|invalid[_\s-]*api[_\s-]*key|quota[_\s-]*exhausted|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|ENOENT|spawn\s+\S+\s+ENOENT|aborted|cancelled|暂不支持静默后台执行|cyber_policy|安全策略拦截|syntax error near unexpected token/i.test(
       err
     )
   ) {

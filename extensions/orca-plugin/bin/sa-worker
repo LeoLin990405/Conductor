@@ -19,6 +19,7 @@ import path from 'node:path'
 import { resolveAdaptiveTimeoutPolicy } from '../worker/freehand-runtime.mjs'
 import {
   CONTEXT_PRESETS,
+  expandSlashCommandPrompt,
   resolveEffectiveModelLabel,
   resolveWorkerExecutionProfile,
   runHeadlessWorker
@@ -46,6 +47,7 @@ function parseArgs(argv) {
     timeoutSec: null,
     idleTimeoutSec: null,
     promptFile: null,
+    outputFile: null,
     withMemory: false,
     promptParts: []
   }
@@ -81,9 +83,10 @@ function parseArgs(argv) {
       const raw = Number(argv[++i])
       if (Number.isFinite(raw) && raw >= 0) opts.idleTimeoutSec = Math.min(3600, Math.round(raw))
     } else if (a === '--prompt-file' || a === '-f') opts.promptFile = argv[++i] || null
+    else if (a === '--output-file' || a === '-o') opts.outputFile = argv[++i] || null
     else if (a === '--with-memory') opts.withMemory = true
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: sa-worker --list | sa-worker [--agent <id|auto>] [--role <role>] [--mode <plan|build>] [--effort <low|medium|high|max>] [--tier <fast|balanced|deep>] [--model <id>] [--exclude-vendor <v>] [--cwd <dir>] [--timeout <sec|auto|0>] [--idle-timeout <sec>] [--prompt-file <file>] "<prompt>"')
+      console.log('Usage: sa-worker --list | sa-worker [--agent <id|auto>] [--role <role>] [--mode <plan|build>] [--effort <low|medium|high|max>] [--tier <fast|balanced|deep>] [--model <id>] [--exclude-vendor <v>] [--cwd <dir>] [--timeout <sec|auto|0>] [--idle-timeout <sec>] [--prompt-file <file>] [--output-file <scratch-file>] "<prompt>"')
       process.exit(0)
     } else {
       opts.promptParts.push(a)
@@ -166,6 +169,16 @@ async function main() {
   if (!prompt) {
     console.error('[sa-worker] error: missing prompt')
     process.exit(2)
+  }
+
+  // Expand leading `/slash` command template across all 13 CLIs before running
+  const slashRes = expandSlashCommandPrompt(prompt, { cwd: opts.cwd })
+  if (slashRes.expanded) {
+    prompt = slashRes.prompt
+  }
+
+  if (opts.outputFile) {
+    prompt = `${prompt}\n\n[注意：当前任务已由宿主配置 --output-file，请直接把完整最终正文输出到标准回复中，无需在 plan 模式下尝试写文件，宿主会在你完成后自动原子落盘到目标 scratch 文件。]`
   }
 
   if (opts.withMemory) {
@@ -338,7 +351,28 @@ function emitWorkerMeta(line) {
   }
 
   if (res.ok) {
-    process.stdout.write(`${String(res.output || '').trim()}\n`)
+    const cleanOut = String(res.output || '').trim()
+    if (opts.outputFile && cleanOut) {
+      const resolvedOut = path.resolve(opts.outputFile)
+      const scratchBase = process.env.SA_SCRATCH_DIR ? path.resolve(process.env.SA_SCRATCH_DIR) : ''
+      const inScratch = scratchBase && (resolvedOut === scratchBase || resolvedOut.startsWith(`${scratchBase}${path.sep}`))
+      const inTmp = resolvedOut.startsWith('/tmp/') || resolvedOut.startsWith('/private/tmp/')
+      if (inScratch || inTmp) {
+        try {
+          fs.mkdirSync(path.dirname(resolvedOut), { recursive: true, mode: 0o700 })
+          const tmp = `${resolvedOut}.${process.pid}.tmp`
+          fs.writeFileSync(tmp, `${cleanOut}\n`, { encoding: 'utf8', mode: 0o600 })
+          try { fs.chmodSync(tmp, 0o600) } catch {}
+          fs.renameSync(tmp, resolvedOut)
+          emitWorkerMeta(`[sa-worker] saved_output=${resolvedOut}`)
+        } catch (err) {
+          emitWorkerMeta(`[sa-worker] warn: failed to write --output-file (${err?.message || err})`)
+        }
+      } else {
+        emitWorkerMeta('[sa-worker] warn: --output-file rejected (must be inside $SA_SCRATCH_DIR or /tmp)')
+      }
+    }
+    process.stdout.write(`${cleanOut}\n`)
     process.exit(0)
   }
   if (res.output) process.stdout.write(`${String(res.output).trim()}\n`)

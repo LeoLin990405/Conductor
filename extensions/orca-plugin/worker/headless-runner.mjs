@@ -90,6 +90,7 @@ export const CLI_CAPABILITIES = Object.freeze({
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     contextKind: 'native',
     contextFlagLabel: '--autocompact',
+    slashCommands: 'native+prompt',
     fallbackModels: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5']
   },
   codex: {
@@ -97,69 +98,144 @@ export const CLI_CAPABILITIES = Object.freeze({
     efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     contextKind: 'native',
     contextFlagLabel: 'model_auto_compact_token_limit',
+    slashCommands: 'prompt-expanded',
     fallbackModels: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra']
   },
   grok: {
     supportsModel: true,
     efforts: ['low', 'medium', 'high', 'xhigh'],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6']
   },
   pi: {
     supportsModel: true,
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: ['stepfun/step-5', 'stepfun/step-ultracode', 'stepfun/step-3.7-flash']
   },
   zcode: {
     supportsModel: true,
     efforts: ['low', 'medium', 'high', 'max'],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: ['glm-5.3', 'glm-5.1', 'glm-4.7']
+  },
+  'minimax-code': {
+    supportsModel: true,
+    efforts: ['low', 'medium', 'high', 'max'],
+    contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
+    fallbackModels: ['minimax/MiniMax-M4', 'minimax/MiniMax-M3']
   },
   'mimo-code': {
     supportsModel: true,
     efforts: ['low', 'medium', 'high', 'max'],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: ['xiaomi/mimo-v2-pro', 'xiaomi/mimo-v2-omni']
   },
   kimi: {
     supportsModel: true,
     efforts: [],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: ['kimi-k3.1', 'kimi-k2.5']
   },
   'qwen-code': {
     supportsModel: true,
     efforts: [],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: ['qwen3-coder-plus', 'qwen3.5-plus']
   },
   omp: {
     supportsModel: true,
     efforts: [],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: ['doubao-seed-evolving', 'doubao-seed-2-2-turbo', 'doubao-seed-2.2-turbo', 'doubao-seed-2.1-pro']
   },
   dsh: {
     supportsModel: false,
     efforts: [],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: []
   },
   antigravity: {
     supportsModel: true,
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: []
   },
   opencode: {
     supportsModel: true,
     efforts: [],
     contextKind: 'budget',
+    slashCommands: 'prompt-expanded',
     fallbackModels: []
   }
 })
+
+/**
+ * Universal headless `/slash` command expander across all 13 CLIs:
+ * When a prompt starts with `/cmd [args]`, searches project & user command/skill templates
+ * (`.claude/commands`, `.agents/commands`, `~/.claude/commands`, `~/.codex/prompts`,
+ * `~/.agents/skills/<cmd>/SKILL.md`, `~/.gemini/config/skills/<cmd>/SKILL.md`) and expands
+ * `$ARGUMENTS` cleanly so non-TUI CLIs and `sa-fleet` remote workers run slash workflows reliably.
+ */
+export function expandSlashCommandPrompt(prompt, { cwd = '', homeDir = os.homedir() } = {}) {
+  const raw = String(prompt || '').trim()
+  const m = raw.match(/^\/([a-zA-Z0-9][a-zA-Z0-9._:-]{0,63})(?:\s+([\s\S]*))?$/)
+  if (!m) return { prompt: raw, expanded: false, commandName: null, templatePath: null }
+  const cmdName = m[1]
+  const restArgs = String(m[2] || '').trim()
+  if (cmdName.includes('..') || cmdName.includes('/') || cmdName.includes('\\')) {
+    return { prompt: raw, expanded: false, commandName: null, templatePath: null }
+  }
+  const safeFile = `${cmdName.replace(/:/g, path.sep)}.md`
+  const candidates = []
+  if (cwd) {
+    candidates.push(
+      path.join(cwd, '.claude', 'commands', safeFile),
+      path.join(cwd, '.agents', 'commands', safeFile),
+      path.join(cwd, '.codex', 'prompts', safeFile),
+      path.join(cwd, '.agents', 'skills', cmdName, 'SKILL.md')
+    )
+  }
+  if (homeDir) {
+    candidates.push(
+      path.join(homeDir, '.claude', 'commands', safeFile),
+      path.join(homeDir, '.codex', 'prompts', safeFile),
+      path.join(homeDir, '.agents', 'skills', cmdName, 'SKILL.md'),
+      path.join(homeDir, '.gemini', 'config', 'skills', cmdName, 'SKILL.md')
+    )
+  }
+  for (const cand of candidates) {
+    try {
+      if (!fs.existsSync(cand) || !fs.statSync(cand).isFile()) continue
+      const tpl = fs.readFileSync(cand, 'utf8').trim()
+      if (!tpl) continue
+      const body = tpl.includes('$ARGUMENTS')
+        ? tpl.replace(/\$ARGUMENTS/g, restArgs)
+        : restArgs
+          ? `${tpl}\n\n---\nUser arguments:\n${restArgs}`
+          : tpl
+      return {
+        prompt: `[Expanded slash command /${cmdName} from ${path.basename(cand)}]\n${body}`,
+        expanded: true,
+        commandName: cmdName,
+        templatePath: cand
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return { prompt: raw, expanded: false, commandName: cmdName, templatePath: null }
+}
 
 const VALID_MODES = new Set(['plan', 'build'])
 export const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
@@ -369,6 +445,36 @@ export function buildHeadlessCommandSpec(
         cwd: workDir
       }
     }
+    case 'minimax-code': {
+      // Official MiniMax Code CLI (`mcode exec`) headless mode
+      const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
+      const args = [
+        'exec',
+        '--cwd',
+        workDir,
+        '--prompt-mode',
+        'coding',
+        '--permission',
+        cleanMode === 'plan' ? 'off' : 'full',
+        '--output-format',
+        'stream-json'
+      ]
+      if (cleanEffort) {
+        const mcodeEffort = cleanEffort === 'xhigh' || cleanEffort === 'ultra' ? 'max' : cleanEffort
+        args.push('--effort', mcodeEffort)
+      }
+      if (model) args.push('--model', model)
+      if (outputFile) args.push('-o', outputFile)
+      args.push(effectivePrompt)
+      return {
+        cmd: 'mcode',
+        args,
+        stdinText: null,
+        cwd: workDir,
+        outputFile,
+        streamProtocol: 'mcode-stream-json'
+      }
+    }
     case 'mimo-code': {
       // mimo is OpenCode-derived: headless subcommand is `mimo run` (`-p` is `--password`, NOT `--prompt`!)
       const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
@@ -425,9 +531,32 @@ export function extractProgressTail(rawText, maxLines = 6, maxChars = 420) {
   return tail.length > maxChars ? tail.slice(-maxChars) : tail
 }
 
+function extractContentBlocksText(content) {
+  if (typeof content === 'string') return content.trim()
+  if (!Array.isArray(content)) return ''
+  const parts = []
+  for (const blk of content) {
+    if (blk?.type === 'text' && typeof blk.text === 'string' && blk.text.trim()) {
+      parts.push(blk.text.trim())
+    }
+  }
+  return parts.join('\n').trim()
+}
+
+function formatCodexErrorInfo(errInfo, fallbackMsg = '') {
+  const code = typeof errInfo === 'string' ? errInfo : String(errInfo?.code || errInfo?.type || '')
+  const msg = String(fallbackMsg || errInfo?.message || '').trim()
+  if (/cyber_policy/i.test(code) || /cyber_policy/i.test(msg)) {
+    return `OpenAI cyber_policy 安全策略拦截（常见于对抗/绕过探针测试）${msg ? `: ${msg.slice(0, 140)}` : ''}`
+  }
+  if (code && msg) return `${code}: ${msg.slice(0, 180)}`
+  return (msg || code || '').slice(0, 220)
+}
+
 /**
- * Parse one NDJSON event line from `claude --output-format stream-json` or `codex exec --json`
- * into a crisp human-readable progress line + optional final result text.
+ * Parse one NDJSON event line from `claude/grok --output-format stream-json`,
+ * `codex exec --json`, or `mcode exec --output-format stream-json`
+ * into a crisp human-readable progress line + assistant text / final result / structured error.
  */
 export function parseStructuredCliEvent(line, protocol = '') {
   const clean = String(line || '').trim()
@@ -440,33 +569,76 @@ export function parseStructuredCliEvent(line, protocol = '') {
   }
   if (!obj || typeof obj !== 'object') return null
 
-  if (protocol === 'claude-stream-json') {
+  if (protocol === 'claude-stream-json' || protocol === 'mcode-stream-json') {
     if (obj.type === 'system' && obj.subtype === 'init' && typeof obj.model === 'string' && obj.model) {
       return { progressLine: `模型已就绪: ${obj.model}`, initModel: obj.model }
     }
     if (obj.type === 'system' && (obj.subtype === 'hook_started' || obj.subtype === 'hook_response')) {
       return { ignored: true }
     }
-    if (obj.type === 'result' && typeof obj.result === 'string') {
-      return { progressLine: '已完成输出，正在整理结果…', finalResult: obj.result.trim() }
+    if (obj.type === 'user') {
+      return { ignored: true }
+    }
+    if (obj.type === 'error') {
+      const errText = String(obj.error?.message || obj.message || obj.error || '执行报错').trim()
+      return { progressLine: `报错: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+    }
+    if (obj.type === 'result') {
+      const resStr =
+        typeof obj.result === 'string'
+          ? obj.result.trim()
+          : typeof obj.text === 'string'
+            ? obj.text.trim()
+            : extractContentBlocksText(obj.message?.content || obj.content)
+      if (obj.is_error) {
+        const errText = resStr || String(obj.error?.message || obj.error || '模型返回错误').trim()
+        return { progressLine: `执行失败: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+      }
+      if (resStr) {
+        return { progressLine: '已完成输出，正在整理结果…', finalResult: resStr }
+      }
+      return { ignored: true }
     }
     if (obj.type === 'thinking' && obj.subtype === 'delta' && typeof obj.text === 'string' && obj.text.trim()) {
       return { progressLine: `思考中: ${obj.text.trim().slice(0, 90)}` }
     }
-    if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
-      for (let i = obj.message.content.length - 1; i >= 0; i -= 1) {
-        const blk = obj.message.content[i]
-        if (blk?.type === 'tool_use' && blk.name) {
-          const inp = blk.input || {}
-          const target = inp.file_path || inp.path || inp.pattern || inp.command || inp.query || ''
-          const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
-          return { progressLine: shortTarget ? `调用 ${blk.name}: ${shortTarget}` : `调用工具 ${blk.name}` }
-        }
-        if (blk?.type === 'text' && typeof blk.text === 'string' && blk.text.trim()) {
-          const lastLn = blk.text.trim().split(/\r?\n/).filter(Boolean).at(-1) || ''
-          return { progressLine: lastLn.slice(0, 120) }
+    if (obj.type === 'assistant' || obj.type === 'message') {
+      const blocks = Array.isArray(obj.message?.content)
+        ? obj.message.content
+        : Array.isArray(obj.content)
+          ? obj.content
+          : null
+      const fullText = blocks
+        ? extractContentBlocksText(blocks)
+        : typeof obj.text === 'string'
+          ? obj.text.trim()
+          : typeof obj.message?.text === 'string'
+            ? obj.message.text.trim()
+            : ''
+      if (blocks) {
+        for (let i = blocks.length - 1; i >= 0; i -= 1) {
+          const blk = blocks[i]
+          if (blk?.type === 'tool_use' && blk.name) {
+            const inp = blk.input || {}
+            const target = inp.file_path || inp.path || inp.pattern || inp.command || inp.query || ''
+            const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+            return {
+              progressLine: shortTarget ? `调用 ${blk.name}: ${shortTarget}` : `调用工具 ${blk.name}`,
+              ...(fullText ? { assistantText: fullText } : {})
+            }
+          }
         }
       }
+      if (fullText) {
+        const lastLn = fullText.split(/\r?\n/).filter(Boolean).at(-1) || ''
+        return { progressLine: lastLn.slice(0, 120), assistantText: fullText }
+      }
+    }
+    if (obj.type === 'tool_use' && obj.name) {
+      const inp = obj.input || {}
+      const target = inp.file_path || inp.path || inp.pattern || inp.command || inp.query || ''
+      const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+      return { progressLine: shortTarget ? `调用 ${obj.name}: ${shortTarget}` : `调用工具 ${obj.name}` }
     }
     return null
   }
@@ -478,9 +650,34 @@ export function parseStructuredCliEvent(line, protocol = '') {
     if (obj.type === 'turn.started') {
       return { progressLine: '开始推演任务…' }
     }
+    if (obj.type === 'turn.failed' || obj.type === 'error') {
+      const errMsg = formatCodexErrorInfo(
+        obj.codex_error_info || obj.error?.codex_error_info,
+        obj.error?.message || obj.message || (typeof obj.error === 'string' ? obj.error : '')
+      )
+      return {
+        progressLine: `Codex 失败: ${(errMsg || 'turn.failed').slice(0, 120)}`,
+        errorMessage: errMsg || 'Codex turn.failed'
+      }
+    }
+    if (obj.type === 'event_msg' && obj.payload && typeof obj.payload === 'object') {
+      const p = obj.payload
+      if (p.type === 'error' || p.codex_error_info || p.error) {
+        const errMsg = formatCodexErrorInfo(p.codex_error_info || p.error?.codex_error_info, p.message || p.error?.message || p.error)
+        if (errMsg) return { progressLine: `Codex 报错: ${errMsg.slice(0, 120)}`, errorMessage: errMsg }
+      }
+      if (p.type === 'task_complete' && (p.last_agent_message || p.message)) {
+        const txt = String(p.last_agent_message || p.message || '').trim()
+        if (txt) return { progressLine: '已完成输出，正在整理结果…', finalResult: txt }
+      }
+    }
     const item = obj.item || null
     if (item && typeof item === 'object') {
       const t = String(item.type || '')
+      if (t === 'error') {
+        const errMsg = formatCodexErrorInfo(item.codex_error_info, item.message || item.text)
+        return { progressLine: `Codex 报错: ${errMsg.slice(0, 120)}`, errorMessage: errMsg }
+      }
       if (t === 'command_execution' && item.command) {
         return { progressLine: `执行命令: ${String(item.command).split(/\r?\n/)[0].slice(0, 80)}` }
       }
@@ -505,6 +702,39 @@ export function parseStructuredCliEvent(line, protocol = '') {
 }
 
 /**
+ * Fallback clean text extractor for NDJSON/stream-json outputs so raw `system/init` and
+ * echoed `user` prompt frames NEVER masquerade as the worker's final deliverable.
+ */
+export function extractReadableOutput(rawText, protocol = 'claude-stream-json') {
+  const clean = stripAnsi(String(rawText || '')).trim()
+  if (!clean) return ''
+  const lines = clean.split(/\r?\n/)
+  const jsonLines = lines.filter((l) => l.trim().startsWith('{"type":'))
+  if (jsonLines.length === 0) return clean
+
+  let finalResult = ''
+  const assistantTexts = []
+  let structuredErr = ''
+  for (const ln of lines) {
+    const t = ln.trim()
+    if (!t.startsWith('{')) continue
+    const ev =
+      parseStructuredCliEvent(t, protocol || 'claude-stream-json') ||
+      parseStructuredCliEvent(t, 'codex-jsonl')
+    if (!ev) continue
+    if (ev.finalResult) finalResult = ev.finalResult
+    if (ev.assistantText) assistantTexts.push(ev.assistantText)
+    if (ev.errorMessage) structuredErr = ev.errorMessage
+  }
+  if (finalResult) return finalResult
+  if (assistantTexts.length > 0) return assistantTexts.at(-1)
+  if (structuredErr) return structuredErr
+  // Preserve any non-JSON plain lines if present
+  const nonJson = lines.filter((l) => !l.trim().startsWith('{"type":')).join('\n').trim()
+  return nonJson || clean
+}
+
+/**
  * Execute a silent background worker CLI process with live streaming progress,
  * clean timeout & abort handling, and clean final output extraction.
  */
@@ -524,8 +754,8 @@ export function runHeadlessWorker({
   spawnImpl = spawn
 } = {}) {
   const tmpOutFile =
-    agent?.orcaAgent === 'codex'
-      ? path.join(os.tmpdir(), `sa-codex-out-${process.pid}-${crypto.randomBytes(4).toString('hex')}.txt`)
+    agent?.orcaAgent === 'codex' || agent?.orcaAgent === 'minimax-code'
+      ? path.join(os.tmpdir(), `sa-${agent.orcaAgent}-out-${process.pid}-${crypto.randomBytes(4).toString('hex')}.txt`)
       : null
 
   const spec = buildHeadlessCommandSpec(agent, { prompt, cwd, outputFile: tmpOutFile, mode, effort, model, context })
@@ -547,6 +777,8 @@ export function runHeadlessWorker({
     let streamLineBuf = ''
     let structuredProgressLines = []
     let structuredFinalResult = ''
+    let lastAssistantText = ''
+    let structuredErrorMessage = ''
     let settled = false
     let killedByAbort = false
     let killedByTimeout = false
@@ -688,7 +920,9 @@ export function runHeadlessWorker({
             if (structuredProgressLines.length > 24) structuredProgressLines = structuredProgressLines.slice(-24)
             gotStructured = true
           }
+          if (ev.assistantText) lastAssistantText = ev.assistantText
           if (ev.finalResult) structuredFinalResult = ev.finalResult
+          if (ev.errorMessage) structuredErrorMessage = ev.errorMessage
         }
         emitProgress(gotStructured)
         return
@@ -736,13 +970,20 @@ export function runHeadlessWorker({
 
       if (spec.streamProtocol && streamLineBuf.trim()) {
         const tailEv = parseStructuredCliEvent(streamLineBuf, spec.streamProtocol)
+        if (tailEv?.assistantText) lastAssistantText = tailEv.assistantText
         if (tailEv?.finalResult) structuredFinalResult = tailEv.finalResult
+        if (tailEv?.errorMessage) structuredErrorMessage = tailEv.errorMessage
       }
       if (!finalOutput && structuredFinalResult) {
         finalOutput = structuredFinalResult
       }
+      if (!finalOutput && lastAssistantText) {
+        finalOutput = lastAssistantText
+      }
       if (!finalOutput) {
-        finalOutput = stripAnsi(stdoutBuf).trim()
+        finalOutput = spec.streamProtocol
+          ? extractReadableOutput(stdoutBuf, spec.streamProtocol)
+          : stripAnsi(stdoutBuf).trim()
       }
       const cleanErr = stripAnsi(stderrBuf).trim()
       const elapsedMs = Date.now() - startedAt
@@ -772,7 +1013,7 @@ export function runHeadlessWorker({
       if (errMsg) {
         return resolve({ ok: false, exitCode: code ?? -1, output: finalOutput, error: errMsg, elapsedMs })
       }
-      if (code === 0 && (finalOutput || cleanErr)) {
+      if (code === 0 && !structuredErrorMessage && (finalOutput || cleanErr)) {
         return resolve({
           ok: true,
           exitCode: 0,
@@ -783,9 +1024,9 @@ export function runHeadlessWorker({
       }
       return resolve({
         ok: false,
-        exitCode: code ?? 1,
+        exitCode: code && code !== 0 ? code : 1,
         output: finalOutput,
-        error: cleanErr.slice(-360) || finalOutput.slice(-360) || `进程退出码 ${code}`,
+        error: structuredErrorMessage || cleanErr.slice(-360) || finalOutput.slice(-360) || `进程退出码 ${code}`,
         elapsedMs
       })
     }

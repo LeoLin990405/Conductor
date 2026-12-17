@@ -19,7 +19,11 @@ const ui = {
   refreshing: false,
   probingFleet: false,
   showRail: typeof window !== 'undefined' ? window.innerWidth >= 1140 : false,
-  railTab: 'quota', // 'quota' | 'roles' | 'fleet'
+  railTab: 'tasks', // 'tasks' | 'quota' | 'roles' | 'fleet'
+  selectedTaskKey: null, // `${msgId}:${pillKey}`
+  taskInspectorTab: 'trace', // 'trace' | 'files' | 'raw'
+  stepDetails: new Map(), // `${msgId}:${pillKey}` -> { loading, data, error }
+  optimisticTurn: null, // { threadId, text, createdAt, queued }
   savingRoles: false,
   confirmingDispatch: false,
   distillingExp: false,
@@ -223,6 +227,12 @@ function normalizeWorktreeSelectorForSelect(selector, snap) {
 function applySnapshot(snap, { preserveLocalPickers = true } = {}) {
   if (!snap) return
   ui.snap = snap
+  // Clear any stale streaming cursor state for settled messages so `▮` can never linger
+  for (const m of snap.activeThread?.messages || []) {
+    if (m?.id && !['thinking', 'delegating', 'synthesizing'].includes(m.status)) {
+      ui.streamState.delete(m.id)
+    }
+  }
   const threads = snap.threads || []
   if (!ui.activeThreadId || !threads.some((t) => t.id === ui.activeThreadId)) {
     ui.activeThreadId = snap.activeThread?.id || threads[0]?.id || null
@@ -260,6 +270,9 @@ function computeSnapSig(snap) {
     att: snap.overview?.attentionCount ?? 0,
     workers: (snap.overview?.activeWorkers || []).map((w) => [w.threadId, w.pillKey, w.agentId, w.activityState, w.maxSec]),
     jobs: (snap.activeJobs || []).map((j) => [j.jobId, j.status, j.agentId, j.modelUsed, j.procCount, Math.floor((j.elapsedMs || 0) / 5000)]),
+    threadJobsCount: (snap.threadJobs || []).length,
+    asyncPrefs: `${snap.asyncWorkers ? 1 : 0}:${snap.autoContinueOnWakeup ? 1 : 0}`,
+    pendingAtt: snap.activeThread?.pendingAttention?.msgId || '',
     threadsCount: (snap.threads || []).length,
     fleetAt: snap.fleet?.checkedAt || null,
     expAt: snap.experience?.playbook?.updatedAt || 0,
@@ -522,7 +535,16 @@ async function copyText(text, label = '内容') {
 async function sendCurrentMessage(overrideText = null) {
   const text = (overrideText !== null ? overrideText : ui.draft).trim()
   if (!text || ui.sending) return
+  const savedDraft = overrideText === null ? ui.draft : null
+  const wasBusy = Boolean(ui.activeThreadId && (ui.snap?.runningThreadIds || []).includes(ui.activeThreadId))
   ui.sending = true
+  if (overrideText === null) ui.draft = ''
+  ui.optimisticTurn = {
+    threadId: ui.activeThreadId || null,
+    text,
+    createdAt: Date.now(),
+    queued: wasBusy
+  }
   ui.shouldScrollBottom = true
   render()
   try {
@@ -537,13 +559,15 @@ async function sendCurrentMessage(overrideText = null) {
       },
       20000
     )
+    ui.optimisticTurn = null
     if (res?.snapshot) {
       ui.activeThreadId = res.threadId || res.snapshot.activeThread?.id || ui.activeThreadId
       applySnapshot(res.snapshot, { preserveLocalPickers: true })
     }
-    if (overrideText === null) ui.draft = ''
     syncDocumentMetadata()
   } catch (err) {
+    ui.optimisticTurn = null
+    if (savedDraft !== null && !ui.draft) ui.draft = savedDraft
     showToast(`发送失败：${err?.message || err}`)
   } finally {
     ui.sending = false
@@ -563,6 +587,76 @@ async function cancelBackgroundJob(jobId) {
     }
   } catch (err) {
     showToast(`停止任务失败：${err?.message || err}`)
+  }
+}
+
+async function cancelAllBackgroundJobs() {
+  try {
+    const res = await callWorker('supervisor.cancelAllJobs', { threadId: ui.activeThreadId || null }, 10000)
+    if (res?.snapshot) {
+      applySnapshot(res.snapshot, { preserveLocalPickers: true })
+      showToast(res?.cancelledCount > 0 ? `已停止 ${res.cancelledCount} 个后台任务` : '当前无运行中的后台任务')
+      render()
+    }
+  } catch (err) {
+    showToast(`一键全停失败：${err?.message || err}`)
+  }
+}
+
+async function updateThreadExecPrefs(patch = {}) {
+  try {
+    const res = await callWorker(
+      'supervisor.setThreadPrefs',
+      {
+        threadId: ui.activeThreadId || null,
+        ...patch
+      },
+      8000
+    )
+    if (res?.snapshot) {
+      applySnapshot(res.snapshot, { preserveLocalPickers: true })
+      render()
+    }
+  } catch (err) {
+    showToast(`切换模式失败：${err?.message || err}`)
+  }
+}
+
+async function loadStepDetail({ threadId = null, msgId = null, pillKey = null, jobId = null, force = false } = {}) {
+  const key = msgId && pillKey ? `${msgId}:${pillKey}` : jobId || ''
+  if (!key) return null
+  const existing = ui.stepDetails.get(key)
+  if (existing?.loading) return null
+  if (existing?.data && !force) return existing.data
+  ui.stepDetails.set(key, { loading: true, data: existing?.data || null, error: null })
+  render()
+  try {
+    const res = await callWorker(
+      'supervisor.readStepDetail',
+      { threadId: threadId || ui.activeThreadId || null, msgId, pillKey, jobId },
+      12000
+    )
+    if (res?.ok) {
+      ui.stepDetails.set(key, { loading: false, data: res, error: null })
+    } else {
+      ui.stepDetails.set(key, { loading: false, data: existing?.data || null, error: res?.error || '加载失败' })
+    }
+  } catch (err) {
+    ui.stepDetails.set(key, { loading: false, data: existing?.data || null, error: err?.message || String(err) })
+  }
+  render()
+  return ui.stepDetails.get(key)?.data || null
+}
+
+function openJobInTasksRail({ msgId, pillKey, jobId = null, tab = 'trace' } = {}) {
+  const key = msgId && pillKey ? `${msgId}:${pillKey}` : jobId || null
+  if (key) ui.selectedTaskKey = key
+  ui.taskInspectorTab = tab
+  setShowRail(true)
+  setRailTab('tasks')
+  render()
+  if (key && tab === 'raw') {
+    loadStepDetail({ msgId, pillKey, jobId })
   }
 }
 
@@ -2083,7 +2177,12 @@ function renderDelegationPill(msgId, d) {
           const changedFiles = (Array.isArray(d.changedFiles) ? d.changedFiles : []).filter((f) => !isNoiseFile(f?.path))
           const defaultTab = traceEvents.length > 0 ? 'trace' : changedFiles.length > 0 ? 'files' : 'raw'
           const activeTab = ui.workerComputerTabs.get(key) || defaultTab
-          const hasComputerTabs = traceEvents.length > 0 || changedFiles.length > 0
+          const hasComputerTabs = traceEvents.length > 0 || changedFiles.length > 0 || Boolean(d.hasFullDetail || d.logPath)
+          const detailEntry = ui.stepDetails.get(key) || null
+          const detailData = detailEntry?.data || null
+          if (activeTab === 'raw' && d.hasFullDetail && !detailEntry) {
+            setTimeout(() => loadStepDetail({ msgId, pillKey: d.key, jobId: d.jobId || null }), 0)
+          }
           const tabBtn = (id, text) =>
             el('button', {
               className: `wb-comp-tab${activeTab === id ? ' is-active' : ''}`,
@@ -2091,25 +2190,42 @@ function renderDelegationPill(msgId, d) {
               text,
               onClick: () => {
                 ui.workerComputerTabs.set(key, id)
-                render()
+                if (id === 'raw' && d.hasFullDetail && !ui.stepDetails.get(key)?.data) {
+                  loadStepDetail({ msgId, pillKey: d.key, jobId: d.jobId || null })
+                } else {
+                  render()
+                }
               },
             })
+          const effectiveCmd = detailData?.command || d.command || ''
+          const effectiveOut = detailData?.output || d.output || ''
           return el('div', { className: `wb-worker-drawer${toggleAnim?.opened ? ' is-opening' : ''}` }, [
             hasComputerTabs
               ? el('div', { className: 'wb-comp-bar' }, [
                   el('div', { className: 'wb-comp-tabs' }, [
-                    tabBtn('trace', `实时轨迹 (${traceEvents.length})`),
-                    tabBtn('files', `改动文件 (${changedFiles.length})`),
+                    tabBtn('trace', `实时轨迹 (${d.traceCount || traceEvents.length})`),
+                    tabBtn('files', `改动文件 (${d.changedFileCount || changedFiles.length})`),
                     tabBtn('raw', '原始日志'),
                   ]),
-                  changedFiles.length > 0
-                    ? el('button', {
-                        className: 'wb-ghost-btn wb-ghost-btn--xs',
-                        type: 'button',
-                        text: '打开 Diff',
-                        onClick: () => openDiffInOrca(ui.snap?.activeThread?.messages?.find((m) => m.id === msgId)?.worktreePath || null),
-                      })
-                    : null,
+                  el('div', { className: 'wb-row' }, [
+                    d.role === 'worker' || d.role === 'fleet'
+                      ? el('button', {
+                          className: 'wb-ghost-btn wb-ghost-btn--xs',
+                          type: 'button',
+                          title: '在右侧常驻「任务」台查看此任务详情',
+                          text: '任务台 →',
+                          onClick: () => openJobInTasksRail({ msgId, pillKey: d.key, jobId: d.jobId || null, tab: activeTab }),
+                        })
+                      : null,
+                    changedFiles.length > 0
+                      ? el('button', {
+                          className: 'wb-ghost-btn wb-ghost-btn--xs',
+                          type: 'button',
+                          text: '打开 Diff',
+                          onClick: () => openDiffInOrca(ui.snap?.activeThread?.messages?.find((m) => m.id === msgId)?.worktreePath || null),
+                        })
+                      : null,
+                  ]),
                 ])
               : null,
             d.failoverNote ? el('div', { className: 'wb-worker-note', text: `自动容灾：${d.failoverNote}` }) : null,
@@ -2159,13 +2275,16 @@ function renderDelegationPill(msgId, d) {
                           : '本步未检测到工作区代码改动（可能是只读调研/审阅步骤，或改动发生在外部目录）。',
                     })
                 : el('div', { className: 'wb-raw-pane' }, [
-                    d.command ? el('pre', { className: 'wb-worker-cmd mono', text: `$ ${d.command}` }) : null,
+                    effectiveCmd ? el('pre', { className: 'wb-worker-cmd mono', text: `$ ${effectiveCmd}` }) : null,
+                    d.outputFilePath ? el('div', { className: 'wb-sub mono', text: `自动落盘：${d.outputFilePath}` }) : null,
                     d.logPath ? el('div', { className: 'wb-sub mono', text: `完整日志：${d.logPath}` }) : null,
-                    d.output
-                      ? el('pre', { className: 'wb-worker-out mono', text: d.output })
-                      : d.progressTail
-                        ? el('pre', { className: 'wb-worker-out mono', 'data-pill-tail': key, text: d.progressTail })
-                        : el('div', { className: 'wb-sub', text: '暂无输出内容' }),
+                    detailEntry?.loading
+                      ? el('div', { className: 'wb-sub', text: '正在按需加载完整日志…' })
+                      : effectiveOut
+                        ? el('pre', { className: 'wb-worker-out mono', text: effectiveOut })
+                        : d.progressTail
+                          ? el('pre', { className: 'wb-worker-out mono', 'data-pill-tail': key, text: d.progressTail })
+                          : el('div', { className: 'wb-sub', text: '暂无输出内容' }),
                   ]),
           ])
         })()
@@ -2684,10 +2803,20 @@ function renderMessage(msg, { isLast = false, isRunning = false, threadId = null
       el('div', { className: 'wb-asst-ident' }, [
         el('span', { className: 'wb-asst-name', text: 'Super-Agent' }),
         msg.isAsyncWakeup
-          ? el('span', {
-              className: `wb-tag ${msg.wakeupJobStatus === 'done' ? 'wb-tag--ok' : 'wb-tag--warn'}`,
-              title: msg.wakeupJobTitle || '',
-              text: '异步完成汇报',
+          ? el('button', {
+              className: `wb-wakeup-ref ${msg.wakeupJobStatus === 'done' ? 'is-ok' : 'is-warn'}`,
+              type: 'button',
+              title: '点击在右侧「任务」台定位原任务详情',
+              text: `↳ 接续：${msg.wakeupJobTitle || '后台任务'}${msg.wakeupWorkerLabel ? ` · ${msg.wakeupWorkerLabel}` : ''}${msg.wakeupElapsedSec ? ` · ${formatElapsed(msg.wakeupElapsedSec * 1000)}` : ''}`,
+              onClick: () => {
+                const match = (ui.snap?.threadJobs || []).find((j) => j.jobId === msg.wakeupJobId)
+                openJobInTasksRail({
+                  msgId: match?.turnId || null,
+                  pillKey: match?.pillKey || null,
+                  jobId: msg.wakeupJobId || null,
+                  tab: 'raw'
+                })
+              },
             })
           : null,
         metaInlineChildren.length > 0 ? el('span', { className: 'wb-asst-meta-inline' }, metaInlineChildren) : null,
@@ -3390,53 +3519,40 @@ function buildComposer({ snap, isRunning, isHome }) {
 
   const activeJobs = Array.isArray(snap?.activeJobs) ? snap.activeJobs : []
   const asyncMode = Boolean(snap?.asyncWorkers)
+  const autoContinue = snap?.autoContinueOnWakeup !== false
   const lockComposer = isRunning && !asyncMode
 
+  // Compact single-line status indicator pointing to the dedicated Right-Rail 「任务」Tab
   const asyncJobsStrip =
     activeJobs.length > 0
-      ? el('div', { className: 'wb-async-jobs-bar' }, [
-          el('div', { className: 'wb-async-jobs-head' }, [
+      ? el('div', { className: 'wb-async-mini-bar' }, [
+          el('button', {
+            className: 'wb-async-mini-main',
+            type: 'button',
+            title: '在右侧常驻「任务」台查看所有并行 Worker 实时轨迹与日志',
+            onClick: () => {
+              setShowRail(true)
+              setRailTab('tasks')
+              render()
+            },
+          }, [
             el('span', { className: 'wb-dot is-pulse' }),
             el('span', {
-              className: 'wb-async-jobs-title',
-              text: `后台异步运行中 (${activeJobs.length}) · 随时可继续对话或追加任务`,
+              className: 'wb-async-mini-text',
+              text: `后台并行运行中 (${activeJobs.length})：${activeJobs
+                .slice(0, 3)
+                .map((j) => `${j.agentLabel || j.agentId}·${j.title}`)
+                .join(' / ')}`,
             }),
+            el('span', { className: 'wb-async-mini-link', text: '任务台 →' }),
           ]),
-          el(
-            'div',
-            { className: 'wb-async-jobs-list' },
-            activeJobs.map((j) => {
-              const sec = Math.max(0, Math.round((j.elapsedMs || 0) / 1000))
-              const dur = sec >= 60 ? `${Math.floor(sec / 60)}m${String(sec % 60).padStart(2, '0')}s` : `${sec}s`
-              return el('div', { className: 'wb-async-job-row' }, [
-                el('div', { className: 'wb-row' }, [
-                  renderAgentBadge(j.agentId, j.agentLabel, j.vendor),
-                  el('span', { className: 'wb-async-job-name', text: j.title }),
-                  j.modelUsed ? el('span', { className: 'wb-profile-pill mono', text: j.modelUsed }) : null,
-                  j.procCount > 1
-                    ? el('span', { className: 'wb-tag wb-tag--accent mono', text: `${j.procCount} 进程并行` })
-                    : null,
-                  el('span', { className: 'wb-sub mono', text: dur }),
-                ]),
-                el('div', { className: 'wb-row' }, [
-                  el('button', {
-                    className: 'wb-ghost-btn wb-ghost-btn--xs',
-                    type: 'button',
-                    title: '为此后台任务续时 +15 分钟',
-                    text: '+15m',
-                    onClick: () => extendBackgroundJob(j.jobId, 900),
-                  }),
-                  el('button', {
-                    className: 'wb-ghost-btn wb-ghost-btn--xs wb-del-btn',
-                    type: 'button',
-                    title: '仅停止此后台任务（不影响其他并行任务）',
-                    text: '停止',
-                    onClick: () => cancelBackgroundJob(j.jobId),
-                  }),
-                ]),
-              ])
-            })
-          ),
+          el('button', {
+            className: 'wb-ghost-btn wb-ghost-btn--xs wb-del-btn',
+            type: 'button',
+            title: '立即停止本对话所有运行中的后台任务',
+            text: '一键全停',
+            onClick: cancelAllBackgroundJobs,
+          }),
         ])
       : null
 
@@ -3511,6 +3627,26 @@ function buildComposer({ snap, isRunning, isHome }) {
             },
           })
         })(),
+        el('button', {
+          className: `wb-inline-btn${asyncMode ? ' is-pinned' : ''}`,
+          type: 'button',
+          title: asyncMode
+            ? '当前：异步并行（Worker 进右侧任务台，对话不锁死）；点击切换为同步直等'
+            : '当前：同步直等（等待 Worker 完成再答复）；点击切换为异步并行',
+          text: asyncMode ? '异步并行' : '同步直等',
+          onClick: () => updateThreadExecPrefs({ asyncWorkers: !asyncMode }),
+        }),
+        asyncMode
+          ? el('button', {
+              className: `wb-inline-btn${!autoContinue ? ' is-pinned' : ''}`,
+              type: 'button',
+              title: autoContinue
+                ? '当前：任务完成后主管自动推进下一步；点击切为「仅汇报等拍板」'
+                : '当前：任务完成后仅汇报结果，等我拍板再派下一步；点击恢复自动推进',
+              text: autoContinue ? '自动推进' : '仅汇报',
+              onClick: () => updateThreadExecPrefs({ autoContinueOnWakeup: !autoContinue }),
+            })
+          : null,
       ]),
       el('div', { className: 'wb-composer-actions' }, [
         !lockComposer ? el('span', { className: 'wb-kbd-hint', text: 'Enter 发送' }) : null,
@@ -4291,6 +4427,227 @@ function renderFleetPanel(snap) {
   ])
 }
 
+function renderTasksRailPanel(snap) {
+  const jobs = Array.isArray(snap.threadJobs) && snap.threadJobs.length > 0
+    ? snap.threadJobs
+    : Array.isArray(snap.activeJobs)
+      ? snap.activeJobs
+      : []
+  const runningJobs = jobs.filter((j) => j.status === 'running')
+  const selectedKey = ui.selectedTaskKey || (jobs[0] ? `${jobs[0].turnId || ''}:${jobs[0].pillKey || ''}` : null)
+  const selectedJob =
+    jobs.find((j) => `${j.turnId || ''}:${j.pillKey || ''}` === selectedKey || j.jobId === selectedKey) || jobs[0] || null
+  const selDetailKey = selectedJob
+    ? selectedJob.turnId && selectedJob.pillKey
+      ? `${selectedJob.turnId}:${selectedJob.pillKey}`
+      : selectedJob.jobId
+    : null
+  const detailEntry = selDetailKey ? ui.stepDetails.get(selDetailKey) || null : null
+  const detail = detailEntry?.data || null
+  const activeTab = ui.taskInspectorTab || 'trace'
+
+  if (selectedJob && !detailEntry && (activeTab === 'raw' || activeTab === 'trace' || activeTab === 'files')) {
+    setTimeout(() => {
+      loadStepDetail({
+        msgId: selectedJob.turnId || null,
+        pillKey: selectedJob.pillKey || null,
+        jobId: selectedJob.jobId || null
+      })
+    }, 0)
+  }
+
+  return el('div', { className: 'wb-tasks-rail' }, [
+    el('div', { className: 'wb-tasks-rail-head' }, [
+      el('div', { className: 'wb-row' }, [
+        runningJobs.length > 0 ? el('span', { className: 'wb-dot is-pulse' }) : null,
+        el('span', {
+          className: 'wb-tasks-rail-title',
+          text: runningJobs.length > 0 ? `运行中 ${runningJobs.length} · 共 ${jobs.length} 条` : `本对话任务 (${jobs.length})`,
+        }),
+      ]),
+      el('div', { className: 'wb-row' }, [
+        runningJobs.length > 0
+          ? el('button', {
+              className: 'wb-ghost-btn wb-ghost-btn--xs wb-del-btn',
+              type: 'button',
+              text: '一键全停',
+              onClick: cancelAllBackgroundJobs,
+            })
+          : null,
+      ]),
+    ]),
+    jobs.length === 0
+      ? el('div', {
+          className: 'wb-sub wb-tasks-empty',
+          text: '当前对话还没有后台 Worker 任务。派发专业 Agent 后，所有并行进度条、实时轨迹与完整日志会常驻在这里，不打断左侧对话。',
+        })
+      : el(
+          'div',
+          { className: 'wb-tasks-list' },
+          jobs.map((j) => {
+            const k = j.turnId && j.pillKey ? `${j.turnId}:${j.pillKey}` : j.jobId
+            const isSelected = selectedJob && (k === selDetailKey)
+            const isLive = j.status === 'running'
+            const glyph = delegationGlyph(isLive ? 'working' : j.status)
+            const liveMs = isLive && j.startedAt ? Math.max(Number(j.elapsedMs || 0), Date.now() - Number(j.startedAt)) : Number(j.elapsedMs || 0)
+            return el(
+              'div',
+              {
+                className: `wb-task-card is-${isLive ? 'working' : j.status || 'done'}${isSelected ? ' is-selected' : ''}`,
+                onClick: () => {
+                  ui.selectedTaskKey = k
+                  render()
+                  loadStepDetail({ msgId: j.turnId || null, pillKey: j.pillKey || null, jobId: j.jobId || null })
+                },
+              },
+              [
+                el('div', { className: 'wb-task-card-top' }, [
+                  el('div', { className: 'wb-row wb-task-card-title-wrap' }, [
+                    isLive
+                      ? el('span', { className: 'wb-worker-glyph is-working' }, [el('span', { className: 'wb-spinner' })])
+                      : el('span', { className: `wb-worker-glyph ${glyph.cls}`, text: glyph.sym }),
+                    el('span', { className: 'wb-task-card-title', text: j.title || '后台任务' }),
+                  ]),
+                  el('span', {
+                    className: 'wb-sub mono',
+                    ...(isLive && j.startedAt ? { 'data-live-elapsed': '1', 'data-started-at': String(j.startedAt) } : {}),
+                    text: formatElapsed(liveMs),
+                  }),
+                ]),
+                el('div', { className: 'wb-task-card-meta' }, [
+                  renderAgentBadge(j.agentId, j.agentLabel, j.vendor),
+                  j.modelUsed ? el('span', { className: 'wb-profile-pill mono', text: j.modelUsed }) : null,
+                  isLive && j.procCount > 1
+                    ? el('span', { className: 'wb-tag wb-tag--accent mono', text: `${j.procCount} 子进程` })
+                    : null,
+                  j.changedFileCount > 0
+                    ? el('span', { className: 'wb-tag mono', text: `${j.changedFileCount} 改动` })
+                    : null,
+                ]),
+                j.progressTail && isLive
+                  ? el('div', { className: 'wb-task-card-tail mono', text: normalizeInlineTail(j.progressTail) })
+                  : j.error
+                    ? el('div', { className: 'wb-task-card-err', text: j.error })
+                    : null,
+                isLive
+                  ? el('div', { className: 'wb-task-card-actions' }, [
+                      el('button', {
+                        className: 'wb-ghost-btn wb-ghost-btn--xs',
+                        type: 'button',
+                        text: '+15m',
+                        onClick: (e) => {
+                          e.stopPropagation()
+                          extendBackgroundJob(j.jobId, 900)
+                        },
+                      }),
+                      el('button', {
+                        className: 'wb-ghost-btn wb-ghost-btn--xs wb-del-btn',
+                        type: 'button',
+                        text: '停止',
+                        onClick: (e) => {
+                          e.stopPropagation()
+                          cancelBackgroundJob(j.jobId)
+                        },
+                      }),
+                    ])
+                  : null,
+              ]
+            )
+          })
+        ),
+    selectedJob
+      ? el('div', { className: 'wb-task-inspector' }, [
+          el('div', { className: 'wb-task-inspector-head' }, [
+            el('div', { className: 'wb-comp-tabs' }, [
+              el('button', {
+                className: `wb-comp-tab${activeTab === 'trace' ? ' is-active' : ''}`,
+                type: 'button',
+                text: `轨迹 (${detail?.traceEvents?.length ?? selectedJob.traceCount ?? 0})`,
+                onClick: () => {
+                  ui.taskInspectorTab = 'trace'
+                  render()
+                },
+              }),
+              el('button', {
+                className: `wb-comp-tab${activeTab === 'files' ? ' is-active' : ''}`,
+                type: 'button',
+                text: `改动 (${detail?.changedFiles?.length ?? selectedJob.changedFileCount ?? 0})`,
+                onClick: () => {
+                  ui.taskInspectorTab = 'files'
+                  render()
+                },
+              }),
+              el('button', {
+                className: `wb-comp-tab${activeTab === 'raw' ? ' is-active' : ''}`,
+                type: 'button',
+                text: '日志',
+                onClick: () => {
+                  ui.taskInspectorTab = 'raw'
+                  render()
+                  loadStepDetail({
+                    msgId: selectedJob.turnId || null,
+                    pillKey: selectedJob.pillKey || null,
+                    jobId: selectedJob.jobId || null
+                  })
+                },
+              }),
+            ]),
+            el('button', {
+              className: 'wb-ghost-btn wb-ghost-btn--xs',
+              type: 'button',
+              title: '重新拉取最新轨迹与日志',
+              text: '刷新',
+              onClick: () =>
+                loadStepDetail({
+                  msgId: selectedJob.turnId || null,
+                  pillKey: selectedJob.pillKey || null,
+                  jobId: selectedJob.jobId || null,
+                  force: true
+                }),
+            }),
+          ]),
+          !detailEntry || detailEntry.loading
+            ? el('div', { className: 'wb-sub', style: 'padding:10px;', text: '正在按需加载任务详情…' })
+            : activeTab === 'trace'
+              ? (detail?.traceEvents || []).length > 0
+                ? el(
+                    'div',
+                    { className: 'wb-trace-list mono wb-task-inspector-body' },
+                    detail.traceEvents.map((ev) =>
+                      el('div', { className: `wb-trace-row is-${ev.kind || 'meta'}` }, [
+                        el('span', { className: 'wb-trace-kind', text: ev.label || ev.kind }),
+                        el('span', { className: 'wb-trace-detail', text: ev.detail }),
+                      ])
+                    )
+                  )
+                : el('div', { className: 'wb-sub wb-tab-empty', text: selectedJob.status === 'running' ? '正在采集实时轨迹…' : '暂无结构化轨迹，可切「日志」查看全文。' })
+              : activeTab === 'files'
+                ? (detail?.changedFiles || []).length > 0
+                  ? el(
+                      'div',
+                      { className: 'wb-files-list mono wb-task-inspector-body' },
+                      detail.changedFiles.map((f) =>
+                        el('div', { className: 'wb-file-row' }, [
+                          el('span', { className: 'wb-file-st is-M', text: String(f.status || 'M').slice(0, 2) }),
+                          el('span', { className: 'wb-file-path', text: f.path || '' }),
+                        ])
+                      )
+                    )
+                  : el('div', { className: 'wb-sub wb-tab-empty', text: '本任务未检测到工作区代码改动。' })
+                : el('div', { className: 'wb-raw-pane wb-task-inspector-body' }, [
+                    detail?.outputFilePath ? el('div', { className: 'wb-sub mono', text: `自动落盘：${detail.outputFilePath}` }) : null,
+                    detail?.logPath ? el('div', { className: 'wb-sub mono', text: `日志文件：${detail.logPath}` }) : null,
+                    detail?.command ? el('pre', { className: 'wb-worker-cmd mono', text: `$ ${detail.command}` }) : null,
+                    el('pre', {
+                      className: 'wb-worker-out mono',
+                      text: detail?.output || selectedJob.progressTail || '暂无输出内容'
+                    }),
+                  ]),
+        ])
+      : null,
+  ])
+}
+
 function renderQuotaRail(snap) {
   const roster = snap.roster || []
   const policy = snap.policy || {}
@@ -4315,7 +4672,21 @@ function renderQuotaRail(snap) {
   const readyCount = active.filter((a) => !a.depleted).length
   const visible = ui.showInactiveRoster ? sorted : active
 
+  const runningJobsCount = (snap.activeJobs || []).length
+  const totalTasksCount = (snap.threadJobs || snap.activeJobs || []).length
   const tabBar = el('div', { className: 'wb-rail-tabs', role: 'tablist' }, [
+    el('button', {
+      className: `wb-rail-tab${ui.railTab === 'tasks' ? ' is-active' : ''}${runningJobsCount > 0 ? ' has-live' : ''}`,
+      type: 'button',
+      role: 'tab',
+      onClick: () => {
+        setRailTab('tasks')
+        render()
+      },
+    }, [
+      runningJobsCount > 0 ? el('span', { className: 'wb-dot is-pulse' }) : null,
+      el('span', { text: runningJobsCount > 0 ? `任务 ${runningJobsCount}` : totalTasksCount > 0 ? `任务 (${totalTasksCount})` : '任务' }),
+    ]),
     el('button', {
       className: `wb-rail-tab${ui.railTab === 'quota' ? ' is-active' : ''}`,
       type: 'button',
@@ -4363,6 +4734,9 @@ function renderQuotaRail(snap) {
   const railCls = `wb-rail${ui.animateRail ? ' is-entering' : ''}`
   const paneCls = `wb-rail-pane${ui.animateRailPane ? ' is-pane-enter' : ''}`
 
+  if (ui.railTab === 'tasks') {
+    return el('aside', { className: railCls }, [tabBar, el('div', { className: paneCls }, [renderTasksRailPanel(snap)])])
+  }
   if (ui.railTab === 'roles') {
     return el('aside', { className: railCls }, [tabBar, el('div', { className: paneCls }, [renderRolesPanel(snap)])])
   }
@@ -5067,6 +5441,51 @@ function render() {
         ])
       )
     }
+    const pendingAtt = activeThread.pendingAttention || null
+    const showPinnedAttentionBar = Boolean(pendingAtt && pendingAtt.msgId && pendingAtt.msgId !== lastMsg?.id)
+    if (showPinnedAttentionBar) {
+      mainColumnChildren.push(
+        el('div', { className: 'wb-pinned-attention-bar' }, [
+          el('div', { className: 'wb-row' }, [
+            el('span', { className: 'wb-tag wb-tag--danger', text: '需你拍板' }),
+            el('span', { className: 'wb-stage-hint', text: pendingAtt.attention?.question || '有待确认的决策事项' }),
+          ]),
+          el('button', {
+            className: 'wb-btn wb-btn--xs wb-btn--primary',
+            type: 'button',
+            text: '定位拍板卡',
+            onClick: () => {
+              const target = document.querySelector(`[data-msg-id="${CSS.escape(pendingAtt.msgId)}"]`)
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            },
+          }),
+        ])
+      )
+    }
+    const optimisticNodes =
+      ui.optimisticTurn && (!ui.optimisticTurn.threadId || ui.optimisticTurn.threadId === activeThread.id)
+        ? [
+            el('article', { className: 'wb-msg wb-msg--user is-optimistic' }, [
+              el('div', { className: 'wb-user-bubble', text: ui.optimisticTurn.text }),
+            ]),
+            el('article', { className: 'wb-msg wb-msg--assistant is-optimistic' }, [
+              el('div', { className: 'wb-asst-head' }, [
+                el('span', { className: 'wb-asst-name', text: 'Super-Agent' }),
+                el('span', { className: 'wb-tag wb-tag--warn' }, [
+                  el('span', { className: 'wb-dot is-pulse' }),
+                  el('span', { text: ui.optimisticTurn.queued ? '已排队，等待主管空闲…' : '正在调度主管…' }),
+                ]),
+              ]),
+            ]),
+          ]
+        : []
+    const omittedNotice =
+      Number(activeThread.omittedMessageCount || 0) > 0
+        ? el('div', {
+            className: 'wb-omitted-notice',
+            text: `已自动折叠较早的 ${activeThread.omittedMessageCount} 条历史消息以保持极速渲染（完整记录保存在本地事件库）`,
+          })
+        : null
     const scroller = el(
       'div',
       {
@@ -5083,9 +5502,13 @@ function render() {
         el(
           'div',
           { className: 'wb-messages-inner' },
-          messages.map((m, idx) =>
-            renderMessage(m, { isLast: idx === messages.length - 1, isRunning, threadId: activeThread.id })
-          )
+          [
+            omittedNotice,
+            ...messages.map((m, idx) =>
+              renderMessage(m, { isLast: idx === messages.length - 1, isRunning, threadId: activeThread.id })
+            ),
+            ...optimisticNodes,
+          ]
         ),
       ]
     )
@@ -5366,10 +5789,13 @@ function init() {
     }
   }, 1000)
 
-  // Backed-off safety-net poll while a turn is actively running:
+  // Backed-off safety-net poll while a turn OR async background job is actively running:
   // skips redundant IPC/re-renders whenever live push (`supervisor:delta` / `supervisor:update`) arrived in the last 5s.
   setInterval(() => {
-    const running = (ui.snap?.runningThreadIds || []).length > 0
+    const running =
+      (ui.snap?.runningThreadIds || []).length > 0 ||
+      (ui.snap?.activeJobs || []).length > 0 ||
+      (ui.snap?.backgroundJobThreadIds || []).length > 0
     if (running && !document.hidden && !ui.refreshing && Date.now() - ui.lastPushAt >= 5000) {
       refreshSnapshot({ force: false })
     }
@@ -5377,7 +5803,10 @@ function init() {
 
   // Idle background refresh
   setInterval(() => {
-    const running = (ui.snap?.runningThreadIds || []).length > 0
+    const running =
+      (ui.snap?.runningThreadIds || []).length > 0 ||
+      (ui.snap?.activeJobs || []).length > 0 ||
+      (ui.snap?.backgroundJobThreadIds || []).length > 0
     if (!document.hidden && !ui.refreshing && !running) {
       refreshSnapshot({ force: false })
     }

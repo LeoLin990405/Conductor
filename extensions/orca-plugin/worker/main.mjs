@@ -14,7 +14,7 @@ import { promisify } from 'node:util'
 
 import { createAutoScheduler } from './auto-scheduler.mjs'
 import { createSuperAgentManager } from './super-agent.mjs'
-import { createSupervisorChatManager } from './supervisor-chat.mjs'
+import { createSupervisorChatManager, slimSnapshotForTransport } from './supervisor-chat.mjs'
 import { openWorkspaceCustomEditor } from './workbench-opener.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -161,7 +161,11 @@ export function createWorkerRuntime(orca, options = {}) {
   const safePanelPost = (event, payload, postOptions) => {
     if (disposed) return
     try {
-      orca.panels?.post?.(event, payload, postOptions)
+      const wirePayload =
+        event === 'supervisor:update' && payload && typeof payload === 'object'
+          ? slimSnapshotForTransport(payload)
+          : payload
+      orca.panels?.post?.(event, wirePayload, postOptions)
     } catch {
       // ignore during shutdown
     }
@@ -463,6 +467,33 @@ export function createWorkerRuntime(orca, options = {}) {
     trackDisposable(
       orca.panels.handle('supervisor.extendJob', async (input) =>
         supervisorChat.extendJob(input?.jobId || '', Number(input?.extraSec || 900))
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.cancelAllJobs', async (input) =>
+        supervisorChat.cancelAllJobs(input?.threadId || null)
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.setThreadPrefs', async (input) =>
+        supervisorChat.setThreadPrefs({
+          threadId: input?.threadId || null,
+          asyncWorkers: typeof input?.asyncWorkers === 'boolean' ? input.asyncWorkers : undefined,
+          autoContinueOnWakeup: typeof input?.autoContinueOnWakeup === 'boolean' ? input.autoContinueOnWakeup : undefined
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.readStepDetail', async (input) =>
+        supervisorChat.readStepDetail({
+          threadId: input?.threadId || null,
+          msgId: input?.msgId || null,
+          pillKey: input?.pillKey || null,
+          jobId: input?.jobId || null
+        })
       )
     )
 
