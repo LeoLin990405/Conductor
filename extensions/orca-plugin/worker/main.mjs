@@ -325,6 +325,7 @@ export function createWorkerRuntime(orca, options = {}) {
 
   supervisorChat = createSupervisorChatManager({
     ...(options.supervisorThreadsPath ? { storePath: options.supervisorThreadsPath } : {}),
+    asyncWorkers: options.asyncWorkers !== undefined ? Boolean(options.asyncWorkers) : true,
     superAgent,
     getFocusedWorkspace: () => state.orcaContext?.focusedWorkspace || null,
     onDelta: (delta) => {
@@ -453,6 +454,16 @@ export function createWorkerRuntime(orca, options = {}) {
 
     trackDisposable(
       orca.panels.handle('supervisor.cancel', async (input) => supervisorChat.cancelTurn(input?.threadId || ''))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.cancelJob', async (input) => supervisorChat.cancelJob(input?.jobId || ''))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.extendJob', async (input) =>
+        supervisorChat.extendJob(input?.jobId || '', Number(input?.extraSec || 900))
+      )
     )
 
     trackDisposable(

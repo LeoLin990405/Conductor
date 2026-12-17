@@ -217,16 +217,13 @@ export function scoreWithLocalBandit({
     return (cp.tier === 'free' || cp.tier === 'economy') && pct >= 80
   })
 
-  // Count trailing consecutive calls to each vendor within the current turn (anti-monopoly cooldown)
-  const trailingVendorStreak = (vendor) => {
+  // Count sliding-window vendor share across recent steps (last 6) so interleaved
+  // Claude -> Codex -> Claude -> Codex ping-pong STILL triggers flagship cooldown!
+  const recentWindow = Array.isArray(recentVendors) ? recentVendors.slice(-6) : []
+  const windowVendorCount = (vendor) => {
     const v = String(vendor || '').trim().toLowerCase()
-    if (!v || !Array.isArray(recentVendors) || recentVendors.length === 0) return 0
-    let streak = 0
-    for (let i = recentVendors.length - 1; i >= 0; i -= 1) {
-      if (String(recentVendors[i] || '').trim().toLowerCase() === v) streak += 1
-      else break
-    }
-    return streak
+    if (!v || recentWindow.length === 0) return 0
+    return recentWindow.filter((x) => String(x || '').trim().toLowerCase() === v).length
   }
 
   const scored = usable.map((a) => {
@@ -251,25 +248,33 @@ export function scoreWithLocalBandit({
       else if (costProf.tier === 'flagship') costScore = -24
     } else if (!isHighComplexity) {
       // Medium routine task
-      if (costProf.tier === 'economy') costScore = 11
+      if (costProf.tier === 'economy') costScore = 13
       else if (costProf.tier === 'standard') costScore = 6
-      else if (costProf.tier === 'flagship') costScore = -7
+      else if (costProf.tier === 'flagship') costScore = -8
     } else {
       // High complexity: flagship unrestricted, mild bonus for healthy economy/standard on low-quota flagship
-      if (costProf.tier === 'flagship' && quotaPct < 70 && hasHighQuotaEconomy) costScore = -5
+      if (costProf.tier === 'flagship' && quotaPct < 70 && hasHighQuotaEconomy) costScore = -6
     }
     if (costProf.tier === 'flagship' && quotaPct < 75 && hasHighQuotaEconomy && !isHighComplexity) {
       costScore -= 6
     }
 
-    // Consecutive flagship-vendor cooldown prevents one turn from burning 7 consecutive calls on one expensive provider
-    const vStreak = trailingVendorStreak(a.vendor)
+    // Sliding-window vendor cooldown prevents both consecutive streaks AND interleaved ping-pong monopolies
+    const vWindowHits = windowVendorCount(a.vendor)
     const streakPenalty =
-      costProf.tier === 'flagship' && vStreak >= 2 ? -(vStreak >= 3 ? 15 : 8) : costProf.tier === 'standard' && vStreak >= 3 ? -5 : 0
+      costProf.tier === 'flagship' && vWindowHits >= 2
+        ? -(vWindowHits >= 3 ? 18 : 10)
+        : costProf.tier === 'standard' && vWindowHits >= 3
+          ? -8
+          : 0
 
-    // Bounded UCB exploration bonus: mild boost for untested agents when we have history
+    // Bounded UCB exploration bonus: give zero-sample high-quota domestic economy models a real chance
+    // to accumulate verified runs instead of being permanently overshadowed by a flagship's history.
     const agentRuns = stat ? stat.runs : 0
-    const ucbBonus = totalRoleRuns >= 3 ? Math.min(4.5, 2.2 * Math.sqrt(Math.log(totalRoleRuns + 1) / (agentRuns + 1))) : 0
+    let ucbBonus = totalRoleRuns >= 3 ? Math.min(4.5, 2.2 * Math.sqrt(Math.log(totalRoleRuns + 1) / (agentRuns + 1))) : 0
+    if (agentRuns === 0 && (costProf.tier === 'economy' || costProf.tier === 'free') && quotaPct >= 85) {
+      ucbBonus += isHighComplexity ? 3.5 : 8.5
+    }
     // Prefer high-context models slightly for large multi-file tasks
     const largeScopeBonus =
       isHighComplexity && scopeSize === 'large' && ['claude', 'step-5', 'codex'].includes(a.id) ? 3 : 0

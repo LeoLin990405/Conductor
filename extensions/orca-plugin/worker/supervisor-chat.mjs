@@ -6,6 +6,13 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import {
+  canIsolateParallelWorktree,
+  cleanupIsolatedWorktree,
+  computeSubagentBudget,
+  createIsolatedWorktree,
+  mergeAndCleanupIsolatedWorktree
+} from './worktree-isolator.mjs'
+import {
   appendBrainTrace,
   appendThreadEvent,
   backfillThreadEventsIfNeeded,
@@ -290,6 +297,56 @@ export function diffChangedFiles(beforeList = [], afterList = []) {
     }
   }
   return delta
+}
+
+async function readGitHead(cwd) {
+  if (!cwd || !fs.existsSync(cwd)) return null
+  try {
+    const { stdout } = await execFileAsync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { timeout: 2500 })
+    const sha = String(stdout || '').trim()
+    return /^[0-9a-f]{7,40}$/i.test(sha) ? sha : null
+  } catch {
+    return null
+  }
+}
+
+async function readGitCommittedChangedFiles(cwd, beforeHead) {
+  if (!cwd || !beforeHead || !fs.existsSync(cwd)) return []
+  try {
+    const afterHead = await readGitHead(cwd)
+    if (!afterHead || afterHead === beforeHead) return []
+    const { stdout } = await execFileAsync('git', ['-C', cwd, 'diff', '--name-status', `${beforeHead}..${afterHead}`], {
+      timeout: 3500
+    })
+    const rows = []
+    for (const line of String(stdout || '').split(/\r?\n/)) {
+      const parts = line.trim().split('\t')
+      if (parts.length < 2) continue
+      const status = (parts[0] || 'M').slice(0, 2).trim() || 'M'
+      const rel = (parts.at(-1) || '').trim()
+      if (!rel || isWorkbenchArtifactPath(rel)) continue
+      rows.push({ status, path: rel })
+      if (rows.length >= 60) break
+    }
+    return rows
+  } catch {
+    return []
+  }
+}
+
+export function mergeChangedFileLists(uncommitted = [], committed = []) {
+  const byPath = new Map()
+  for (const item of committed || []) {
+    if (item?.path && !isWorkbenchArtifactPath(item.path)) {
+      byPath.set(item.path, { status: item.status || 'M', path: item.path })
+    }
+  }
+  for (const item of uncommitted || []) {
+    if (item?.path && !isWorkbenchArtifactPath(item.path)) {
+      byPath.set(item.path, { status: item.status || 'M', path: item.path })
+    }
+  }
+  return Array.from(byPath.values()).slice(0, 60)
 }
 
 async function readGitChangedFiles(cwd) {
@@ -719,7 +776,8 @@ export function createSupervisorChatManager({
   datasetPath = undefined,
   decisionRunner = runDecisionModel,
   decisionProber = probeDecisionEndpoint,
-  deepseekUrl = DEFAULT_BRIDGE_BASE
+  deepseekUrl = DEFAULT_BRIDGE_BASE,
+  asyncWorkers = false
 } = {}) {
   const isolatedStoreDir =
     storePath && storePath !== DEFAULT_THREADS_PATH ? path.dirname(storePath) : null
@@ -759,7 +817,61 @@ export function createSupervisorChatManager({
   for (const th of threads) {
     backfillThreadEventsIfNeeded(th, threadsBaseDir)
   }
-  const activeAborts = new Map() // threadId -> AbortController
+  const activeAborts = new Map() // threadId -> AbortController (active Brain turn)
+  const activeJobs = new Map() // jobId -> Async Background Job record
+  const threadTurnChains = new Map() // threadId -> Promise FIFO serializer for Brain turns
+
+  function enqueueThreadBrainTurn(threadId, fn) {
+    const prev = threadTurnChains.get(threadId) || Promise.resolve()
+    const next = prev
+      .catch(() => {})
+      .then(() => fn())
+      .finally(() => {
+        if (threadTurnChains.get(threadId) === next) {
+          threadTurnChains.delete(threadId)
+        }
+      })
+    threadTurnChains.set(threadId, next)
+    return next
+  }
+
+  function getRunningJobsForThread(threadId) {
+    const out = []
+    for (const job of activeJobs.values()) {
+      if (job.threadId === threadId && job.status === 'running') {
+        out.push(job)
+      }
+    }
+    return out
+  }
+
+  function serializeJobSummary(job) {
+    const p = job.pill || {}
+    return {
+      jobId: job.id,
+      threadId: job.threadId,
+      turnId: job.turnId,
+      pillKey: job.pillKey,
+      title: p.title || '后台任务',
+      role: p.role || 'worker',
+      agentId: p.agentId || 'sa-worker',
+      agentLabel: p.agentLabel || p.agentId || 'sa-worker',
+      vendor: p.vendor || '',
+      modelUsed: p.modelUsed || job.act?._resolvedModel || null,
+      execMode: p.execMode || null,
+      effort: p.effort || null,
+      status: job.status,
+      startedAt: job.startedAt,
+      elapsedMs: Date.now() - job.startedAt,
+      maxSec: p.maxSec || null,
+      idleSec: p.idleSec || null,
+      idleMs: Number(p.idleMs || 0),
+      activityState: p.activityState || 'active',
+      procCount: Number(p.procCount || 1),
+      progressTail: p.progressTail || '',
+      worktreeName: job.worktreeInfo?.displayName || ''
+    }
+  }
 
   function recordThreadEvent(threadId, ev) {
     return appendThreadEvent(threadId, ev, threadsBaseDir)
@@ -864,6 +976,213 @@ export function createSupervisorChatManager({
     persistDirty = true
     flushPersist()
     emitSnapshot()
+  }
+
+  let stopped = false
+
+  function triggerAsyncJobWakeup(job, res) {
+    if (stopped || !job || job.status === 'cancelled') return
+    const th = threads.find((t) => t.id === job.threadId)
+    if (!th) return
+
+    enqueueThreadBrainTurn(th.id, async () => {
+      if (stopped) return
+      const liveThread = threads.find((t) => t.id === job.threadId)
+      if (!liveThread) return
+      const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
+      syncThreadPinnedWorktree(liveThread, saSnap)
+      const worktreeInfo = resolveWorktreeInfo(liveThread.worktreeSelector, '', saSnap, {
+        fallbackPath: liveThread.worktreePath || job.worktreeInfo?.path,
+        fallbackName: liveThread.worktreeName || job.worktreeInfo?.displayName
+      })
+      const brain = SUPERVISOR_BRAINS.find((b) => b.id === liveThread.brainId) || SUPERVISOR_BRAINS[0]
+      const liveFleetHosts = getFleetHosts()
+      const hostId = liveThread.targetHost || getLocalHostId()
+      const hostMeta =
+        hostId === 'auto'
+          ? { id: 'auto', label: '机队自动选机' }
+          : liveFleetHosts.find((h) => h.id === hostId) || liveFleetHosts[0]
+
+      const now = Date.now()
+      const p = job.pill || {}
+      const sec = Math.round(Number(p.elapsedMs || 0) / 1000)
+      const filesTxt =
+        Array.isArray(p.changedFiles) && p.changedFiles.length > 0
+          ? p.changedFiles.slice(0, 12).map((f) => `${f.status}:${f.path}`).join(', ')
+          : 'none'
+      const wakeupPrompt = [
+        `[ASYNC_JOB_COMPLETED jobId=${job.id} status=${job.status} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
+        `Title: ${p.title || '后台任务'}`,
+        `Worker: ${p.agentLabel || p.agentId || 'worker'}${p.modelUsed ? ` / ${p.modelUsed}` : ''}`,
+        `Changed files: ${filesTxt}`,
+        p.digestPath ? `Digest file: ${p.digestPath}` : null,
+        p.logPath ? `Full log: ${p.logPath}` : null,
+        p.error ? `Error: ${p.error}` : null,
+        `Output excerpt:\n${String(p.output || '(no output)').slice(0, 2600)}`,
+        '',
+        'Instruction: A background worker just finished asynchronously. Summarize the key result concisely for the user in Chinese, and either dispatch the next planned step (if obvious and authorized by the user’s earlier goal), ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}.'
+      ]
+        .filter((x) => x !== null)
+        .join('\n')
+
+      const wakeupMsg = {
+        id: `m_a_${now.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+        role: 'assistant',
+        status: 'thinking',
+        engine: 'freehand',
+        isAsyncWakeup: true,
+        wakeupJobId: job.id,
+        wakeupJobTitle: p.title || '后台任务',
+        wakeupJobStatus: job.status,
+        brainId: brain.id,
+        brainLabel: brain.label,
+        targetHost: hostId,
+        targetHostLabel: hostMeta.label,
+        worktreePath: worktreeInfo.path,
+        worktreeName: worktreeInfo.displayName,
+        intro: `后台任务「${p.title || job.id}」已${job.status === 'done' ? '完成' : '异常结束'}，主管正在整理汇报…`,
+        content: '',
+        delegations: [],
+        meter: null,
+        diffStat: '',
+        error: null,
+        createdAt: now,
+        finishedAt: null
+      }
+
+      liveThread.messages.push(wakeupMsg)
+      liveThread.updatedAt = now
+      threads = [liveThread, ...threads.filter((t) => t.id !== liveThread.id)]
+
+      const ac = new AbortController()
+      activeAborts.set(liveThread.id, ac)
+      recordThreadEvent(liveThread.id, {
+        turnId: wakeupMsg.id,
+        worktreePath: worktreeInfo.path,
+        worktreeName: worktreeInfo.displayName,
+        type: 'turn.started',
+        payload: {
+          userText: `[异步完成唤醒] ${p.title || job.id}`,
+          brainId: brain.id,
+          targetHost: hostId,
+          mode: 'async_wakeup',
+          wakeupJobId: job.id
+        }
+      })
+      persistAndNotify()
+
+      await runTurnInBackground(liveThread, wakeupPrompt, wakeupMsg, {
+        worktreeInfo,
+        brainId: brain.id,
+        targetHost: hostId,
+        signal: ac.signal
+      })
+    })
+  }
+
+  function spawnAsyncBackgroundJob(entry, runOneEntryFn, { thread, assistantMsg, worktreeInfo, brainId, targetHost, ws }) {
+    const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`
+    const jobAc = new AbortController()
+    entry.pill.jobId = jobId
+    entry.pill.async = true
+    const job = {
+      id: jobId,
+      threadId: thread.id,
+      turnId: assistantMsg.id,
+      pillKey: entry.pill.key,
+      pill: entry.pill,
+      act: entry.act,
+      meta: entry.meta,
+      worktreeInfo,
+      brainId,
+      targetHost,
+      ws,
+      status: 'running',
+      startedAt: Date.now(),
+      finishedAt: null,
+      abortController: jobAc,
+      extender: null
+    }
+    activeJobs.set(jobId, job)
+    persistAndNotify()
+
+    void (async () => {
+      let settledRes = null
+      try {
+        const out = await runOneEntryFn({
+          ...entry,
+          jobSignal: jobAc.signal,
+          onExtender: (ext) => {
+            job.extender = ext
+          }
+        })
+        settledRes = out?.res || { ok: false, exitCode: -1, error: 'unknown' }
+        job.status = settledRes.ok ? 'done' : settledRes.cancelled || jobAc.signal.aborted ? 'cancelled' : 'failed'
+      } catch (err) {
+        const isCancelled = jobAc.signal.aborted
+        job.status = isCancelled ? 'cancelled' : 'failed'
+        entry.pill.status = isCancelled ? 'cancelled' : 'failed'
+        entry.pill.error = String(err?.message || err).slice(0, 240)
+        entry.pill.finishedAt = Date.now()
+        settledRes = { ok: false, cancelled: isCancelled, exitCode: -1, error: entry.pill.error }
+      } finally {
+        job.finishedAt = Date.now()
+        activeJobs.delete(jobId)
+        persistAndNotify()
+        if (job.status !== 'cancelled' && !stopped) {
+          triggerAsyncJobWakeup(job, settledRes)
+        }
+      }
+    })()
+
+    return job
+  }
+
+  function cancelJob(jobId) {
+    const job = activeJobs.get(jobId)
+    if (!job) {
+      return { ok: false, error: '该后台任务已结束或不存在', snapshot: getSnapshot() }
+    }
+    job.status = 'cancelled'
+    job.abortController.abort()
+    activeJobs.delete(jobId)
+    if (job.pill) {
+      job.pill.status = 'cancelled'
+      job.pill.error = '用户手动停止此后台任务'
+      job.pill.finishedAt = Date.now()
+    }
+    recordThreadEvent(job.threadId, {
+      turnId: job.turnId,
+      worktreePath: job.worktreeInfo?.path || null,
+      worktreeName: job.worktreeInfo?.displayName || '',
+      type: 'step.cancelled',
+      payload: {
+        pillKey: job.pillKey,
+        jobId: job.id,
+        title: job.pill?.title || '',
+        agentId: job.pill?.agentId || '',
+        agentLabel: job.pill?.agentLabel || '',
+        error: '用户手动停止此后台任务'
+      }
+    })
+    persistAndNotify()
+    return { ok: true, jobId, threadId: job.threadId, snapshot: getSnapshot(job.threadId) }
+  }
+
+  function extendJob(jobId, extraSec = 900) {
+    const job = activeJobs.get(jobId)
+    if (!job || typeof job.extender?.extend !== 'function') {
+      return { ok: false, error: '该后台任务暂不可续时或已结束', snapshot: getSnapshot(job?.threadId || null) }
+    }
+    const res = job.extender.extend(extraSec)
+    if (res?.ok && job.pill) {
+      job.pill.maxSec = res.maxSec || job.pill.maxSec
+      job.pill.extendedSec = Number(job.pill.extendedSec || 0) + Number(res.addedSec || extraSec)
+      job.pill.activityState = 'active'
+      job.pill.idleMs = 0
+      persistAndNotify()
+    }
+    return { ...res, jobId, threadId: job.threadId, snapshot: getSnapshot(job.threadId) }
   }
 
   function makeNewThread({
@@ -1135,12 +1454,18 @@ export function createSupervisorChatManager({
     const idleCount = threadSummaries.filter((t) => t.stage?.group === 'idle').length
     const activeStage = current ? computeTicketStage(current, { isRunning: activeAborts.has(current.id) }) : null
 
+    const currentJobs = current?.id ? getRunningJobsForThread(current.id).map(serializeJobSummary) : []
+    const allRunningJobThreadIds = new Set(Array.from(activeJobs.values()).filter((j) => j.status === 'running').map((j) => j.threadId))
+
+    const runningIds = new Set([...activeAborts.keys(), ...threadTurnChains.keys()])
     return {
       mode: 'freehand-single-pane-supervisor',
       architecture: 'dsh-superagent',
+      asyncWorkers: Boolean(asyncWorkers),
       brains: SUPERVISOR_BRAINS.map(({ id, label }) => ({ id, label })),
       threads: threadSummaries,
       activeThread: current ? { ...current, stage: activeStage } : current,
+      activeJobs: currentJobs,
       activeMemory: {
         path: memMeta.path,
         bytes: memMeta.bytes
@@ -1162,7 +1487,8 @@ export function createSupervisorChatManager({
       },
       fleet: fleetState,
       focusedWorkspace: typeof getFocusedWorkspace === 'function' ? getFocusedWorkspace() : null,
-      runningThreadIds: Array.from(activeAborts.keys()),
+      runningThreadIds: Array.from(runningIds),
+      backgroundJobThreadIds: Array.from(allRunningJobThreadIds),
       roster: saSnap.roster || [],
       worktrees: saSnap.worktrees || [],
       projects: saSnap.projects || [],
@@ -1453,6 +1779,20 @@ export function createSupervisorChatManager({
         })
         if (checkpoint.block) {
           groundingParts.push(checkpoint.block)
+        }
+        const liveJobs = getRunningJobsForThread(thread.id)
+        if (liveJobs.length > 0) {
+          const jobLines = liveJobs.map((j) => {
+            const s = serializeJobSummary(j)
+            const sec = Math.round(s.elapsedMs / 1000)
+            const mod = s.modelUsed ? `/${s.modelUsed}` : ''
+            const procs = s.procCount > 1 ? ` · ${s.procCount} procs` : ''
+            const tail = s.progressTail ? ` | tail: ${s.progressTail.slice(-120)}` : ''
+            return `- [${s.jobId}] "${s.title}" (${s.agentLabel}${mod}, running ${sec}s${procs})${tail}`
+          })
+          groundingParts.push(
+            `[Active Background Jobs (${liveJobs.length}) — currently running asynchronously; do NOT re-dispatch them unless user asks]\n${jobLines.join('\n')}`
+          )
         }
         if (groundingParts.length > 0) {
           loopMessages.push({
@@ -1784,6 +2124,20 @@ export function createSupervisorChatManager({
           const memfwHints = Array.isArray(assistantMsg.recalledMemories) ? assistantMsg.recalledMemories : []
           const expEntries = loadRoutingExperience({ ledgerPath: experiencePath })
 
+          const collectRecentThreadVendors = () => {
+            const out = []
+            for (const m of (thread.messages || []).slice(-6)) {
+              if (m?.role !== 'assistant') continue
+              for (const d of m.delegations || []) {
+                if (d?.role === 'worker' && d?.vendor && d.vendor !== 'multi') {
+                  out.push(d.vendor)
+                }
+              }
+            }
+            return out.slice(-6)
+          }
+          const threadRecentVendors = collectRecentThreadVendors()
+
           // Pre-compute features + Decision Model + Single-Authority resolution once per worker action
           const evalResults = await Promise.all(
             bashActions.map(async (act, idx) => {
@@ -1825,7 +2179,7 @@ export function createSupervisorChatManager({
                 trustedRule: learnedRec?.status === 'trusted' ? learnedRec : null,
                 memfwHints,
                 excludeVendors,
-                recentVendors: Array.isArray(assistantMsg._recentVendors) ? assistantMsg._recentVendors : [],
+                recentVendors: threadRecentVendors,
                 fetchImpl
               })
               const unified = resolveUnifiedWorkerDispatch({
@@ -1845,6 +2199,7 @@ export function createSupervisorChatManager({
                 roster,
                 policy: livePolicy,
                 repo: repoKey,
+                recentVendors: threadRecentVendors,
                 ledgerPath: experiencePath,
                 playbookPath
               })
@@ -2138,7 +2493,54 @@ export function createSupervisorChatManager({
           assistantMsg.status = 'delegating'
           persistAndNotify()
 
-          const runOneEntry = async ({ act, idx, meta, pill }) => {
+          // Strategy B (Strong Isolation): when a single step dispatches >=2 parallel `build` workers
+          // on a clean git repo, automatically isolate each parallel writer in a temporary git worktree
+          // so concurrent edits & unit tests never collide or lock `.git/index.lock`.
+          const parallelBuildEntries = batchEntries.filter((e) => {
+            if (!e.meta.isWorker) return false
+            const sp = parseSaWorkerCommandSpec(e.act.command)
+            if (!sp) return false
+            const isReadOnlyRole = ['research', 'review'].includes(sp.role) || sp.mode === 'plan'
+            return !isReadOnlyRole
+          })
+          const shouldIsolateBatch =
+            livePolicy.isolateParallelWorktrees !== false &&
+            parallelBuildEntries.length >= 2 &&
+            Boolean(worktreeInfo.path)
+          if (shouldIsolateBatch) {
+            const check = await canIsolateParallelWorktree(worktreeInfo.path)
+            if (check.ok) {
+              for (const entry of parallelBuildEntries) {
+                try {
+                  const iso = await createIsolatedWorktree({
+                    repoPath: check.topLevel,
+                    threadId: thread.id,
+                    pillKey: entry.pill.key
+                  })
+                  entry.isolatedWorktree = iso
+                  entry.pill.isolatedBranch = iso.branchName
+                  entry.pill.isolatedWorktreePath = iso.worktreePath
+                  recordThreadEvent(thread.id, {
+                    turnId: assistantMsg.id,
+                    worktreePath: worktreeInfo.path,
+                    worktreeName: worktreeInfo.displayName,
+                    type: 'worktree.isolated',
+                    payload: {
+                      pillKey: entry.pill.key,
+                      branchName: iso.branchName,
+                      worktreePath: iso.worktreePath
+                    }
+                  })
+                } catch {
+                  // fail-open to main worktree if git worktree creation fails
+                }
+              }
+            }
+          }
+
+          const mergeQueue = { chain: Promise.resolve() }
+          const runOneEntry = async ({ act, idx, meta, pill, isolatedWorktree = null, jobSignal = signal, onExtender = null }) => {
+            const effectiveCwd = isolatedWorktree?.worktreePath || worktreeInfo.path
             const applyWorkerMeta = (wm) => {
               if (!wm) return false
               let changed = false
@@ -2162,7 +2564,7 @@ export function createSupervisorChatManager({
                 pill.effort = wm.effort
                 changed = true
               }
-              if (wm.modelUsed && pill.modelUsed !== wm.modelUsed) {
+              if (wm.modelUsed !== undefined && wm.modelUsed !== null && pill.modelUsed !== wm.modelUsed) {
                 pill.modelUsed = wm.modelUsed
                 changed = true
               }
@@ -2179,12 +2581,13 @@ export function createSupervisorChatManager({
 
             let extEntry = null
             const beforeChangedFiles =
-              meta.isWorker && worktreeInfo.path ? await readGitChangedFiles(worktreeInfo.path) : []
+              meta.isWorker && effectiveCwd ? await readGitChangedFiles(effectiveCwd) : []
+            const beforeHead = meta.isWorker && effectiveCwd ? await readGitHead(effectiveCwd) : null
             let res
             try {
               res = await bashRunner({
                 command: act.command,
-                cwd: worktreeInfo.path,
+                cwd: effectiveCwd,
                 timeoutSec: act.timeoutSec,
                 stepIndex: isParallelBatch ? Number(`${step}${idx + 1}`) : step,
                 memoryFile: ws.memoryFile,
@@ -2193,14 +2596,15 @@ export function createSupervisorChatManager({
                 recalledMemoriesFile: recalledMemoryBlock ? recalledMemFile : '',
                 memfwVaultRoot,
                 targetHost,
-                signal,
+                signal: jobSignal,
                 registerExtender: (ext) => {
                   if (ext && typeof ext.extend === 'function') {
                     extEntry = { extend: ext.extend, pill }
                     addActiveExtender(thread.id, extEntry)
+                    if (typeof onExtender === 'function') onExtender(ext)
                   }
                 },
-                onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, workerMeta }) => {
+                onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, procCount, workerMeta }) => {
                   const metaChanged = applyWorkerMeta(workerMeta || parseSaWorkerMetadata(tail))
                   if (tail) {
                     pill.progressTail = tail
@@ -2222,6 +2626,7 @@ export function createSupervisorChatManager({
                   if (activityState) pill.activityState = activityState
                   if (typeof maxSec === 'number' && maxSec > 0) pill.maxSec = maxSec
                   if (typeof idleSec === 'number' && idleSec > 0) pill.idleSec = idleSec
+                  if (typeof procCount === 'number' && procCount > 0) pill.procCount = procCount
                   emitDelta(
                     {
                       type: 'pill',
@@ -2242,7 +2647,8 @@ export function createSupervisorChatManager({
                       idleMs: pill.idleMs,
                       activityState: pill.activityState,
                       maxSec: pill.maxSec,
-                      idleSec: pill.idleSec
+                      idleSec: pill.idleSec,
+                      procCount: pill.procCount || 1
                     },
                     { force: metaChanged }
                   )
@@ -2273,9 +2679,59 @@ export function createSupervisorChatManager({
               }
               if (pill.traceEvents.length > 50) pill.traceEvents = pill.traceEvents.slice(-50)
             }
-            if (meta.isWorker && worktreeInfo.path) {
-              const afterChangedFiles = await readGitChangedFiles(worktreeInfo.path)
-              pill.changedFiles = diffChangedFiles(beforeChangedFiles, afterChangedFiles)
+            if (meta.isWorker && effectiveCwd) {
+              const [afterChangedFiles, committedFiles] = await Promise.all([
+                readGitChangedFiles(effectiveCwd),
+                readGitCommittedChangedFiles(effectiveCwd, beforeHead)
+              ])
+              pill.changedFiles = mergeChangedFileLists(diffChangedFiles(beforeChangedFiles, afterChangedFiles), committedFiles)
+            }
+            if (isolatedWorktree) {
+              if (res.ok) {
+                const mergeRes = await new Promise((resolve) => {
+                  mergeQueue.chain = mergeQueue.chain
+                    .catch(() => {})
+                    .then(() =>
+                      mergeAndCleanupIsolatedWorktree({
+                        repoPath: isolatedWorktree.repoPath,
+                        worktreePath: isolatedWorktree.worktreePath,
+                        branchName: isolatedWorktree.branchName,
+                        baseSha: isolatedWorktree.baseSha,
+                        commitMessage: `chore(super-agent): ${pill.title || pill.key}`
+                      })
+                    )
+                    .then(resolve)
+                })
+                if (mergeRes?.changedFiles?.length > 0) {
+                  pill.changedFiles = mergeChangedFileLists(pill.changedFiles, mergeRes.changedFiles)
+                }
+                if (mergeRes?.conflict) {
+                  pill.mergeConflictBranch = mergeRes.branchName
+                  pill.output = `${pill.output}\n\n[WORKTREE MERGE CONFLICT] ${mergeRes.error}`.trim()
+                  recordThreadEvent(thread.id, {
+                    turnId: assistantMsg.id,
+                    worktreePath: worktreeInfo.path,
+                    worktreeName: worktreeInfo.displayName,
+                    type: 'worktree.conflict',
+                    payload: { pillKey: pill.key, branchName: mergeRes.branchName, error: mergeRes.error }
+                  })
+                } else if (mergeRes?.merged) {
+                  recordThreadEvent(thread.id, {
+                    turnId: assistantMsg.id,
+                    worktreePath: worktreeInfo.path,
+                    worktreeName: worktreeInfo.displayName,
+                    type: 'worktree.merged',
+                    payload: { pillKey: pill.key, branchName: isolatedWorktree.branchName, changedFiles: pill.changedFiles }
+                  })
+                }
+              } else {
+                await cleanupIsolatedWorktree({
+                  repoPath: isolatedWorktree.repoPath,
+                  worktreePath: isolatedWorktree.worktreePath,
+                  branchName: isolatedWorktree.branchName,
+                  keepBranch: false
+                })
+              }
             }
             pill.status = res.ok ? 'done' : res.cancelled ? 'cancelled' : 'failed'
             pill.error = res.ok ? null : String(res.error || `exit ${res.exitCode}`)
@@ -2385,6 +2841,60 @@ export function createSupervisorChatManager({
             }
             persistAndNotify()
             return { act, idx, pill, res }
+          }
+
+          // Async Background Job Plane (Plan A): detach heavy sa-worker / sa-fleet steps
+          // so Super-Agent returns immediately and keeps chat permanently unlocked while workers run.
+          if (asyncWorkers) {
+            const syncEntries = batchEntries.filter((e) => !e.meta.isWorker && !e.meta.isFleet)
+            const asyncEntries = batchEntries.filter((e) => e.meta.isWorker || e.meta.isFleet)
+            if (asyncEntries.length > 0) {
+              const syncSettled = syncEntries.length > 0 ? await Promise.all(syncEntries.map(runOneEntry)) : []
+              const spawnedJobs = asyncEntries.map((entry) =>
+                spawnAsyncBackgroundJob(entry, runOneEntry, {
+                  thread,
+                  assistantMsg,
+                  worktreeInfo,
+                  brainId,
+                  targetHost,
+                  ws
+                })
+              )
+              const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
+              const dispatchLines = spawnedJobs.map(
+                (j) =>
+                  `- [ASYNC_JOB_DISPATCHED jobId=${j.id} title="${j.pill.title}" agent=${j.act?._resolvedAgent || j.pill.agentLabel} status=running]`
+              )
+              const syncLines = syncSettled.map(
+                ({ act, pill, res }) =>
+                  `[BASH (${act.label || pill.title}) exit=${res.exitCode}]\n${res.output || '(no output)'}`
+              )
+              loopMessages.push({
+                role: 'assistant',
+                content: batchEntries
+                  .map(({ act }) =>
+                    JSON.stringify({
+                      action: 'bash',
+                      command: act.command,
+                      timeout_s: act.timeoutSec,
+                      ...(act.label ? { label: act.label } : {})
+                    })
+                  )
+                  .join('\n')
+              })
+              loopMessages.push({
+                role: 'user',
+                content: [
+                  ...syncLines,
+                  ...dispatchLines,
+                  'Background worker job(s) are now running asynchronously in the background. Reply concisely right now via {"action":"reply","content":"..."} confirming what was dispatched and reminding the user they can keep chatting or dispatch additional tasks anytime; you will be automatically woken up when each job completes.',
+                  nextMeter
+                ].join('\n\n')
+              })
+              compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
+              persistAndNotify()
+              continue
+            }
           }
 
           const settled = await Promise.all(batchEntries.map(runOneEntry))
@@ -2594,7 +3104,7 @@ export function createSupervisorChatManager({
         targetHost: validatedHost || getLocalHostId()
       })
     }
-    if (activeAborts.has(thread.id)) {
+    if (!asyncWorkers && activeAborts.has(thread.id)) {
       throw new Error('当前对话正在执行中，请等待完成或先点击「停止」')
     }
 
@@ -2705,28 +3215,37 @@ export function createSupervisorChatManager({
     thread.updatedAt = now
     threads = [thread, ...threads.filter((t) => t.id !== thread.id)]
 
-    const ac = new AbortController()
-    activeAborts.set(thread.id, ac)
-    recordThreadEvent(thread.id, {
-      turnId: assistantMsg.id,
-      worktreePath: worktreeInfo.path,
-      worktreeName: worktreeInfo.displayName,
-      type: 'turn.started',
-      payload: {
-        userText: clean.slice(0, 400),
+    const startThisTurn = async () => {
+      const ac = new AbortController()
+      activeAborts.set(thread.id, ac)
+      recordThreadEvent(thread.id, {
+        turnId: assistantMsg.id,
+        worktreePath: worktreeInfo.path,
+        worktreeName: worktreeInfo.displayName,
+        type: 'turn.started',
+        payload: {
+          userText: clean.slice(0, 400),
+          brainId: thread.brainId,
+          targetHost: thread.targetHost,
+          mode: 'new'
+        }
+      })
+      persistAndNotify()
+
+      await runTurnInBackground(thread, clean, assistantMsg, {
+        worktreeInfo,
         brainId: thread.brainId,
         targetHost: thread.targetHost,
-        mode: 'new'
-      }
-    })
-    persistAndNotify()
+        signal: ac.signal
+      })
+    }
 
-    void runTurnInBackground(thread, clean, assistantMsg, {
-      worktreeInfo,
-      brainId: thread.brainId,
-      targetHost: thread.targetHost,
-      signal: ac.signal
-    })
+    if (asyncWorkers) {
+      persistAndNotify()
+      void enqueueThreadBrainTurn(thread.id, startThisTurn)
+    } else {
+      void startThisTurn()
+    }
 
     return { ok: true, threadId: thread.id, messageId: assistantMsg.id, snapshot: getSnapshot(thread.id) }
   }
@@ -3345,6 +3864,7 @@ export function createSupervisorChatManager({
   }
 
   function stop() {
+    stopped = true
     for (const ac of activeAborts.values()) {
       try {
         ac.abort()
@@ -3353,6 +3873,15 @@ export function createSupervisorChatManager({
       }
     }
     activeAborts.clear()
+    for (const job of activeJobs.values()) {
+      try {
+        job.status = 'cancelled'
+        job.abortController.abort()
+      } catch {
+        // ignore
+      }
+    }
+    activeJobs.clear()
     flushPersist()
   }
 
@@ -3373,6 +3902,8 @@ export function createSupervisorChatManager({
     retryLastTurn,
     extendTurnTimeout,
     cancelTurn,
+    cancelJob,
+    extendJob,
     deleteThread,
     readMemory,
     writeMemory,

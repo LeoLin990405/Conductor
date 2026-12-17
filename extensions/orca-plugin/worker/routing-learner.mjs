@@ -971,6 +971,7 @@ export function assembleFuguTeam({
   roster = [],
   policy = {},
   repo = null,
+  recentVendors = [],
   ledgerPath = DEFAULT_EXPERIENCE_PATH,
   playbookPath = DEFAULT_PLAYBOOK_PATH
 } = {}) {
@@ -992,7 +993,7 @@ export function assembleFuguTeam({
     }
   }
 
-  // Prefer pinned review role binding (if cross-vendor) -> FuguNano trusted/posterior recommendation -> highest quota
+  // Prefer pinned review role binding (if cross-vendor) -> FuguNano trusted recommendation -> quota/diversity-aware reviewer
   const pinnedReviewId = policy?.roleBindings?.review
   let chosen =
     pinnedReviewId && pinnedReviewId !== 'auto'
@@ -1006,8 +1007,20 @@ export function assembleFuguTeam({
     ledgerPath,
     playbookPath
   })
-  if (!chosen && reviewRec?.agentId) {
+  if (!chosen && reviewRec?.status === 'trusted' && reviewRec?.agentId) {
     chosen = usableReviewers.find((a) => a.id === reviewRec.agentId) || null
+  }
+  if (!chosen) {
+    const recentWin = Array.isArray(recentVendors) ? recentVendors.slice(-6) : []
+    const scoreRev = (a) => {
+      const prior = FUGUNANO_ROLE_PRIORS.review?.[a.id] || 4
+      const quota = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : 65
+      const hits = recentWin.filter((v) => String(v || '').toLowerCase() === String(a.vendor || '').toLowerCase()).length
+      const recBonus = reviewRec?.agentId === a.id ? 3 : 0
+      return prior + quota / 10 + recBonus - hits * 4
+    }
+    const ranked = [...usableReviewers].sort((a, b) => scoreRev(b) - scoreRev(a))
+    chosen = ranked[0] || null
   }
   if (!chosen) {
     const prefOrder = Array.isArray(policy?.rolePreferences?.review) ? policy.rolePreferences.review : []
