@@ -439,12 +439,66 @@ export function createWorkerRuntime(orca, options = {}) {
   let handoffInboxTimer = null
   let drainingHandoffInbox = false
 
+  const MAX_HANDOFF_FILE_BYTES = 256 * 1024
+  const MAX_HANDOFF_PROMPT_CHARS = 64 * 1024
+  const STALE_HANDOFF_PROCESSING_MS = Number(options.staleHandoffProcessingMs) || 5 * 60 * 1000
+
+  const quarantineHandoffFile = (filePath, suffix = 'failed') => {
+    try {
+      const failedDir = path.join(handoffInboxDir, 'failed')
+      fs.mkdirSync(failedDir, { recursive: true, mode: 0o700 })
+      const base = path.basename(filePath).replace(/\.processing\.\d+$/, '')
+      const dest = path.join(failedDir, `${Date.now().toString(36)}-${suffix}-${base}`)
+      fs.renameSync(filePath, dest)
+    } catch {
+      try {
+        fs.unlinkSync(filePath)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   const drainHandoffInbox = async () => {
     if (disposed || drainingHandoffInbox) return 0
     if (!fs.existsSync(handoffInboxDir)) return 0
     drainingHandoffInbox = true
     let handled = 0
     try {
+      const now = Date.now()
+      const entries = fs.readdirSync(handoffInboxDir).sort()
+
+      // 1. Recover or quarantine stale *.json.processing.<pid> files left after a mid-drain crash
+      for (const name of entries) {
+        if (disposed) break
+        if (!/\.json\.processing\.\d+$/.test(name)) continue
+        const full = path.join(handoffInboxDir, name)
+        let st
+        try {
+          st = fs.lstatSync(full)
+        } catch {
+          continue
+        }
+        if (st.isSymbolicLink() || !st.isFile()) {
+          try { fs.unlinkSync(full) } catch {}
+          continue
+        }
+        if (now - st.mtimeMs < STALE_HANDOFF_PROCESSING_MS) continue
+        if (st.size === 0) {
+          try { fs.unlinkSync(full) } catch {}
+        } else if (st.size > MAX_HANDOFF_FILE_BYTES) {
+          quarantineHandoffFile(full, 'oversized')
+        } else {
+          const recoveredName = name.replace(/\.processing\.\d+$/, '')
+          try {
+            fs.renameSync(full, path.join(handoffInboxDir, recoveredName))
+          } catch {
+            quarantineHandoffFile(full, 'stale')
+          }
+        }
+      }
+
+      // 2. Process queued regular *.json files safely (never follow symlinks, bound file size, keep until send succeeds)
       const files = fs
         .readdirSync(handoffInboxDir)
         .filter((f) => f.endsWith('.json'))
@@ -452,39 +506,71 @@ export function createWorkerRuntime(orca, options = {}) {
       for (const name of files) {
         if (disposed) break
         const full = path.join(handoffInboxDir, name)
+        let st
+        try {
+          st = fs.lstatSync(full)
+        } catch {
+          continue
+        }
+        if (st.isSymbolicLink() || !st.isFile()) {
+          try { fs.unlinkSync(full) } catch {}
+          continue
+        }
+        if (st.size === 0) {
+          try { fs.unlinkSync(full) } catch {}
+          continue
+        }
+        if (st.size > MAX_HANDOFF_FILE_BYTES) {
+          quarantineHandoffFile(full, 'oversized')
+          continue
+        }
+
         const claimed = `${full}.processing.${process.pid}`
         try {
           fs.renameSync(full, claimed)
         } catch {
           continue
         }
+
         let payload = null
         try {
+          const cst = fs.lstatSync(claimed)
+          if (cst.isSymbolicLink() || !cst.isFile()) {
+            try { fs.unlinkSync(claimed) } catch {}
+            continue
+          }
+          if (cst.size > MAX_HANDOFF_FILE_BYTES) {
+            quarantineHandoffFile(claimed, 'oversized')
+            continue
+          }
           payload = JSON.parse(fs.readFileSync(claimed, 'utf8'))
         } catch {
-          payload = null
-        } finally {
-          try {
-            fs.unlinkSync(claimed)
-          } catch {
-            // ignore
-          }
+          try { fs.unlinkSync(claimed) } catch {}
+          continue
         }
-        const prompt = String(payload?.prompt || '').trim()
-        if (!prompt) continue
-        const wtSel = payload?.worktreePath ? `path:${payload.worktreePath}` : 'active'
+
+        const prompt = typeof payload?.prompt === 'string' ? payload.prompt.trim().slice(0, MAX_HANDOFF_PROMPT_CHARS) : ''
+        if (!prompt) {
+          try { fs.unlinkSync(claimed) } catch {}
+          continue
+        }
+        const wtPath = typeof payload?.worktreePath === 'string' && payload.worktreePath.trim() ? payload.worktreePath.trim() : ''
+        const wtSel = wtPath ? `path:${wtPath}` : 'active'
+        const rawTitle = typeof payload?.title === 'string' ? payload.title.trim().slice(0, 64) : ''
         try {
           const sent = await supervisorChat.sendMessage({
             text: prompt,
             worktreeSelector: wtSel,
-            newThread: true
+            newThread: true,
+            ...(rawTitle ? { title: rawTitle } : {})
           })
+          try { fs.unlinkSync(claimed) } catch {}
           handled += 1
           if (sent?.threadId) {
             void openSuperWorkbench({ threadId: sent.threadId }).catch(() => {})
           }
         } catch {
-          // fail-open
+          quarantineHandoffFile(claimed, 'send-error')
         }
       }
     } catch {

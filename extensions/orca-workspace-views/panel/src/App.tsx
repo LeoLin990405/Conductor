@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DropdownMenu, Popover, Switch, Tabs, Tooltip } from 'radix-ui'
 import {
   Archive,
@@ -173,6 +173,8 @@ export default function App() {
   const [snap, setSnap] = useState<ViewSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [busyViewId, setBusyViewId] = useState<string | null>(null)
+  const [resumingId, setResumingId] = useState<string | null>(null)
+  const renameSettledRef = useRef(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<FilterId>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -341,6 +343,8 @@ export default function App() {
   }
 
   const commitRename = async (ws: WorkspaceRow) => {
+    if (renameSettledRef.current) return
+    renameSettledRef.current = true
     const next = renamingDraft.trim()
     setRenamingWsId(null)
     if (!next || next === ws.name) return
@@ -523,11 +527,15 @@ export default function App() {
                   <DropdownMenu.Item
                     className="rx-menu-item"
                     onSelect={async () => {
-                      const res = await rpc('views.updateProjectMeta', {
-                        projectKey: p.key,
-                        patch: { pinned: !p.pinned }
-                      })
-                      if (res?.snapshot) setSnap(res.snapshot)
+                      try {
+                        const res = await rpc('views.updateProjectMeta', {
+                          projectKey: p.key,
+                          patch: { pinned: !p.pinned }
+                        })
+                        if (res?.snapshot) setSnap(res.snapshot)
+                      } catch (err: any) {
+                        toast(`更新置顶状态失败：${err?.message || err}`, true)
+                      }
                     }}
                   >
                     {p.pinned ? <PinOff size={13} /> : <Pin size={13} />}
@@ -545,14 +553,18 @@ export default function App() {
                     className="rx-menu-item"
                     onSelect={async () => {
                       const nextArch = !p.archived
-                      const res = await rpc('views.updateProjectMeta', {
-                        projectKey: p.key,
-                        projectId: p.id,
-                        hostId: p.hostId,
-                        patch: { archived: nextArch }
-                      })
-                      if (res?.snapshot) setSnap(res.snapshot)
-                      toast(nextArch ? `已归档 ${p.name}` : `已取消归档 ${p.name}`)
+                      try {
+                        const res = await rpc('views.updateProjectMeta', {
+                          projectKey: p.key,
+                          projectId: p.id,
+                          hostId: p.hostId,
+                          patch: { archived: nextArch }
+                        })
+                        if (res?.snapshot) setSnap(res.snapshot)
+                        toast(nextArch ? `已归档 ${p.name}` : `已取消归档 ${p.name}`)
+                      } catch (err: any) {
+                        toast(`归档操作失败：${err?.message || err}`, true)
+                      }
                     }}
                   >
                     <Archive size={13} />
@@ -596,8 +608,15 @@ export default function App() {
                       onClick={(e) => e.stopPropagation()}
                       onChange={(e) => setRenamingDraft(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitRename(ws)
-                        if (e.key === 'Escape') setRenamingWsId(null)
+                        if (e.nativeEvent.isComposing) return
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          commitRename(ws)
+                        }
+                        if (e.key === 'Escape') {
+                          renameSettledRef.current = true
+                          setRenamingWsId(null)
+                        }
                       }}
                       onBlur={() => commitRename(ws)}
                     />
@@ -621,6 +640,7 @@ export default function App() {
                         className="ibtn sm"
                         title="重命名"
                         onClick={() => {
+                          renameSettledRef.current = false
                           setRenamingWsId(ws.id)
                           setRenamingDraft(ws.name)
                         }}
@@ -663,11 +683,15 @@ export default function App() {
           className="group-row"
           onClick={async () => {
             if (!opts.editable) return
-            const res = await rpc('views.toggleGroupCollapse', {
-              groupId: group.id,
-              collapsed: !isCollapsed
-            })
-            if (res?.snapshot) setSnap(res.snapshot)
+            try {
+              const res = await rpc('views.toggleGroupCollapse', {
+                groupId: group.id,
+                collapsed: !isCollapsed
+              })
+              if (res?.snapshot) setSnap(res.snapshot)
+            } catch (err: any) {
+              toast(`切换分组折叠失败：${err?.message || err}`, true)
+            }
           }}
         >
           <span className="group-chev">
@@ -806,8 +830,12 @@ export default function App() {
                       className="rx-switch"
                       checked={snap.protectActiveAgents}
                       onCheckedChange={async (checked) => {
-                        const res = await rpc('views.setProtectActive', { enabled: checked })
-                        if (res?.snapshot) setSnap(res.snapshot)
+                        try {
+                          const res = await rpc('views.setProtectActive', { enabled: checked })
+                          if (res?.snapshot) setSnap(res.snapshot)
+                        } catch (err: any) {
+                          toast(`切换保护开关失败：${err?.message || err}`, true)
+                        }
                       }}
                     >
                       <Switch.Thumb className="rx-switch-thumb" />
@@ -1031,14 +1059,18 @@ export default function App() {
                         className={`ibtn sm${a.enabled ? ' is-ok' : ''}`}
                         title={a.enabled ? '暂停自动化' : '启用自动化'}
                         onClick={async () => {
-                          const res = await rpc('views.toggleAutomation', {
-                            automationId: a.id,
-                            enabled: !a.enabled
-                          })
-                          if (!res?.ok) toast(res?.error || '切换失败', true)
-                          else {
-                            toast(a.enabled ? `已暂停「${a.name}」` : `已启用「${a.name}」`)
-                            loadAutomations()
+                          try {
+                            const res = await rpc('views.toggleAutomation', {
+                              automationId: a.id,
+                              enabled: !a.enabled
+                            })
+                            if (!res?.ok) toast(res?.error || '切换失败', true)
+                            else {
+                              toast(a.enabled ? `已暂停「${a.name}」` : `已启用「${a.name}」`)
+                              loadAutomations()
+                            }
+                          } catch (err: any) {
+                            toast(`切换自动化失败：${err?.message || err}`, true)
                           }
                         }}
                       >
@@ -1087,18 +1119,25 @@ export default function App() {
                     key={s.sessionId}
                     className="flat-item clickable"
                     onClick={async () => {
-                      if (!s.workspaceId) return
+                      if (!s.workspaceId || resumingId) return
                       if (s.running) {
                         await openWorkspace(s.workspaceId)
                         return
                       }
-                      const res = await rpc('views.resumeSession', {
-                        workspaceId: s.workspaceId,
-                        agent: s.agent,
-                        sessionId: s.sessionId
-                      })
-                      if (!res?.ok) toast(res?.error || '续跑失败', true)
-                      else toast(`已续跑 ${s.agent} 会话`)
+                      setResumingId(s.sessionId)
+                      try {
+                        const res = await rpc('views.resumeSession', {
+                          workspaceId: s.workspaceId,
+                          agent: s.agent,
+                          sessionId: s.sessionId
+                        })
+                        if (!res?.ok) toast(res?.error || '续跑失败', true)
+                        else toast(`已续跑 ${s.agent} 会话`)
+                      } catch (err: any) {
+                        toast(`续跑会话失败：${err?.message || err}`, true)
+                      } finally {
+                        setResumingId(null)
+                      }
                     }}
                   >
                     <div className="flat-item-top">
@@ -1106,7 +1145,7 @@ export default function App() {
                         {s.title || s.sessionId}
                       </span>
                       <span className={s.running ? 'ok-txt' : 'btn-link'}>
-                        {s.running ? '运行中' : '续跑'}
+                        {s.running ? '运行中' : resumingId === s.sessionId ? '续跑中…' : '续跑'}
                       </span>
                     </div>
                     <div className="flat-item-meta">
@@ -1168,9 +1207,18 @@ export default function App() {
             toast(`已保存分组「${payload.name}」`)
           }}
           onDelete={async (group) => {
-            const res = await rpc('views.deleteGroup', { groupId: group.id })
-            if (res?.snapshot) setSnap(res.snapshot)
-            toast(`已删除分组「${group.name}」`)
+            try {
+              const res = await rpc('views.deleteGroup', { groupId: group.id })
+              if (res?.ok === false) {
+                toast(res?.error || '删除分组失败', true)
+                throw new Error(res?.error || 'failed')
+              }
+              if (res?.snapshot) setSnap(res.snapshot)
+              toast(`已删除分组「${group.name}」`)
+            } catch (err: any) {
+              toast(`删除分组失败：${err?.message || err}`, true)
+              throw err
+            }
           }}
         />
 
@@ -1179,13 +1227,18 @@ export default function App() {
           snap={snap}
           onClose={() => setMetaProj(null)}
           onSave={async (project, patch) => {
-            await rpc('views.assignProjectGroup', { projectKey: project.key, groupId: patch.groupId })
-            const res = await rpc('views.updateProjectMeta', {
-              projectKey: project.key,
-              patch: { badge: patch.badge, color: patch.color }
-            })
-            if (res?.snapshot) setSnap(res.snapshot)
-            toast(`已更新 ${project.name}`)
+            try {
+              await rpc('views.assignProjectGroup', { projectKey: project.key, groupId: patch.groupId })
+              const res = await rpc('views.updateProjectMeta', {
+                projectKey: project.key,
+                patch: { badge: patch.badge, color: patch.color }
+              })
+              if (res?.snapshot) setSnap(res.snapshot)
+              toast(`已更新 ${project.name}`)
+            } catch (err: any) {
+              toast(`更新项目设置失败：${err?.message || err}`, true)
+              throw err
+            }
           }}
         />
 

@@ -785,7 +785,16 @@ export function normalizeCodexBarWindowLabel(rawLabel, windowMinutes = null, rol
   return '扩展'
 }
 
-export function formatCodexBarWindows(provider, rawWindows = []) {
+function normalizeCodexBarUsedPct(w, nowMs = Date.now()) {
+  if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) return null
+  if (w.resets_at_utc) {
+    const resetMs = Date.parse(w.resets_at_utc)
+    if (Number.isFinite(resetMs) && resetMs <= nowMs) return 0
+  }
+  return Math.min(100, Math.max(0, Math.round(w.used_percent)))
+}
+
+export function formatCodexBarWindows(provider, rawWindows = [], nowMs = Date.now()) {
   const list = Array.isArray(rawWindows) ? rawWindows : []
   if (list.length === 0) return []
 
@@ -800,8 +809,8 @@ export function formatCodexBarWindows(provider, rawWindows = []) {
   const normalized = []
   const seen = new Set()
   for (const w of source) {
-    if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
-    const usedPct = Math.round(w.used_percent)
+    const usedPct = normalizeCodexBarUsedPct(w, nowMs)
+    if (usedPct === null) continue
     const remainingPct = Math.max(0, 100 - usedPct)
     const windowMinutes =
       typeof w.window_minutes === 'number' && Number.isFinite(w.window_minutes) ? w.window_minutes : null
@@ -839,7 +848,7 @@ export function formatCodexBarWindows(provider, rawWindows = []) {
  * Supports percentage windows (with extra-window fallback for providers like Doubao that only
  * emit extraRateWindows), per-window CodexBar breakdown, AND currency balances (DeepSeek CNY).
  */
-export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH) {
+export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH, nowMs = Date.now()) {
   const map = new Map()
   try {
     if (!fs.existsSync(snapshotPath)) return { updatedAt: null, map }
@@ -851,17 +860,18 @@ export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH) {
       let maxPrimary = null
       let maxExtra = null
       for (const w of windows) {
-        if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
+        const effUsed = normalizeCodexBarUsedPct(w, nowMs)
+        if (effUsed === null) continue
         if (w.role === 'extra') {
-          if (maxExtra === null || w.used_percent > maxExtra) maxExtra = w.used_percent
+          if (maxExtra === null || effUsed > maxExtra) maxExtra = effUsed
         } else {
-          if (maxPrimary === null || w.used_percent > maxPrimary) maxPrimary = w.used_percent
+          if (maxPrimary === null || effUsed > maxPrimary) maxPrimary = effUsed
         }
       }
       const maxUsed = maxPrimary !== null ? maxPrimary : maxExtra
-      const usedPct = maxUsed !== null ? Math.round(maxUsed) : null
+      const usedPct = maxUsed !== null ? Math.min(100, Math.max(0, Math.round(maxUsed))) : null
       const remainingPct = usedPct !== null ? Math.max(0, 100 - usedPct) : null
-      const quotaWindows = formatCodexBarWindows(key, windows)
+      const quotaWindows = formatCodexBarWindows(key, windows, nowMs)
       const balance =
         p.balance && typeof p.balance.amount === 'number' && Number.isFinite(p.balance.amount)
           ? {

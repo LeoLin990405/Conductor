@@ -76,6 +76,41 @@ function readAllEventsRaw(eventsPath) {
 
 // Per-file sequence cache so appendThreadEvent stays O(1) instead of re-reading the entire JSONL on every event.
 const lastSeqCache = new Map()
+// Per-file (mtimeMs, size) read cache so getSnapshot's frequent readThreadEvents calls avoid re-parsing events.jsonl.
+const eventsReadCache = new Map()
+
+function readAllEventsCached(eventsPath) {
+  if (!eventsPath || !fs.existsSync(eventsPath)) {
+    eventsReadCache.delete(eventsPath)
+    return { events: [], unfilteredStats: { total: 0, totalAll: 0, turns: 0, completedSteps: 0, failedSteps: 0, cancelledSteps: 0 } }
+  }
+  let stat = null
+  try {
+    stat = fs.statSync(eventsPath)
+  } catch {
+    return { events: [], unfilteredStats: { total: 0, totalAll: 0, turns: 0, completedSteps: 0, failedSteps: 0, cancelledSteps: 0 } }
+  }
+  const hit = eventsReadCache.get(eventsPath)
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+    return hit
+  }
+  const events = readAllEventsRaw(eventsPath)
+  const unfilteredStats = {
+    total: events.length,
+    totalAll: events.length,
+    turns: events.filter((e) => e.type === 'turn.started').length,
+    completedSteps: events.filter((e) => e.type === 'step.completed').length,
+    failedSteps: events.filter((e) => e.type === 'step.failed').length,
+    cancelledSteps: events.filter((e) => e.type === 'step.cancelled').length
+  }
+  const entry = { mtimeMs: stat.mtimeMs, size: stat.size, events, unfilteredStats }
+  eventsReadCache.set(eventsPath, entry)
+  if (eventsReadCache.size > 64) {
+    const oldest = eventsReadCache.keys().next().value
+    eventsReadCache.delete(oldest)
+  }
+  return entry
+}
 
 function readTailLastSeq(eventsPath) {
   if (!eventsPath || !fs.existsSync(eventsPath)) return 0
@@ -85,9 +120,9 @@ function readTailLastSeq(eventsPath) {
     const tailBytes = Math.min(stat.size, 8192)
     const fd = fs.openSync(eventsPath, 'r')
     try {
-      const buf = Buffer.allocUnsafe(tailBytes)
-      fs.readSync(fd, buf, 0, tailBytes, stat.size - tailBytes)
-      const lines = buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim())
+      const buf = Buffer.alloc(tailBytes)
+      const bytesRead = fs.readSync(fd, buf, 0, tailBytes, stat.size - tailBytes)
+      const lines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/).filter((l) => l.trim())
       for (let i = lines.length - 1; i >= 0; i -= 1) {
         try {
           const parsed = JSON.parse(lines[i])
@@ -472,8 +507,9 @@ export function readScratchArtifact(scratchDir, name, { maxBytes = 120 * 1024 } 
     const fd = fs.openSync(resolved.targetPath, 'r')
     let buf
     try {
-      buf = Buffer.allocUnsafe(readLen)
-      fs.readSync(fd, buf, 0, readLen, 0)
+      const rawBuf = Buffer.alloc(readLen)
+      const bytesRead = fs.readSync(fd, rawBuf, 0, readLen, 0)
+      buf = rawBuf.subarray(0, bytesRead)
     } finally {
       fs.closeSync(fd)
     }
@@ -514,8 +550,10 @@ export function readThreadEvents(
   { baseDir = DEFAULT_THREADS_BASE_DIR, limit = 200, worktreePath = null, types = null } = {}
 ) {
   const eventsPath = getThreadEventsPath(threadId, baseDir)
-  let all = readAllEventsRaw(eventsPath)
+  const cached = readAllEventsCached(eventsPath)
+  let all = cached.events
   const totalAll = all.length
+  const hasFilters = Boolean(worktreePath) || (Array.isArray(types) && types.length > 0)
   if (worktreePath) {
     all = all.filter((e) => !e.worktreePath || sameWorktreePath(e.worktreePath, worktreePath))
   }
@@ -523,14 +561,16 @@ export function readThreadEvents(
     const typeSet = new Set(types)
     all = all.filter((e) => typeSet.has(e.type))
   }
-  const stats = {
-    total: all.length,
-    totalAll,
-    turns: all.filter((e) => e.type === 'turn.started').length,
-    completedSteps: all.filter((e) => e.type === 'step.completed').length,
-    failedSteps: all.filter((e) => e.type === 'step.failed').length,
-    cancelledSteps: all.filter((e) => e.type === 'step.cancelled').length
-  }
+  const stats = hasFilters
+    ? {
+        total: all.length,
+        totalAll,
+        turns: all.filter((e) => e.type === 'turn.started').length,
+        completedSteps: all.filter((e) => e.type === 'step.completed').length,
+        failedSteps: all.filter((e) => e.type === 'step.failed').length,
+        cancelledSteps: all.filter((e) => e.type === 'step.cancelled').length
+      }
+    : { ...cached.unfilteredStats }
   const sliced = limit > 0 && all.length > limit ? all.slice(-limit) : all
   return { path: eventsPath, total: all.length, events: sliced, stats }
 }

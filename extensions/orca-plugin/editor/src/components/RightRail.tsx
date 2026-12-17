@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Tabs } from 'radix-ui'
 import {
   Activity,
@@ -40,9 +40,9 @@ interface RightRailProps {
   onSavePolicy: (patch: Record<string, any>) => Promise<void>
   onProbeFleet: () => void
   probingFleet: boolean
-  onDistillExperience: () => void
-  onPromoteRule: (ruleId: string) => void
-  onRejectRule: (ruleId: string) => void
+  onDistillExperience: () => Promise<void> | void
+  onPromoteRule: (ruleId: string) => Promise<void> | void
+  onRejectRule: (ruleId: string) => Promise<void> | void
   onJumpToLogMatch?: (match: LogSearchMatch) => void
   onToast: (msg: string) => void
 }
@@ -628,6 +628,21 @@ function RolesPanel({
   onPromoteRule,
   onRejectRule
 }: Pick<RightRailProps, 'snap' | 'onSavePolicy' | 'onDistillExperience' | 'onPromoteRule' | 'onRejectRule'>) {
+  const [confirmReset, setConfirmReset] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [distilling, setDistilling] = useState(false)
+  const [busyRuleId, setBusyRuleId] = useState<string | null>(null)
+  const [confirmRejectId, setConfirmRejectId] = useState<string | null>(null)
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const rejectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+      if (rejectTimerRef.current) clearTimeout(rejectTimerRef.current)
+    }
+  }, [])
+
   const roster = (snap.roster || []).filter((a: any) => a.available)
   const policy = snap.policy || {}
   const bindings = policy.roleBindings || {}
@@ -642,16 +657,86 @@ function RolesPanel({
   const exp = snap.experience || {}
   const rules = exp.playbook?.rules || []
 
+  const handleResetRoles = async () => {
+    if (resetting) return
+    if (!confirmReset) {
+      setConfirmReset(true)
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+      resetTimerRef.current = setTimeout(() => {
+        setConfirmReset(false)
+        resetTimerRef.current = null
+      }, 3200)
+      return
+    }
+    if (resetTimerRef.current) {
+      clearTimeout(resetTimerRef.current)
+      resetTimerRef.current = null
+    }
+    setConfirmReset(false)
+    setResetting(true)
+    try {
+      await onSavePolicy({ reset: true })
+    } finally {
+      setResetting(false)
+    }
+  }
+
+  const handleDistill = async () => {
+    if (distilling) return
+    setDistilling(true)
+    try {
+      await onDistillExperience()
+    } finally {
+      setDistilling(false)
+    }
+  }
+
+  const handlePromote = async (ruleId: string) => {
+    if (busyRuleId) return
+    setBusyRuleId(ruleId)
+    try {
+      await onPromoteRule(ruleId)
+    } finally {
+      setBusyRuleId(null)
+    }
+  }
+
+  const handleReject = async (ruleId: string) => {
+    if (busyRuleId) return
+    if (confirmRejectId !== ruleId) {
+      setConfirmRejectId(ruleId)
+      if (rejectTimerRef.current) clearTimeout(rejectTimerRef.current)
+      rejectTimerRef.current = setTimeout(() => {
+        setConfirmRejectId((cur) => (cur === ruleId ? null : cur))
+        rejectTimerRef.current = null
+      }, 3200)
+      return
+    }
+    if (rejectTimerRef.current) {
+      clearTimeout(rejectTimerRef.current)
+      rejectTimerRef.current = null
+    }
+    setConfirmRejectId(null)
+    setBusyRuleId(ruleId)
+    try {
+      await onRejectRule(ruleId)
+    } finally {
+      setBusyRuleId(null)
+    }
+  }
+
   return (
     <div className="fd-rail-scroll">
       <div className="fd-rail-section-head">
         <span className="fd-rail-section-title">角色配队与单权威路由</span>
         <button
           type="button"
-          className="fd-btn-ghost fd-btn-xs"
-          onClick={() => onSavePolicy({ reset: true })}
+          className={`fd-btn-ghost fd-btn-xs${confirmReset ? ' is-danger' : ''}`}
+          disabled={resetting}
+          title={confirmReset ? '再点一次重置全部 5 个角色为自动路由' : '重置所有角色配队为自动'}
+          onClick={handleResetRoles}
         >
-          重置自动
+          {resetting ? '重置中…' : confirmReset ? '确认重置？' : '重置自动'}
         </button>
       </div>
 
@@ -750,9 +835,9 @@ function RolesPanel({
 
       <div className="fd-rail-section-head">
         <span className="fd-rail-section-title">FuguNano 编排学习 ({exp.sampleCount || 0} 样本)</span>
-        <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={onDistillExperience}>
-          <Sparkles size={11} />
-          <span>提炼规则</span>
+        <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={distilling} onClick={handleDistill}>
+          <Sparkles size={11} className={distilling ? 'fd-spin' : ''} />
+          <span>{distilling ? '提炼中…' : '提炼规则'}</span>
         </button>
       </div>
 
@@ -760,27 +845,42 @@ function RolesPanel({
         <div className="fd-rail-empty">暂无提炼规则。持续运行带跨厂审查的任务后，可点击「提炼规则」复用高胜率配队。</div>
       ) : (
         <div className="fd-rules-list">
-          {rules.slice(0, 8).map((rule: any) => (
-            <div key={rule.id} className="fd-rule-card">
-              <div className="fd-rule-head">
-                <span className="mono">{rule.role} → {rule.agentId}</span>
-                <span className={`fd-status-pill ${rule.status === 'trusted' ? 'tone-ok' : 'tone-accent'}`}>
-                  {rule.status === 'trusted' ? 'Trusted' : 'Candidate'}
-                </span>
-              </div>
-              {rule.summary && <div className="fd-rule-sub">{rule.summary}</div>}
-              <div className="fd-job-actions">
-                {rule.status !== 'trusted' && (
-                  <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={() => onPromoteRule(rule.id)}>
-                    晋升 + memfw
+          {rules.slice(0, 8).map((rule: any) => {
+            const isBusy = busyRuleId === rule.id
+            const isConfirmReject = confirmRejectId === rule.id
+            return (
+              <div key={rule.id} className="fd-rule-card">
+                <div className="fd-rule-head">
+                  <span className="mono">{rule.role} → {rule.agentId}</span>
+                  <span className={`fd-status-pill ${rule.status === 'trusted' ? 'tone-ok' : 'tone-accent'}`}>
+                    {rule.status === 'trusted' ? 'Trusted' : 'Candidate'}
+                  </span>
+                </div>
+                {rule.summary && <div className="fd-rule-sub">{rule.summary}</div>}
+                <div className="fd-job-actions">
+                  {rule.status !== 'trusted' && (
+                    <button
+                      type="button"
+                      className="fd-btn-ghost fd-btn-xs"
+                      disabled={Boolean(busyRuleId)}
+                      onClick={() => handlePromote(rule.id)}
+                    >
+                      {isBusy ? '处理中…' : '晋升 + memfw'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="fd-btn-ghost fd-btn-xs is-danger"
+                    disabled={Boolean(busyRuleId)}
+                    title={isConfirmReject ? '再点一次确认退役此规则' : '退役此编排规则'}
+                    onClick={() => handleReject(rule.id)}
+                  >
+                    {isBusy ? '处理中…' : isConfirmReject ? '确认退役？' : '退役'}
                   </button>
-                )}
-                <button type="button" className="fd-btn-ghost fd-btn-xs is-danger" onClick={() => onRejectRule(rule.id)}>
-                  退役
-                </button>
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>
@@ -801,14 +901,14 @@ function FleetPanel({ snap, probing, onProbe }: { snap: SupervisorSnapshot; prob
       </div>
       <div className="fd-fleet-list">
         {hosts.map((h) => (
-          <div key={h.id} className="fd-fleet-card">
+          <div key={h.id} className={`fd-fleet-card${h.online === false ? ' is-offline' : ''}`}>
             <div className="fd-quota-head">
               <div className="fd-row-gap">
-                <span className={`fd-live-dot ${h.online === true ? 'tone-ok' : h.online === false ? 'tone-danger' : ''}`} />
+                <span className={`fd-live-dot ${h.online === true ? 'tone-ok' : h.online === false ? 'tone-danger' : 'tone-neutral'}`} />
                 <span className="fd-quota-name">{h.id}</span>
                 {h.supportsEgo && <span className="fd-chip-meta tone-accent">Ego</span>}
               </div>
-              <span className="fd-subtle-meta mono tnum">
+              <span className={`fd-subtle-meta mono tnum${h.online === false ? ' tone-danger' : ''}`}>
                 {h.isLocal ? '本机' : h.online === true ? `${h.ms ?? 0}ms` : h.online === false ? '离线' : '未测'}
               </span>
             </div>

@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --bg: var(--orca-background, #ffffff);
   --surface: var(--orca-surface, #ffffff);
   --tray: var(--orca-surface-muted, #f6f7f8);
@@ -35,7 +36,12 @@
   --r-md: 10px;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: var(--orca-background, #141517);
   --surface: var(--orca-surface, #1a1c1f);
   --tray: var(--orca-surface-muted, #202328);

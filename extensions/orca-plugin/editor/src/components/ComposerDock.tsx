@@ -188,8 +188,8 @@ export function ComposerDock({
               <Server size={11} />
               <select className="fd-chip-select fd-chip-select--host" value={targetHost} onChange={(e) => onTargetHostChange(e.target.value)}>
                 {hosts.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.isLocal ? `本机 ${h.id}` : h.label || h.id}
+                  <option key={h.id} value={h.id} title={h.label || h.id}>
+                    {h.isLocal ? `本机 ${h.id}` : h.id}
                   </option>
                 ))}
                 <option value="auto">机队自动</option>

@@ -11,6 +11,7 @@ export const BLURT_HOME = path.join(os.homedir(), '.blurt')
 export const BLURT_INDEX_DB = path.join(BLURT_HOME, 'index.db')
 export const BLURT_APP_PATH = '/Applications/Blurt.app'
 export const CONDUCTOR_HANDOFF_INBOX_DIR = path.join(os.homedir(), '.conductor', 'handoff-inbox')
+export const MAX_HANDOFF_PROMPT_CHARS = 64 * 1024
 
 /**
  * Strictly read-only query against ~/.blurt/index.db using URI ?mode=ro and parameterized SQL.
@@ -88,6 +89,7 @@ for r in cur.execute(sql, params).fetchall():
     proj = proj_map.get(d["project_id"])
     d["project_name"] = proj["name"] if proj else ("Inbox" if d["project_id"] == "inbox" else d["project_id"])
     d["project_key"] = proj["key"] if proj else ""
+    d["project_path"] = proj["path"] if proj else ""
     d["body"] = (d.get("body") or "")[:400]
     d["quote"] = (d.get("quote") or "")[:240]
     rows.append(d)
@@ -166,8 +168,9 @@ export async function enqueueConductorHandoff({
   inboxDir = CONDUCTOR_HANDOFF_INBOX_DIR,
   openWorkbench = null
 } = {}) {
-  const cleanPrompt = String(prompt || '').trim()
+  const cleanPrompt = String(prompt || '').trim().slice(0, MAX_HANDOFF_PROMPT_CHARS)
   if (!cleanPrompt) return { ok: false, error: '派发指令不能为空' }
+  const cleanWorktreePath = typeof worktreePath === 'string' && worktreePath.trim() ? worktreePath.trim() : null
   try {
     fs.mkdirSync(inboxDir, { recursive: true, mode: 0o700 })
     const now = Date.now()
@@ -179,7 +182,7 @@ export async function enqueueConductorHandoff({
       source: String(source || 'toolkit').slice(0, 48),
       title: String(title || '').slice(0, 140),
       prompt: cleanPrompt,
-      worktreePath: worktreePath ? String(worktreePath) : null,
+      worktreePath: cleanWorktreePath,
       createdAt: now
     }
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 })

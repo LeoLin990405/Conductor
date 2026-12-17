@@ -24,6 +24,13 @@ import {
 } from '../worker/freehand-runtime.mjs'
 import { runDecisionModel } from '../worker/decision-model.mjs'
 import { matchProjectForWorktreePath } from '../worker/project-briefs.mjs'
+import {
+  distillRoutingPlaybookWithLocalQwen,
+  recordRoutingExperience,
+  saveRoutingPlaybook
+} from '../worker/routing-learner.mjs'
+import { formatCodexBarWindows, readQuotaMap } from '../worker/super-agent.mjs'
+import { appendThreadEvent, readThreadEvents } from '../worker/event-store.mjs'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -693,6 +700,349 @@ test('P2-1: matchProjectForWorktreePath enforces path separator boundary', () =>
     assert.equal(matchProjectForWorktreePath('/workspace/foo', storePath)?.id, 'p-foo')
     assert.equal(matchProjectForWorktreePath('/workspace/foo/sub', storePath)?.id, 'p-foo')
     assert.equal(matchProjectForWorktreePath('/workspace/foo-bar', storePath), null)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R2 P0-1 & P2-3: handoff-inbox blocks symlinks, quarantines oversized files, recovers stale .processing, and preserves payload.title', async () => {
+  const tmp = mkTmp('r2-inbox-')
+  const outsideFile = path.join(tmp, 'secret-outside.json')
+  fs.writeFileSync(outsideFile, JSON.stringify({ prompt: 'LEAKED_FROM_OUTSIDE_SYMLINK', title: 'Evil' }))
+
+  const inboxDir = path.join(tmp, 'handoff-inbox')
+  fs.mkdirSync(inboxDir, { recursive: true })
+
+  // 1. Symlink payload MUST be unlinked and NEVER read/dispatched
+  fs.symlinkSync(outsideFile, path.join(inboxDir, '01-symlink.json'))
+  // 2. Oversized file (>256 KiB) MUST be quarantined to failed/
+  fs.writeFileSync(path.join(inboxDir, '02-huge.json'), JSON.stringify({ prompt: 'x'.repeat(270 * 1024) }))
+  // 3. Stale .processing.<pid> file (>stale threshold) MUST be recovered and processed
+  const stalePath = path.join(inboxDir, '03-stale.json.processing.99999')
+  fs.writeFileSync(stalePath, JSON.stringify({ prompt: 'recovered prompt body', title: 'Custom Handoff Title' }))
+  const pastTime = new Date(Date.now() - 10 * 60 * 1000)
+  fs.utimesSync(stalePath, pastTime, pastTime)
+
+  const panelHandlers = new Map()
+  const orcaMock = {
+    panels: {
+      handle: (name, fn) => {
+        panelHandlers.set(name, fn)
+        return { dispose() {} }
+      },
+      post: () => {}
+    },
+    commands: { register: () => ({ dispose() {} }) },
+    events: { on: () => ({ dispose() {} }) },
+    hooks: { on: () => ({ dispose() {} }) },
+    settings: { get: async () => undefined, onDidChange: () => ({ dispose() {} }) },
+    statusBar: { set: async () => {} },
+    host: { call: async () => ({}) }
+  }
+
+  const rt = createWorkerRuntime(orcaMock, {
+    disablePoller: true,
+    superAgentStorePath: path.join(tmp, 'missions.json'),
+    projectStorePath: path.join(tmp, 'projects.json'),
+    briefsDir: path.join(tmp, 'briefs'),
+    memfwVaultRoot: path.join(tmp, 'empty-vault'),
+    supervisorThreadsPath: path.join(tmp, 'threads.json'),
+    supervisorChatOptions: {
+      threadsBaseDir: path.join(tmp, 'threads'),
+      fetchImpl: async () => ({
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ choices: [{ message: { content: '{"action":"reply","content":"ok"}' } }] })
+      })
+    },
+    handoffInboxDir: inboxDir,
+    staleHandoffProcessingMs: 60_000
+  })
+
+  try {
+    await rt.start()
+    const count = await rt.drainHandoffInbox()
+    assert.equal(count, 1, 'only the recovered regular payload should be dispatched')
+    assert.equal(fs.existsSync(path.join(inboxDir, '01-symlink.json')), false, 'symlink must be removed')
+    assert.equal(fs.existsSync(outsideFile), true, 'external symlink target must remain untouched')
+    const failedFiles = fs.readdirSync(path.join(inboxDir, 'failed'))
+    assert.ok(failedFiles.some((f) => f.includes('oversized')), 'oversized payload must be quarantined in failed/')
+
+    const supSnap = await panelHandlers.get('supervisor.snapshot')({})
+    const allTexts = (supSnap.threads || []).flatMap((t) => [t.title, t.lastPreview]).join(' ')
+    assert.doesNotMatch(allTexts, /LEAKED_FROM_OUTSIDE_SYMLINK/)
+    assert.ok(
+      (supSnap.threads || []).some((t) => t.title === 'Custom Handoff Title'),
+      'payload.title must be preserved on created thread'
+    )
+  } finally {
+    await rt.stop()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R2 P1-1 & P1-2: extendTurnTimeout works on running async workers and deleteThread does not recreate deleted folder on disk', async () => {
+  const tmp = mkTmp('r2-async-')
+  const threadsDir = path.join(tmp, 'threads')
+  let extendCalls = 0
+  let releaseWorker = null
+  const workerGate = new Promise((resolve) => {
+    releaseWorker = resolve
+  })
+
+    let brainCalls = 0
+    const mgr = createSupervisorChatManager({
+      storePath: path.join(tmp, 'threads.json'),
+      threadsBaseDir: threadsDir,
+      experiencePath: path.join(tmp, 'exp.jsonl'),
+      playbookPath: path.join(tmp, 'pb.json'),
+      asyncWorkers: true,
+      superAgent: {
+        getSnapshot: () => ({
+          roster: [{ id: 'codex', vendor: 'openai', available: true, depleted: false, remainingPct: 90, roles: ['research'] }],
+          worktrees: [{ id: 'wt1', path: tmp, displayName: 'tmp-repo', focused: true }],
+          policy: { confirmBeforeDispatch: 'off' }
+        }),
+        refreshEnvironment: async () => {}
+      },
+      diffStatReader: async () => '',
+      bashRunner: async ({ signal, registerExtender }) => {
+        registerExtender?.({
+          extend: (sec) => {
+            extendCalls += 1
+            return { ok: true, addedSec: sec, maxSec: 1800 }
+          }
+        })
+        await Promise.race([
+          workerGate,
+          new Promise((resolve) => {
+            if (signal?.aborted) return resolve()
+            signal?.addEventListener('abort', resolve, { once: true })
+          })
+        ])
+        return signal?.aborted
+          ? { ok: false, cancelled: true, exitCode: 130, output: '', elapsedMs: 10 }
+          : { ok: true, exitCode: 0, output: 'worker done', elapsedMs: 10 }
+      },
+      fetchImpl: async () => {
+        brainCalls += 1
+        const content =
+          brainCalls === 1
+            ? JSON.stringify({
+                action: 'bash',
+                label: 'slow-scan',
+                command: 'sa-worker --role research --mode plan "scan repo"'
+              })
+            : JSON.stringify({ action: 'reply', content: '已派发后台扫描任务' })
+        return {
+          ok: true,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ choices: [{ message: { content } }] })
+        }
+      }
+    })
+
+  try {
+    const sent = await mgr.sendMessage({ text: 'scan repo in background', newThread: true })
+    // Wait until Brain finishes dispatching reply and async job is running
+    for (let i = 0; i < 60; i += 1) {
+      const s = mgr.getSnapshot(sent.threadId)
+      if ((s.activeJobs || []).length > 0 && s.activeThread.messages.at(-1)?.status === 'done') break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    assert.equal(mgr.getSnapshot(sent.threadId).activeJobs.length, 1)
+
+    // P1-1: extendTurnTimeout MUST succeed even after Brain finished its dispatch turn
+    const extRes = mgr.extendTurnTimeout(sent.threadId, 900)
+    assert.equal(extRes.ok, true, extRes.error)
+    assert.equal(extendCalls, 1)
+
+    // P1-2: deleteThread while async job is running MUST NOT recreate ~/.conductor/threads/<id> on disk
+    const threadFolder = path.join(threadsDir, sent.threadId)
+    mgr.deleteThread(sent.threadId)
+    releaseWorker()
+    await new Promise((r) => setTimeout(r, 120))
+    assert.equal(fs.existsSync(threadFolder), false, 'deleted thread folder must not be recreated by aborted async job')
+  } finally {
+    releaseWorker?.()
+    mgr.stop()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R2 P1-4 & P2-2: distill preserves human-promoted trusted rules, keeps trusted rules across 40-rule cap, and disables Qwen thinking', async () => {
+  const tmp = mkTmp('r2-route-')
+  const ledgerPath = path.join(tmp, 'exp.jsonl')
+  const playbookPath = path.join(tmp, 'pb.json')
+  try {
+    // Seed 1 human-promoted trusted rule + 45 rejected/superseded historical entries
+    const noiseRules = Array.from({ length: 45 }, (_, i) => ({
+      id: `r_old_${i}`,
+      role: 'debug',
+      scope: 'global',
+      repo: '*',
+      agentId: 'codex',
+      status: 'superseded',
+      updatedAt: 1000 + i
+    }))
+    saveRoutingPlaybook(
+      {
+        engine: 'heuristic',
+        sampleCount: 10,
+        rules: [
+          {
+            id: 'rule_human_1',
+            role: 'implement',
+            scope: 'global',
+            repo: '*',
+            agentId: 'claude-code',
+            model: '',
+            effort: 'auto',
+            status: 'trusted',
+            promotedBy: 'human',
+            promotedAt: 500,
+            updatedAt: 500
+          },
+          ...noiseRules
+        ]
+      },
+      { playbookPath }
+    )
+
+    // Record 4 verified codex runs for implement (which would normally auto-promote)
+    for (let i = 0; i < 4; i += 1) {
+      recordRoutingExperience(
+        {
+          role: 'implement',
+          repo: '*',
+          agentId: 'codex',
+          ok: true,
+          verified: true,
+          verifierKind: 'test_pass',
+          elapsedMs: 1200
+        },
+        { ledgerPath }
+      )
+    }
+
+    let qwenBody = null
+    const res = await distillRoutingPlaybookWithLocalQwen({
+      ledgerPath,
+      playbookPath,
+      fetchImpl: async (url, init) => {
+        if (String(url).includes(':8091')) {
+          qwenBody = JSON.parse(init.body)
+        }
+        return { ok: false }
+      }
+    })
+    assert.equal(res.ok, true)
+    assert.deepEqual(qwenBody?.chat_template_kwargs, { enable_thinking: false })
+
+    const rules = res.playbook.rules || []
+    const humanRule = rules.find((r) => r.id === 'rule_human_1')
+    assert.ok(humanRule, 'human-promoted trusted rule must survive the 40-rule cap')
+    assert.equal(humanRule.status, 'trusted', 'human-promoted trusted rule must never be silently superseded')
+    const codexImpl = rules.find((r) => r.role === 'implement' && r.agentId === 'codex')
+    assert.ok(codexImpl)
+    assert.equal(codexImpl.status, 'candidate', 'distilled alternative must stay candidate when human rule exists')
+    assert.equal(rules.length, 40, 'rule cap must stay strictly at 40')
+
+    // Edge case: trusted + candidates === 40 plus extra archived rules must NOT leak archived via slice(-0)
+    const pbFullPath = path.join(tmp, 'pb-full.json')
+    const trusted39 = Array.from({ length: 39 }, (_, i) => ({
+      id: `r_trust_${i}`,
+      role: `role_${i}`,
+      scope: 'global',
+      repo: '*',
+      agentId: 'claude-code',
+      status: 'trusted',
+      promotedBy: 'human',
+      updatedAt: 2000 + i
+    }))
+    const archived10 = Array.from({ length: 10 }, (_, i) => ({
+      id: `r_arch_${i}`,
+      role: 'debug',
+      scope: 'global',
+      repo: '*',
+      agentId: 'codex',
+      status: 'superseded',
+      updatedAt: 1000 + i
+    }))
+    saveRoutingPlaybook(
+      { engine: 'heuristic', sampleCount: 10, rules: [...trusted39, ...archived10] },
+      { playbookPath: pbFullPath }
+    )
+    const resFull = await distillRoutingPlaybookWithLocalQwen({
+      ledgerPath,
+      playbookPath: pbFullPath,
+      fetchImpl: async () => ({ ok: false })
+    })
+    assert.equal(resFull.ok, true)
+    assert.equal(resFull.playbook.rules.length, 40, 'trusted + candidates === 40 must drop all archived (no slice(-0) leak)')
+    assert.equal(
+      resFull.playbook.rules.filter((r) => r.status === 'superseded').length,
+      0,
+      'archived rules must not leak back when 40 slots are full'
+    )
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R2 P1-5 & P2-1: readQuotaMap clamps out-of-range percents & zeroes expired reset windows; readThreadEvents caches and invalidates', () => {
+  const tmp = mkTmp('r2-quota-')
+  const snapPath = path.join(tmp, 'codexbar-snapshot.json')
+  try {
+    const now = Date.now()
+    const pastIso = new Date(now - 3600_000).toISOString()
+    const futureIso = new Date(now + 3600_000).toISOString()
+    fs.writeFileSync(
+      snapPath,
+      JSON.stringify({
+        updatedAt: new Date(now - 8 * 3600_000).toISOString(),
+        providers: [
+          {
+            provider: 'claude',
+            windows: [
+              { role: 'primary', label: '5h', used_percent: 100, resets_at_utc: pastIso }
+            ]
+          },
+          {
+            provider: 'codex',
+            windows: [
+              { role: 'primary', label: '5h', used_percent: -10, resets_at_utc: futureIso },
+              { role: 'secondary', label: 'weekly', used_percent: 145, resets_at_utc: futureIso }
+            ]
+          }
+        ]
+      })
+    )
+    const { map } = readQuotaMap(snapPath, now)
+    assert.equal(map.get('claude').usedPct, 0, 'expired reset window must zero out stale 100%')
+    assert.equal(map.get('claude').remainingPct, 100)
+    assert.equal(map.get('codex').usedPct, 100, '>100% must clamp to 100')
+    assert.equal(map.get('codex').remainingPct, 0)
+
+    const formatted = formatCodexBarWindows(
+      'codex',
+      [{ role: 'primary', label: '5h', used_percent: -10, resets_at_utc: futureIso }],
+      now
+    )
+    assert.equal(formatted[0].usedPct, 0)
+    assert.equal(formatted[0].remainingPct, 100)
+
+    // P2-1: readThreadEvents cache hit & invalidation on append
+    const baseDir = path.join(tmp, 'ev-threads')
+    appendThreadEvent('st_cache1', { type: 'turn.started', payload: { userText: 'a' } }, baseDir)
+    const r1 = readThreadEvents('st_cache1', { baseDir, limit: 1 })
+    const r2 = readThreadEvents('st_cache1', { baseDir, limit: 1 })
+    assert.equal(r1.stats.turns, 1)
+    assert.equal(r2.stats.turns, 1)
+    appendThreadEvent('st_cache1', { type: 'step.completed', payload: { title: 's1' } }, baseDir)
+    const r3 = readThreadEvents('st_cache1', { baseDir, limit: 1 })
+    assert.equal(r3.stats.totalAll, 2)
+    assert.equal(r3.stats.completedSteps, 1)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

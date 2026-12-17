@@ -1218,20 +1218,46 @@ function mergeRulesWithPromotionPipeline(existingRules = [], incomingCandidates 
     )
     if (rejectedSame) continue
 
-    // If auto-promoted, supersede older trusted rule of same (scope, repo, role)
+    // Never silently overwrite a human-promoted trusted rule; keep distilled alternative as candidate for human review
     if (cand.status === 'trusted') {
-      for (const r of kept) {
-        if (r.status === 'trusted' && r.role === cand.role && r.scope === cand.scope && r.repo === cand.repo) {
-          r.status = 'superseded'
-          r.supersededBy = cand.id
-          r.updatedAt = now
+      const hasHumanTrusted = kept.some(
+        (r) =>
+          r.status === 'trusted' &&
+          r.promotedBy === 'human' &&
+          r.role === cand.role &&
+          r.scope === cand.scope &&
+          r.repo === cand.repo
+      )
+      if (hasHumanTrusted) {
+        cand.status = 'candidate'
+        cand.promotedBy = null
+        cand.promotedAt = null
+      } else {
+        for (const r of kept) {
+          if (r.status === 'trusted' && r.role === cand.role && r.scope === cand.scope && r.repo === cand.repo) {
+            r.status = 'superseded'
+            r.supersededBy = cand.id
+            r.updatedAt = now
+          }
         }
       }
     }
     kept.push(cand)
   }
 
-  return kept.slice(-40)
+  if (kept.length <= 40) return kept
+  const keepSet = new Set(kept.filter((r) => r.status === 'trusted'))
+  const candidates = kept.filter((r) => r.status === 'candidate')
+  const archived = kept.filter((r) => r.status !== 'trusted' && r.status !== 'candidate')
+  const remForCandidates = Math.max(0, 40 - keepSet.size)
+  if (remForCandidates > 0) {
+    for (const r of candidates.slice(-remForCandidates)) keepSet.add(r)
+  }
+  const remForArchived = Math.max(0, 40 - keepSet.size)
+  if (remForArchived > 0) {
+    for (const r of archived.slice(-remForArchived)) keepSet.add(r)
+  }
+  return kept.filter((r) => keepSet.has(r))
 }
 
 /**
@@ -1330,6 +1356,7 @@ export async function distillRoutingPlaybookWithLocalQwen({
     model: 'qwen4-35b',
     temperature: 0.2,
     max_tokens: 750,
+    chat_template_kwargs: { enable_thinking: false },
     messages: [{ role: 'user', content: prompt }]
   })
   const txt35b = res35b?.choices?.[0]?.message?.content || ''

@@ -69,6 +69,7 @@ const ORCA_BIN = RUNTIME.orcaBin
 const STALE_MS = 30 * 60 * 1000
 const NATIVE_CHECK_MS = 2 * 60 * 1000
 const DIRECT_CACHE_MS = 3 * 60 * 1000
+const DIRECT_FAIL_BACKOFF_MS = 60 * 1000
 
 const SNAPSHOT_ITEMS = [
   { id: 'cb-step', provKey: 'stepfun', nativeKey: null, glyph: '\uE001', label: 'StepFun 阶跃星辰' },
@@ -83,27 +84,37 @@ const DIRECT_ITEMS = [
   { id: 'cb-qwen', provKey: 'alibaba-token-plan', glyph: '\uE007', label: '千问 Qwen' }
 ]
 
-function maxUsedWindow(entry) {
+export function clampUsedPercent(raw, resetsAt = null, nowMs = Date.now()) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null
+  if (resetsAt) {
+    const resetMs = Date.parse(resetsAt)
+    if (Number.isFinite(resetMs) && resetMs <= nowMs) return 0
+  }
+  return Math.min(100, Math.max(0, Math.round(raw)))
+}
+
+export function maxUsedWindow(entry, nowMs = Date.now()) {
   const windows = Array.isArray(entry?.windows) ? entry.windows : []
   let maxPrimary = null
   let primaryReset = null
   let maxExtra = null
   let extraReset = null
   for (const w of windows) {
-    if (!w || typeof w.used_percent !== 'number' || !Number.isFinite(w.used_percent)) continue
+    const used = clampUsedPercent(w?.used_percent, w?.resets_at_utc || null, nowMs)
+    if (used === null) continue
     if (w.role === 'extra') {
-      if (maxExtra === null || w.used_percent > maxExtra) {
-        maxExtra = w.used_percent
+      if (maxExtra === null || used > maxExtra) {
+        maxExtra = used
         extraReset = w.resets_at_utc || null
       }
-    } else if (maxPrimary === null || w.used_percent > maxPrimary) {
-      maxPrimary = w.used_percent
+    } else if (maxPrimary === null || used > maxPrimary) {
+      maxPrimary = used
       primaryReset = w.resets_at_utc || null
     }
   }
   const maxUsed = maxPrimary !== null ? maxPrimary : maxExtra
   const resetsAt = maxPrimary !== null ? primaryReset : extraReset
-  return { used: maxUsed !== null ? Math.round(maxUsed) : null, resetsAt }
+  return { used: maxUsed, resetsAt }
 }
 
 function calmToneForUsed(used) {
@@ -173,8 +184,13 @@ const directCache = new Map()
 async function fetchDirectCodexBar(provKey, force = false) {
   const now = Date.now()
   const prev = directCache.get(provKey)
-  if (!force && prev && now - prev.fetchedAt < DIRECT_CACHE_MS) {
-    return prev
+  if (!force && prev) {
+    if (prev.fetchedAt > 0 && now - prev.fetchedAt < DIRECT_CACHE_MS) {
+      return prev
+    }
+    if (prev.failedAt > 0 && now - prev.failedAt < DIRECT_FAIL_BACKOFF_MS) {
+      return prev
+    }
   }
   try {
     const { stdout } = await execFileAsync(
@@ -185,20 +201,20 @@ async function fetchDirectCodexBar(provKey, force = false) {
     const arr = JSON.parse(stdout)
     const u = Array.isArray(arr) ? arr[0]?.usage : arr?.usage
     const windows = []
-    if (u?.primary && typeof u.primary.usedPercent === 'number') {
-      windows.push({ title: '主额度', used: u.primary.usedPercent, resetsAt: u.primary.resetsAt || null, desc: u.primary.resetDescription || null })
+    const pushWin = (title, rawUsed, resetsAt, desc) => {
+      const used = clampUsedPercent(rawUsed, resetsAt, now)
+      if (used === null) return
+      windows.push({ title, used, resetsAt: resetsAt || null, desc: desc || null })
     }
-    if (u?.secondary && typeof u.secondary.usedPercent === 'number') {
-      windows.push({ title: '次额度', used: u.secondary.usedPercent, resetsAt: u.secondary.resetsAt || null, desc: u.secondary.resetDescription || null })
+    if (u?.primary) {
+      pushWin('主额度', u.primary.usedPercent, u.primary.resetsAt, u.primary.resetDescription)
+    }
+    if (u?.secondary) {
+      pushWin('次额度', u.secondary.usedPercent, u.secondary.resetsAt, u.secondary.resetDescription)
     }
     for (const ex of u?.extraRateWindows ?? []) {
-      if (ex?.window && typeof ex.window.usedPercent === 'number') {
-        windows.push({
-          title: ex.title || ex.id || '窗口',
-          used: ex.window.usedPercent,
-          resetsAt: ex.window.resetsAt || null,
-          desc: ex.window.resetDescription || null
-        })
+      if (ex?.window) {
+        pushWin(ex.title || ex.id || '窗口', ex.window.usedPercent, ex.window.resetsAt, ex.window.resetDescription)
       }
     }
     if (windows.length > 0) {
@@ -208,32 +224,49 @@ async function fetchDirectCodexBar(provKey, force = false) {
       }
       const entry = {
         fetchedAt: now,
-        used: Math.round(best.used),
+        failedAt: 0,
+        used: best.used,
         resetsAt: best.resetsAt,
-        detail: windows.map((w) => `${w.title} ${Math.round(w.used)}%`).join(' · '),
+        detail: windows.map((w) => `${w.title} ${w.used}%`).join(' · '),
         desc: best.desc
       }
       directCache.set(provKey, entry)
       return entry
     }
   } catch {
-    // Keep last known value on transient timeout.
+    // Keep last known value on transient timeout and back off retries.
   }
-  return prev || { fetchedAt: 0, used: null, resetsAt: null, detail: '', desc: null }
+  const backoffEntry = {
+    ...(prev || { fetchedAt: 0, used: null, resetsAt: null, detail: '', desc: null }),
+    failedAt: now
+  }
+  directCache.set(provKey, backoffEntry)
+  return backoffEntry
 }
 
 export default async function activate(orca) {
   let refreshing = false
   let lastSummary = 'CodexBar 正在读取额度…'
+  let disposed = false
+  let updateInFlight = null
+  let pendingForceSlow = false
 
-  async function updateBar(forceSlow = false) {
+  async function runUpdateBar({ forceSlow = false, skipSlow = false } = {}) {
+    if (disposed) return
     const snap = readCodexBarSnapshot()
-    const [nativeOk, mimoData, doubaoData, qwenData] = await Promise.all([
-      getNativeOkProviders(forceSlow),
-      fetchDirectCodexBar('mimo', forceSlow),
-      fetchDirectCodexBar('doubao', forceSlow),
-      fetchDirectCodexBar('alibaba-token-plan', forceSlow)
-    ])
+    let nativeOk = nativeOkCache.okSet
+    let mimoData = directCache.get('mimo') || { fetchedAt: 0, used: null, resetsAt: null, detail: '', desc: null }
+    let doubaoData = directCache.get('doubao') || { fetchedAt: 0, used: null, resetsAt: null, detail: '', desc: null }
+    let qwenData = directCache.get('alibaba-token-plan') || { fetchedAt: 0, used: null, resetsAt: null, detail: '', desc: null }
+    if (!skipSlow) {
+      ;[nativeOk, mimoData, doubaoData, qwenData] = await Promise.all([
+        getNativeOkProviders(forceSlow),
+        fetchDirectCodexBar('mimo', forceSlow),
+        fetchDirectCodexBar('doubao', forceSlow),
+        fetchDirectCodexBar('alibaba-token-plan', forceSlow)
+      ])
+    }
+    if (disposed) return
     const directByKey = { mimo: mimoData, doubao: doubaoData, 'alibaba-token-plan': qwenData }
     const age = ageLabel(snap.ageMs)
     const staleSuffix = snap.stale ? ' (快照可能过期)' : ''
@@ -300,6 +333,29 @@ export default async function activate(orca) {
     await Promise.allSettled(updates)
   }
 
+  async function updateBar(forceSlow = false, { skipSlow = false } = {}) {
+    if (disposed) return
+    if (updateInFlight) {
+      if (forceSlow) pendingForceSlow = true
+      await updateInFlight
+      return
+    }
+    const run = (async () => {
+      try {
+        await runUpdateBar({ forceSlow, skipSlow })
+      } finally {
+        updateInFlight = null
+      }
+      if (!disposed && pendingForceSlow) {
+        const nextForce = pendingForceSlow
+        pendingForceSlow = false
+        await updateBar(nextForce)
+      }
+    })()
+    updateInFlight = run
+    await run
+  }
+
   orca.commands.register('codexbar.summary', async () => {
     await updateBar(true)
     await orca.host.call('notifications.show', {
@@ -311,8 +367,15 @@ export default async function activate(orca) {
 
   orca.commands.register('codexbar.refresh', async () => {
     if (refreshing) return 'Refresh already in progress.'
+    if (!fs.existsSync(SNAPSHOT_SCRIPT)) {
+      await orca.host.call('notifications.show', {
+        title: 'CodexBar 刷新不可用',
+        body: `未找到快照脚本：${SNAPSHOT_SCRIPT}`
+      })
+      return 'CodexBar snapshot script missing.'
+    }
     refreshing = true
-    await updateBar(false)
+    await updateBar(false, { skipSlow: true })
     try {
       await execFileAsync(
         SNAPSHOT_PYTHON,
@@ -331,11 +394,16 @@ export default async function activate(orca) {
     return lastSummary
   })
 
-  await updateBar(true)
+  // Render cached snapshot immediately so plugin activation never blocks startup, then probe live CLI asynchronously
+  await updateBar(false, { skipSlow: true })
+  let initSlowTimer = setTimeout(() => {
+    initSlowTimer = null
+    if (!disposed) void updateBar(true).catch(() => {})
+  }, 20)
+  initSlowTimer.unref?.()
 
   let debounce = null
   let watcher = null
-  let disposed = false
   try {
     watcher = fs.watch(SNAPSHOT_DIR, (_event, filename) => {
       if (disposed) return
@@ -360,6 +428,10 @@ export default async function activate(orca) {
   return {
     deactivate() {
       disposed = true
+      if (initSlowTimer) {
+        clearTimeout(initSlowTimer)
+        initSlowTimer = null
+      }
       if (debounce) {
         clearTimeout(debounce)
         debounce = null

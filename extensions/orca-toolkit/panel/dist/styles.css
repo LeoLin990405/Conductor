@@ -189,8 +189,14 @@ button, input, select { font: inherit; color: inherit; }
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  outline: none;
 }
 .tab-trigger:hover { color: var(--fg); }
+.tab-trigger:focus-visible {
+  outline: 1.5px solid var(--primary);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
 .tab-trigger[data-state="active"] { color: var(--fg); font-weight: 600; }
 .tab-trigger[data-state="active"]::after {
   content: "";
@@ -348,7 +354,8 @@ button, input, select { font: inherit; color: inherit; }
 .cli-row:hover { background: var(--hover); }
 .cli-row.is-outdated { background: var(--warn-soft); }
 
-.cli-left, .cli-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cli-left { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.cli-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .cli-name { font-size: 12.5px; font-weight: 540; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ch-tag { font-size: 10px; color: var(--muted-soft); }
 .cli-ver { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }

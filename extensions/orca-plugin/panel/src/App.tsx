@@ -673,7 +673,7 @@ export default function App() {
                 <div className="sp-host-grid">
                   {hosts.map((h: any) => (
                     <div key={h.id} className="sp-host-chip" title={h.role || h.label}>
-                      <span className={`fd-live-dot ${h.online === true ? 'tone-ok' : h.online === false ? 'tone-danger' : ''}`} />
+                      <span className={`fd-live-dot ${h.online === true ? 'tone-ok' : h.online === false ? 'tone-danger' : 'tone-neutral'}`} />
                       <span className="mono">{h.id}</span>
                     </div>
                   ))}

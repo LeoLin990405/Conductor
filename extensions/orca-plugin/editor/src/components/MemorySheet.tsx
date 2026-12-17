@@ -517,16 +517,19 @@ export function MemorySheet({
                 </div>
               ) : (
                 <div className="fd-events-list">
-                  {[...(eventsData?.events || [])].reverse().slice(0, 80).map((ev: any) => (
-                    <div key={ev.seq} className="fd-event-row">
-                      <span className="fd-event-seq mono tnum">#{ev.seq}</span>
-                      <span className="fd-event-type mono">{ev.type}</span>
-                      <span className="fd-event-desc">
-                        {ev.payload?.title || ev.payload?.userText || ev.payload?.question || ev.payload?.contentPreview || ''}
-                      </span>
-                      <span className="fd-subtle-meta tnum">{formatRelativeTime(ev.ts)}</span>
-                    </div>
-                  ))}
+                  {[...(eventsData?.events || [])].reverse().slice(0, 80).map((ev: any) => {
+                    const desc = ev.payload?.title || ev.payload?.userText || ev.payload?.question || ev.payload?.contentPreview || ''
+                    return (
+                      <div key={ev.seq} className="fd-event-row">
+                        <span className="fd-event-seq mono tnum">#{ev.seq}</span>
+                        <span className="fd-event-type mono" title={ev.type}>{ev.type}</span>
+                        <span className="fd-event-desc" title={desc}>
+                          {desc}
+                        </span>
+                        <span className="fd-subtle-meta tnum">{formatRelativeTime(ev.ts)}</span>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </Tabs.Content>
@@ -590,6 +593,9 @@ export function MemorySheet({
                     </button>
                   </div>
                   <div className="fd-memfw-detail-title">{selectedMem.title}</div>
+                  {selectedMemLoading && (
+                    <div className="fd-memfw-rh-note">正在读取关联记忆正文…</div>
+                  )}
                   <div className="fd-memfw-badges">
                     <span className="fd-chip-meta mono">{selectedMem.id}</span>
                     {selectedMem.layer && <span className="fd-chip-meta">{selectedMem.layer}</span>}
@@ -611,6 +617,7 @@ export function MemorySheet({
                             key={r.id}
                             type="button"
                             className="fd-quota-card fd-memfw-clickable"
+                            disabled={selectedMemLoading}
                             onClick={() => openMemfwDetail(r.id)}
                           >
                             <div className="fd-quota-name">{r.title}</div>

@@ -1139,11 +1139,18 @@ export function createSupervisorChatManager({
     return true
   }
 
+  function isThreadAlive(threadId) {
+    return !stopped && Boolean(threadId) && threads.some((t) => t.id === threadId)
+  }
+
   function enqueueThreadBrainTurn(threadId, fn) {
     const prev = threadTurnChains.get(threadId) || Promise.resolve()
     const next = prev
       .catch(() => {})
-      .then(() => fn())
+      .then(() => {
+        if (!isThreadAlive(threadId)) return undefined
+        return fn()
+      })
       .finally(() => {
         if (threadTurnChains.get(threadId) === next) {
           threadTurnChains.delete(threadId)
@@ -1262,6 +1269,7 @@ export function createSupervisorChatManager({
   }
 
   function recordThreadEvent(threadId, ev) {
+    if (!isThreadAlive(threadId)) return null
     return appendThreadEvent(threadId, ev, threadsBaseDir)
   }
   const activeExtenders = new Map() // threadId -> Set<{ extend, pill }>
@@ -1870,9 +1878,9 @@ export function createSupervisorChatManager({
               } else {
                 const fd = fs.openSync(d.logPath, 'r')
                 try {
-                  const buf = Buffer.allocUnsafe(MAX_FILE_SCAN_BYTES)
-                  fs.readSync(fd, buf, 0, MAX_FILE_SCAN_BYTES, st.size - MAX_FILE_SCAN_BYTES)
-                  diskTxt = buf.toString('utf8')
+                  const buf = Buffer.alloc(MAX_FILE_SCAN_BYTES)
+                  const bytesRead = fs.readSync(fd, buf, 0, MAX_FILE_SCAN_BYTES, st.size - MAX_FILE_SCAN_BYTES)
+                  diskTxt = buf.subarray(0, bytesRead).toString('utf8')
                 } finally {
                   fs.closeSync(fd)
                 }
@@ -2440,6 +2448,7 @@ export function createSupervisorChatManager({
     const brain = SUPERVISOR_BRAINS.find((b) => b.id === brainId) || SUPERVISOR_BRAINS[0]
 
     try {
+      if (!isThreadAlive(thread.id)) return
       const ws = resumeState?.ws || ensureThreadWorkspace(thread.id, threadsBaseDir)
       try {
         fs.writeFileSync(ws.rosterFile, `${JSON.stringify(roster || [], null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
@@ -3567,7 +3576,7 @@ export function createSupervisorChatManager({
               if (assistantMsg._recentVendors.length > 10) assistantMsg._recentVendors = assistantMsg._recentVendors.slice(-10)
             }
             const digestPath =
-              res.ok && (meta.isWorker || meta.isFleet)
+              isThreadAlive(thread.id) && res.ok && (meta.isWorker || meta.isFleet)
                 ? writeStepDigest({
                     scratchDir: ws.scratchDir,
                     turnId: assistantMsg.id,
@@ -3608,7 +3617,7 @@ export function createSupervisorChatManager({
                 summary: String(pill.output || pill.progressTail || '').slice(0, 280)
               }
             })
-            if (res.ok && (meta.isWorker || meta.isFleet)) {
+            if (isThreadAlive(thread.id) && res.ok && (meta.isWorker || meta.isFleet)) {
               upsertMemoryLedgerEntry({
                 memoryFile: ws.memoryFile,
                 entry: {
@@ -3901,7 +3910,6 @@ export function createSupervisorChatManager({
       thread.updatedAt = Date.now()
       persistAndNotify()
     } finally {
-      activeExtenders.delete(thread.id)
       if (!signal || activeAborts.get(thread.id)?.signal === signal) {
         activeAborts.delete(thread.id)
       }
@@ -3912,6 +3920,7 @@ export function createSupervisorChatManager({
   async function sendMessage({
     threadId = null,
     text,
+    title = null,
     worktreeSelector = null,
     brainId = null,
     targetHost = null,
@@ -3973,7 +3982,8 @@ export function createSupervisorChatManager({
     else if (!thread.targetHost) thread.targetHost = getLocalHostId()
     thread.engine = 'freehand'
     if (thread.messages.length === 0) {
-      thread.title = clean.slice(0, 32)
+      const cleanTitle = typeof title === 'string' ? title.trim() : ''
+      thread.title = cleanTitle ? cleanTitle.slice(0, 64) : clean.slice(0, 32)
     }
 
     // Resolve any pending Attention card or stale DispatchApproval on this thread when the user replies
@@ -4328,13 +4338,28 @@ export function createSupervisorChatManager({
   }
 
   function extendTurnTimeout(threadId, extraSec = 900) {
-    const entries = activeExtenders.get(threadId)
-    if (!entries || entries.size === 0) {
+    const seen = new Set()
+    const entries = []
+    const tracked = activeExtenders.get(threadId)
+    if (tracked) {
+      for (const entry of tracked) {
+        if (typeof entry?.extend === 'function' && !seen.has(entry.extend)) {
+          seen.add(entry.extend)
+          entries.push(entry)
+        }
+      }
+    }
+    for (const job of getRunningJobsForThread(threadId)) {
+      if (typeof job?.extender?.extend === 'function' && !seen.has(job.extender.extend)) {
+        seen.add(job.extender.extend)
+        entries.push({ extend: job.extender.extend, pill: job.pill })
+      }
+    }
+    if (entries.length === 0) {
       return { ok: false, error: '当前没有正在执行的后台步骤可续时', snapshot: getSnapshot(threadId) }
     }
     let lastRes = { ok: false }
     for (const entry of entries) {
-      if (typeof entry.extend !== 'function') continue
       const res = entry.extend(extraSec)
       if (res?.ok) {
         lastRes = res
@@ -4823,7 +4848,12 @@ export function createSupervisorChatManager({
 
   function deleteThread(threadId) {
     pendingDispatches.delete(threadId)
+    activeExtenders.delete(threadId)
+    consecutiveWakeupsByThread.delete(threadId)
+    // Remove thread BEFORE aborting active turns/jobs so abort handlers see isThreadAlive(threadId) === false
+    threads = threads.filter((t) => t.id !== threadId)
     const ac = activeAborts.get(threadId)
+    activeAborts.delete(threadId)
     if (ac) ac.abort()
     for (const job of Array.from(activeJobs.values())) {
       if (job.threadId !== threadId) continue
@@ -4835,7 +4865,6 @@ export function createSupervisorChatManager({
       }
       activeJobs.delete(job.id)
     }
-    threads = threads.filter((t) => t.id !== threadId)
     // Safely remove deleted thread's isolated workspace folder (memory/events/scratch) so orphans don't pile up
     const safeTid = String(threadId || '').trim()
     if (/^st_[a-zA-Z0-9_-]{4,60}$/.test(safeTid) && threadsBaseDir) {

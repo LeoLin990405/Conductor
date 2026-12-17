@@ -352,7 +352,7 @@
 }
 
 .fd-messages-col {
-  max-width: 760px;
+  max-width: 840px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -933,7 +933,7 @@
 }
 
 .fd-live-jobs-strip {
-  max-width: 760px;
+  max-width: 840px;
   width: 100%;
   margin: 0 auto;
   display: flex;
@@ -978,7 +978,7 @@
 }
 
 .fd-composer-box {
-  max-width: 760px;
+  max-width: 840px;
   width: 100%;
   margin: 0 auto;
   border-radius: var(--radius-md);
@@ -1068,9 +1068,9 @@
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.fd-chip-select--wt { max-width: 172px; }
-.fd-chip-select--host { max-width: 100px; }
-.fd-chip-select--brain { max-width: 162px; }
+.fd-chip-select--wt { max-width: 144px; }
+.fd-chip-select--host { max-width: 78px; }
+.fd-chip-select--brain { max-width: 138px; }
 .fd-chip-select:disabled { cursor: default; opacity: 1; }
 
 .fd-toggle-chip { cursor: pointer; }
@@ -1132,9 +1132,15 @@
   cursor: pointer;
   white-space: nowrap;
   padding: 0 4px;
+  outline: none;
 }
 
 .fd-rail-tab:hover { color: var(--ink-1); }
+.fd-rail-tab:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
 .fd-rail-tab[data-state="active"] {
   color: var(--ink-1);
   border-bottom-color: var(--accent);
@@ -1370,6 +1376,8 @@
   gap: 6px;
 }
 .fd-quota-card.is-dim { opacity: 0.55; }
+.fd-fleet-card.is-offline { opacity: 0.72; }
+.fd-subtle-meta.tone-danger { color: var(--danger); }
 .fd-quota-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .fd-quota-head > .fd-row-gap { min-width: 0; flex: 1; }
 .fd-quota-name {
@@ -1654,7 +1662,7 @@
 .fd-events-list { display: flex; flex-direction: column; gap: 4px; }
 .fd-event-row {
   display: grid;
-  grid-template-columns: 44px 110px 1fr auto;
+  grid-template-columns: 44px 132px 1fr auto;
   align-items: center;
   gap: 8px;
   padding: 6px 8px;

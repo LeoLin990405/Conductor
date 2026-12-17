@@ -232,12 +232,14 @@ button, input, textarea, select {
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
+  color: var(--accent);
   flex-shrink: 0;
 }
 
-.fd-live-dot.tone-ok { background: var(--ok); }
-.fd-live-dot.tone-warn { background: var(--warn); }
-.fd-live-dot.tone-danger { background: var(--danger); }
+.fd-live-dot.tone-ok { background: var(--ok); color: var(--ok); }
+.fd-live-dot.tone-warn { background: var(--warn); color: var(--warn); }
+.fd-live-dot.tone-danger { background: var(--danger); color: var(--danger); }
+.fd-live-dot.tone-neutral { background: var(--ink-3); color: var(--ink-3); }
 
 .fd-live-dot.is-pulse::after {
   content: "";

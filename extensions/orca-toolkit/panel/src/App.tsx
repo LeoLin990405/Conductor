@@ -114,6 +114,7 @@ export default function App() {
   const [homelab, setHomelab] = useState<any>(null)
   const [homelabLoading, setHomelabLoading] = useState(false)
   const [checkingNode, setCheckingNode] = useState<string | null>(null)
+  const [unlockingNode, setUnlockingNode] = useState<string | null>(null)
   const [egoChecks, setEgoChecks] = useState<Record<string, any>>({})
 
   const toast = useCallback((text: string, err = false) => {
@@ -248,6 +249,7 @@ export default function App() {
         if (nav?.module === 'memory') setTab('memory')
         else if (nav?.module === 'cli') setTab('cli')
         else if (nav?.module === 'blurt') setTab('blurt')
+        else if (nav?.module === 'homelab') setTab('homelab')
       })
     ]
     return () => {
@@ -488,10 +490,16 @@ export default function App() {
                       <button
                         className="ibtn sm"
                         onClick={async () => {
-                          const res = await rpc('bridge.initTemplate', {}, 10_000)
-                          if (res?.ok) {
-                            if (res.status) setBridge(res.status)
-                            copyText(res.path, `已复制配置路径：${res.path}`)
+                          try {
+                            const res = await rpc('bridge.initTemplate', {}, 10_000)
+                            if (res?.ok) {
+                              if (res.status) setBridge(res.status)
+                              copyText(res.path, `已复制配置路径：${res.path}`)
+                            } else {
+                              toast(res?.error || '初始化配置模板失败', true)
+                            }
+                          } catch (err: any) {
+                            toast(`初始化配置模板失败：${err?.message || err}`, true)
                           }
                         }}
                       >
@@ -560,7 +568,17 @@ export default function App() {
                   </Tip>
 
                   {cliRunning ? (
-                    <button className="btn-compact danger" onClick={() => rpc('cli.cancel', {}, 5000)}>
+                    <button
+                      className="btn-compact danger"
+                      onClick={async () => {
+                        try {
+                          await rpc('cli.cancel', {}, 5000)
+                          toast('已取消 CLI 升级')
+                        } catch (err: any) {
+                          toast(`取消失败：${err?.message || err}`, true)
+                        }
+                      }}
+                    >
                       <X size={11.5} /> 取消
                     </button>
                   ) : outdatedItems.length > 0 ? (
@@ -600,8 +618,12 @@ export default function App() {
                         className="ibtn sm"
                         title="清空日志"
                         onClick={async () => {
-                          await rpc('cli.clearLogs', {}, 5000)
-                          setCliLogs([])
+                          try {
+                            await rpc('cli.clearLogs', {}, 5000)
+                            setCliLogs([])
+                          } catch (err: any) {
+                            toast(`清空日志失败：${err?.message || err}`, true)
+                          }
                         }}
                       >
                         <Trash2 size={11} />
@@ -775,7 +797,7 @@ export default function App() {
                                 <span className="flat-row-title">{h.title || h.project || h.session_id || '命中'}</span>
                                 <span className="mono ch-tag">{h.source || h.app || 'memfw'}</span>
                               </div>
-                              <div className="flat-row-sub">{(h.snippet || h.summary || h.text || '').slice(0, 100)}</div>
+                              <div className="flat-row-sub">{h.snippet || h.summary || h.text || ''}</div>
                             </div>
                           ))}
                         </div>
@@ -803,8 +825,13 @@ export default function App() {
                               className="ibtn sm"
                               title="复制交接包"
                               onClick={async () => {
-                                const res = await rpc('memory.handoff', { sessionId: s.session_id || s.id }, 15_000)
-                                if (res?.markdown || res?.text) copyText(res.markdown || res.text, '已复制脱敏交接包')
+                                try {
+                                  const res = await rpc('memory.handoff', { sessionId: s.session_id || s.id }, 15_000)
+                                  if (res?.markdown || res?.text) copyText(res.markdown || res.text, '已复制脱敏交接包')
+                                  else toast(res?.error || '未获取到交接包内容', true)
+                                } catch (err: any) {
+                                  toast(`复制交接包失败：${err?.message || err}`, true)
+                                }
                               }}
                             >
                               <Copy size={11.5} />
@@ -839,12 +866,30 @@ export default function App() {
                 </div>
                 <div className="row-inline-actions">
                   <Tip label="开始录屏口喷 (⌥R)">
-                    <button className="btn-compact primary" onClick={() => rpc('blurt.launch', { action: 'record' }, 8000)}>
+                    <button
+                      className="btn-compact primary"
+                      onClick={async () => {
+                        try {
+                          await rpc('blurt.launch', { action: 'record' }, 8000)
+                        } catch (err: any) {
+                          toast(`启动 Blurt 录屏失败：${err?.message || err}`, true)
+                        }
+                      }}
+                    >
                       <Mic size={11.5} /> 录屏
                     </button>
                   </Tip>
                   <Tip label="打开 Blurt 应用">
-                    <button className="ibtn sm" onClick={() => rpc('blurt.launch', { action: 'app' }, 8000)}>
+                    <button
+                      className="ibtn sm"
+                      onClick={async () => {
+                        try {
+                          await rpc('blurt.launch', { action: 'app' }, 8000)
+                        } catch (err: any) {
+                          toast(`打开 Blurt 应用失败：${err?.message || err}`, true)
+                        }
+                      }}
+                    >
                       <ExternalLink size={12} />
                     </button>
                   </Tip>
@@ -957,13 +1002,22 @@ export default function App() {
                           {locked && h.crossdeskId && (
                             <button
                               className="btn-link accent"
-                              onClick={() =>
-                                rpc('homelab.dispatch', {
-                                  prompt: `使用 crossdesk MCP 连接 ${h.name}（${h.crossdeskId}），截屏确认并解锁，验证 ~/bin/fleet-ego check ${h.name} 通过后立刻 crossdesk_disconnect。`
-                                }, 25_000).then(() => toast(`已派发 ${h.name} 解锁`))
-                              }
+                              disabled={Boolean(unlockingNode)}
+                              onClick={async () => {
+                                setUnlockingNode(h.name)
+                                try {
+                                  const res = await rpc('homelab.dispatch', {
+                                    prompt: `使用 crossdesk MCP 连接 ${h.name}（${h.crossdeskId}），截屏确认并解锁，验证 ~/bin/fleet-ego check ${h.name} 通过后立刻 crossdesk_disconnect。`
+                                  }, 25_000)
+                                  toast(res?.ok === false ? (res?.error || `派发 ${h.name} 解锁失败`) : `已派发 ${h.name} 解锁`, res?.ok === false)
+                                } catch (err: any) {
+                                  toast(`派发 ${h.name} 解锁失败：${err?.message || err}`, true)
+                                } finally {
+                                  setUnlockingNode(null)
+                                }
+                              }}
                             >
-                              <Unlock size={10.5} /> 解锁
+                              <Unlock size={10.5} /> {unlockingNode === h.name ? '派发中…' : '解锁'}
                             </button>
                           )}
                         </div>

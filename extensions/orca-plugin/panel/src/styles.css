@@ -134,8 +134,14 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
+  outline: none;
 }
 .sp-tab:hover { color: var(--ink-1); }
+.sp-tab:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
 .sp-tab[data-state="active"] {
   color: var(--ink-1);
   border-bottom-color: var(--accent);

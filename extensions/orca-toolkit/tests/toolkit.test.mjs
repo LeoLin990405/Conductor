@@ -24,12 +24,18 @@ import {
   pickNewerVersion
 } from '../worker/cli-catalog.mjs'
 import { runUpgradeCommand, sanitizeLogLine } from '../worker/cli-runner.mjs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import path from 'node:path'
 import {
+  MAX_HANDOFF_PROMPT_CHARS,
   buildBlurtAgentPrompt,
   dispatchBlurtItemToConductor,
   enqueueConductorHandoff,
   queryBlurtItems
 } from '../worker/blurt-service.mjs'
+
+const execFileAsync = promisify(execFile)
 import { buildSafeHubPostPayload } from '../worker/main.mjs'
 
 test('memory-service: resolveMemfwBinaries follows active symlink and redactTextsViaMemfw works', async () => {
@@ -215,6 +221,29 @@ test('blurt-service: read-only index.db query and prompt builder work cleanly', 
 
     const emptyRes = await enqueueConductorHandoff({ prompt: '   ', inboxDir: tmpInbox })
     assert.equal(emptyRes.ok, false)
+
+    // R2 P0-1: enqueueConductorHandoff caps oversized prompts to MAX_HANDOFF_PROMPT_CHARS
+    const hugeRes = await enqueueConductorHandoff({ prompt: 'a'.repeat(MAX_HANDOFF_PROMPT_CHARS + 5000), inboxDir: tmpInbox })
+    assert.equal(hugeRes.ok, true)
+    assert.equal(hugeRes.prompt.length, MAX_HANDOFF_PROMPT_CHARS)
+
+    // R2 P1-3: queryBlurtItems includes project_path from projects table
+    const dbPath = path.join(tmpInbox, 'blurt-test.db')
+    const py = [
+      'import sqlite3, sys',
+      'conn = sqlite3.connect(sys.argv[1])',
+      'conn.executescript("""',
+      'CREATE TABLE projects (id TEXT PRIMARY KEY, key TEXT, name TEXT, path TEXT);',
+      'CREATE TABLE items (uid TEXT PRIMARY KEY, project_id TEXT, item_id TEXT, kind TEXT, title TEXT, quote TEXT, body TEXT, state TEXT, severity TEXT, module TEXT, primary_frame TEXT, frame_count INT, has_code_refs INT, work_claim TEXT, updated REAL, created REAL);',
+      'INSERT INTO projects VALUES ("p1", "DM", "Demo", "/tmp/demo-repo");',
+      'INSERT INTO items VALUES ("u1", "p1", "DM-1", "issue", "Bug", "q", "b", "new", "high", "", NULL, 0, 0, NULL, 100, 90);',
+      '""")',
+      'conn.commit(); conn.close()'
+    ].join('\n')
+    await execFileAsync('python3', ['-c', py, dbPath])
+    const qRes = await queryBlurtItems({ state: 'open', dbPath })
+    assert.equal(qRes.available, true)
+    assert.equal(qRes.items[0]?.project_path, '/tmp/demo-repo')
   } finally {
     fs.rmSync(tmpInbox, { recursive: true, force: true })
   }

@@ -198,9 +198,15 @@ button, input, select {
   align-items: center;
   gap: 5px;
   transition: color 0.12s ease;
+  outline: none;
 }
 
 .tab-trigger:hover { color: var(--fg); }
+.tab-trigger:focus-visible {
+  outline: 1.5px solid var(--primary);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
 
 .tab-trigger[data-state="active"] {
   color: var(--fg);

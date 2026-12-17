@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import activate, { resolveFirstExisting, resolveRuntimePaths } from '../worker/main.mjs'
+import activate, { clampUsedPercent, maxUsedWindow, resolveFirstExisting, resolveRuntimePaths } from '../worker/main.mjs'
 
 test('resolveRuntimePaths resolves repo-local standalone codexbar_snapshot.py and python', () => {
   const paths = resolveRuntimePaths()
@@ -37,4 +37,31 @@ test('activate returns a deactivate hook that cleanly releases timers and watche
   // Calling deactivate twice should be safe and idempotent
   handle.deactivate()
   handle.deactivate()
+})
+
+test('R2 P1-5: clampUsedPercent & maxUsedWindow clamp NaN/out-of-range values and zero expired resets_at_utc', () => {
+  const now = Date.now()
+  const pastIso = new Date(now - 3600_000).toISOString()
+  const futureIso = new Date(now + 3600_000).toISOString()
+  assert.equal(clampUsedPercent(Number.NaN), null)
+  assert.equal(clampUsedPercent(-15, futureIso, now), 0)
+  assert.equal(clampUsedPercent(132, futureIso, now), 100)
+  assert.equal(clampUsedPercent(100, pastIso, now), 0)
+
+  const expiredRes = maxUsedWindow(
+    { windows: [{ role: 'primary', used_percent: 100, resets_at_utc: pastIso }] },
+    now
+  )
+  assert.equal(expiredRes.used, 0)
+
+  const clampedRes = maxUsedWindow(
+    {
+      windows: [
+        { role: 'primary', used_percent: Number.NaN, resets_at_utc: futureIso },
+        { role: 'primary', used_percent: -10, resets_at_utc: futureIso }
+      ]
+    },
+    now
+  )
+  assert.equal(clampedRes.used, 0)
 })
