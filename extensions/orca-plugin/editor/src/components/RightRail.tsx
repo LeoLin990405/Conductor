@@ -1,0 +1,623 @@
+import React, { useEffect, useState } from 'react'
+import { Tabs } from 'radix-ui'
+import {
+  Activity,
+  CheckCircle2,
+  Clock,
+  Copy,
+  FileCode2,
+  Loader2,
+  RefreshCw,
+  Server,
+  Sliders,
+  Sparkles,
+  Square,
+  Terminal,
+  X,
+  XCircle
+} from 'lucide-react'
+import { copyTextToClipboard, formatElapsed, formatResetShort } from '../../../ui-shared/ipc'
+import { AgentBadge, VendorIcon } from '../../../ui-shared/VendorIcon'
+import { StepDetailData, SupervisorSnapshot, ThreadJob } from '../lib/types'
+
+export type RailTab = 'tasks' | 'quota' | 'roles' | 'fleet'
+
+interface RightRailProps {
+  snap: SupervisorSnapshot
+  tab: RailTab
+  onTabChange: (t: RailTab) => void
+  onClose: () => void
+  selectedTaskKey: string | null
+  onSelectTask: (key: string, job: ThreadJob) => void
+  inspectorTab: 'trace' | 'files' | 'raw'
+  onInspectorTabChange: (t: 'trace' | 'files' | 'raw') => void
+  stepDetails: Record<string, { loading: boolean; data: StepDetailData | null; error: string | null }>
+  onLoadStepDetail: (params: { msgId?: string | null; pillKey?: string | null; jobId?: string | null; force?: boolean }) => void
+  onExtendJob: (jobId: string, sec: number) => void
+  onCancelJob: (jobId: string) => void
+  onCancelAllJobs: () => void
+  onSavePolicy: (patch: Record<string, any>) => Promise<void>
+  onProbeFleet: () => void
+  probingFleet: boolean
+  onDistillExperience: () => void
+  onPromoteRule: (ruleId: string) => void
+  onRejectRule: (ruleId: string) => void
+  onToast: (msg: string) => void
+}
+
+function LiveJobTimer({ startedAt, elapsedMs }: { startedAt?: number | null; elapsedMs?: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!startedAt) return
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [startedAt])
+  const ms = startedAt ? Math.max(Number(elapsedMs || 0), now - startedAt) : Number(elapsedMs || 0)
+  return <span className="mono tnum">{formatElapsed(ms)}</span>
+}
+
+function TasksPanel({
+  snap,
+  selectedTaskKey,
+  onSelectTask,
+  inspectorTab,
+  onInspectorTabChange,
+  stepDetails,
+  onLoadStepDetail,
+  onExtendJob,
+  onCancelJob,
+  onCancelAllJobs,
+  onToast
+}: Pick<
+  RightRailProps,
+  | 'snap'
+  | 'selectedTaskKey'
+  | 'onSelectTask'
+  | 'inspectorTab'
+  | 'onInspectorTabChange'
+  | 'stepDetails'
+  | 'onLoadStepDetail'
+  | 'onExtendJob'
+  | 'onCancelJob'
+  | 'onCancelAllJobs'
+  | 'onToast'
+>) {
+  const jobs = (snap.threadJobs && snap.threadJobs.length > 0 ? snap.threadJobs : snap.activeJobs) || []
+  const runningJobs = jobs.filter((j) => j.status === 'running')
+  const makeKey = (j: ThreadJob) => (j.turnId && j.pillKey ? `${j.turnId}:${j.pillKey}` : j.jobId)
+  const selectedJob =
+    jobs.find((j) => makeKey(j) === selectedTaskKey || j.jobId === selectedTaskKey) || jobs[0] || null
+  const selKey = selectedJob ? makeKey(selectedJob) : null
+  const detailState = selKey ? stepDetails[selKey] : undefined
+  const detail = detailState?.data || null
+
+  useEffect(() => {
+    if (selectedJob && selKey && !detailState) {
+      onLoadStepDetail({
+        msgId: selectedJob.turnId || null,
+        pillKey: selectedJob.pillKey || null,
+        jobId: selectedJob.jobId || null
+      })
+    }
+  }, [selKey, selectedJob, detailState, onLoadStepDetail])
+
+  return (
+    <div className="fd-tasks-split">
+      <div className="fd-rail-section-head">
+        <span className="fd-rail-section-title">
+          {runningJobs.length > 0 ? `运行中 ${runningJobs.length} · 共 ${jobs.length}` : `本对话任务 (${jobs.length})`}
+        </span>
+        {runningJobs.length > 0 && (
+          <button type="button" className="fd-btn-ghost fd-btn-xs is-danger" onClick={onCancelAllJobs}>
+            一键全停
+          </button>
+        )}
+      </div>
+
+      {jobs.length === 0 ? (
+        <div className="fd-rail-empty">
+          当前对话暂无后台 Worker 任务。派发专业 Agent 后，所有并行任务进度、实时轨迹与完整日志都会常驻在这里，不干扰左侧对话。
+        </div>
+      ) : (
+        <div className="fd-tasks-list">
+          {jobs.map((j) => {
+            const k = makeKey(j)
+            const isSel = k === selKey
+            const isLive = j.status === 'running'
+            return (
+              <div
+                key={k}
+                role="button"
+                tabIndex={0}
+                className={`fd-job-card is-${j.status}${isSel ? ' is-selected' : ''}`}
+                onClick={() => onSelectTask(k, j)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onSelectTask(k, j)
+                  }
+                }}
+              >
+                <div className="fd-job-card-top">
+                  <span className={`fd-job-status-icon is-${j.status}`}>
+                    {isLive ? (
+                      <Loader2 size={12} className="fd-spin" />
+                    ) : j.status === 'done' ? (
+                      <CheckCircle2 size={12} />
+                    ) : (
+                      <XCircle size={12} />
+                    )}
+                  </span>
+                  <span className="fd-job-title">{j.title || '后台任务'}</span>
+                  <span className="fd-job-dur">
+                    {isLive ? (
+                      <LiveJobTimer startedAt={j.startedAt} elapsedMs={j.elapsedMs} />
+                    ) : (
+                      <span className="mono tnum">{formatElapsed(j.elapsedMs)}</span>
+                    )}
+                  </span>
+                </div>
+
+                <div className="fd-job-meta">
+                  <AgentBadge agentId={j.agentId} agentLabel={j.agentLabel} vendor={j.vendor} size={12} />
+                  {j.modelUsed && <span className="fd-chip-meta mono">{j.modelUsed}</span>}
+                  {isLive && (j.procCount || 1) > 1 && (
+                    <span className="fd-chip-meta tone-accent tnum">{j.procCount} 子进程</span>
+                  )}
+                  {(j.changedFileCount || 0) > 0 && (
+                    <span className="fd-chip-meta tnum">{j.changedFileCount} 改动</span>
+                  )}
+                </div>
+
+                {isLive && j.progressTail && (
+                  <div className="fd-job-tail mono">{j.progressTail.split('\n').at(-1)}</div>
+                )}
+                {!isLive && j.error && <div className="fd-job-err">{j.error}</div>}
+
+                {isLive && (
+                  <div className="fd-job-actions">
+                    <button
+                      type="button"
+                      className="fd-btn-ghost fd-btn-xs"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onExtendJob(j.jobId, 900)
+                      }}
+                    >
+                      +15m
+                    </button>
+                    <button
+                      type="button"
+                      className="fd-btn-ghost fd-btn-xs is-danger"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onCancelJob(j.jobId)
+                      }}
+                    >
+                      <Square size={10} />
+                      <span>停止</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {selectedJob && (
+        <div className="fd-inspector">
+          <div className="fd-inspector-head">
+            <div className="fd-inspector-title-row">
+              <span className="fd-inspector-title">{selectedJob.title || '任务详情'}</span>
+              {selectedJob.modelUsed && <span className="fd-chip-meta mono">{selectedJob.modelUsed}</span>}
+            </div>
+            <div className="fd-inspector-bar">
+              <div className="fd-seg fd-seg--sm">
+                <button
+                  type="button"
+                  className={`fd-seg-btn${inspectorTab === 'trace' ? ' is-active' : ''}`}
+                  onClick={() => onInspectorTabChange('trace')}
+                >
+                  <Activity size={11} />
+                  <span>轨迹 ({detail?.traceEvents?.length ?? selectedJob.traceCount ?? 0})</span>
+                </button>
+                <button
+                  type="button"
+                  className={`fd-seg-btn${inspectorTab === 'files' ? ' is-active' : ''}`}
+                  onClick={() => onInspectorTabChange('files')}
+                >
+                  <FileCode2 size={11} />
+                  <span>改动 ({detail?.changedFiles?.length ?? selectedJob.changedFileCount ?? 0})</span>
+                </button>
+                <button
+                  type="button"
+                  className={`fd-seg-btn${inspectorTab === 'raw' ? ' is-active' : ''}`}
+                  onClick={() => onInspectorTabChange('raw')}
+                >
+                  <Terminal size={11} />
+                  <span>日志</span>
+                </button>
+              </div>
+
+              <div className="fd-row-gap">
+                {detail?.output && (
+                  <button
+                    type="button"
+                    className="fd-icon-btn"
+                    title="复制完整输出"
+                    onClick={async () => {
+                      const ok = await copyTextToClipboard(detail.output)
+                      onToast(ok ? '已复制任务输出' : '复制失败')
+                    }}
+                  >
+                    <Copy size={12} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="fd-icon-btn"
+                  title="刷新任务详情"
+                  onClick={() =>
+                    onLoadStepDetail({
+                      msgId: selectedJob.turnId || null,
+                      pillKey: selectedJob.pillKey || null,
+                      jobId: selectedJob.jobId || null,
+                      force: true
+                    })
+                  }
+                >
+                  <RefreshCw size={12} className={detailState?.loading ? 'fd-spin' : ''} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="fd-inspector-body">
+            {!detailState || detailState.loading ? (
+              <div className="fd-inspector-empty">正在按需加载任务详情…</div>
+            ) : detailState.error && !detail ? (
+              <div className="fd-err-banner">详情加载失败：{detailState.error}</div>
+            ) : inspectorTab === 'trace' ? (
+              (detail?.traceEvents || []).length > 0 ? (
+                <div className="fd-trace-list mono">
+                  {detail!.traceEvents.map((ev, idx) => (
+                    <div key={idx} className={`fd-trace-row is-${ev.kind || 'meta'}`}>
+                      <span className="fd-trace-kind">{ev.label || ev.kind}</span>
+                      <span className="fd-trace-detail">{ev.detail}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="fd-inspector-empty">暂无结构化轨迹，可切到「日志」查看完整输出。</div>
+              )
+            ) : inspectorTab === 'files' ? (
+              (detail?.changedFiles || []).length > 0 ? (
+                <div className="fd-files-list mono">
+                  {detail!.changedFiles.map((f, idx) => (
+                    <div key={idx} className="fd-file-row">
+                      <span className="fd-file-st">{String(f.status || 'M').slice(0, 2)}</span>
+                      <span className="fd-file-path">{f.path}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="fd-inspector-empty">本步骤未检测到工作区代码改动。</div>
+              )
+            ) : (
+              <div className="fd-raw-log">
+                {detail?.outputFilePath && <div className="fd-log-meta mono">自动落盘：{detail.outputFilePath}</div>}
+                {detail?.logPath && <div className="fd-log-meta mono">日志文件：{detail.logPath}</div>}
+                {detail?.command && <pre className="fd-cmd-pre mono">$ {detail.command}</pre>}
+                <pre className="fd-out-pre mono">{detail?.output || selectedJob.progressTail || '暂无输出内容'}</pre>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
+  const [showAll, setShowAll] = useState(false)
+  const roster = [...(snap.roster || [])].sort((a: any, b: any) => {
+    if (Boolean(a.available) !== Boolean(b.available)) return a.available ? -1 : 1
+    return Number(b.remainingPct ?? 50) - Number(a.remainingPct ?? 50)
+  })
+  const active = roster.filter((a: any) => a.available)
+  const visible = showAll ? roster : active
+  const breaker = snap.circuitBreaker || {}
+
+  return (
+    <div className="fd-rail-scroll">
+      <div className="fd-rail-section-head">
+        <span className="fd-rail-section-title">CodexBar 实时额度池 ({active.length})</span>
+        <span className="fd-subtle-meta">红线 ≤{snap.policy?.quotaHardStopPct ?? 95}%</span>
+      </div>
+      {breaker.tripped && <div className="fd-err-banner">额度熔断：{breaker.reason || '已触发'}</div>}
+      <div className="fd-quota-list">
+        {visible.map((a: any) => {
+          const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : null
+          const wins = Array.isArray(a.quotaWindows) ? a.quotaWindows : []
+          const tone = a.depleted ? 'danger' : rem !== null && rem <= 20 ? 'warn' : 'ok'
+          return (
+            <div key={a.id} className={`fd-quota-card${!a.available ? ' is-dim' : ''}`}>
+              <div className="fd-quota-head">
+                <div className="fd-row-gap">
+                  <VendorIcon agentId={a.id} vendor={a.vendor} size={14} />
+                  <span className="fd-quota-name">{a.label}</span>
+                </div>
+                <span className={`fd-quota-pct tone-${tone} mono tnum`}>
+                  {!a.available ? '未装' : rem !== null ? `${rem}%` : '就绪'}
+                </span>
+              </div>
+              {wins.length > 0 ? (
+                <div className="fd-quota-wins">
+                  {wins.slice(0, 4).map((w: any, wi: number) => {
+                    const p = Math.max(0, Math.min(100, Number(w.remainingPct ?? 0)))
+                    const wTone = p <= 10 ? 'danger' : p <= 25 ? 'warn' : 'ok'
+                    return (
+                      <div key={wi} className="fd-quota-win-row">
+                        <span className="fd-quota-win-label">{w.label || w.name}</span>
+                        <div className="fd-bar-track">
+                          <div className={`fd-bar-fill tone-${wTone}`} style={{ width: `${p}%` }} />
+                        </div>
+                        <span className="fd-quota-win-val mono tnum">{p}%</span>
+                        <span className="fd-quota-win-reset">{formatResetShort(w.resetsAt)}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                rem !== null && (
+                  <div className="fd-bar-track">
+                    <div className={`fd-bar-fill tone-${tone}`} style={{ width: `${Math.max(0, Math.min(100, rem))}%` }} />
+                  </div>
+                )
+              )}
+            </div>
+          )
+        })}
+      </div>
+      {roster.length > active.length && (
+        <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={() => setShowAll(!showAll)}>
+          {showAll ? '仅看可用模型' : `显示未安装 (${roster.length - active.length})`}
+        </button>
+      )}
+    </div>
+  )
+}
+
+function RolesPanel({
+  snap,
+  onSavePolicy,
+  onDistillExperience,
+  onPromoteRule,
+  onRejectRule
+}: Pick<RightRailProps, 'snap' | 'onSavePolicy' | 'onDistillExperience' | 'onPromoteRule' | 'onRejectRule'>) {
+  const roster = (snap.roster || []).filter((a: any) => a.available)
+  const policy = snap.policy || {}
+  const bindings = policy.roleBindings || {}
+  const profiles = policy.roleProfiles || {}
+  const roles = [
+    { id: 'architect', label: '架构规划 (architect)' },
+    { id: 'implement', label: '编码实现 (implement)' },
+    { id: 'review', label: '跨厂审查 (review)' },
+    { id: 'research', label: '只读调研 (research)' },
+    { id: 'debug', label: '故障排查 (debug)' }
+  ]
+  const exp = snap.experience || {}
+  const rules = exp.playbook?.rules || []
+
+  return (
+    <div className="fd-rail-scroll">
+      <div className="fd-rail-section-head">
+        <span className="fd-rail-section-title">角色配队与单权威路由</span>
+        <button
+          type="button"
+          className="fd-btn-ghost fd-btn-xs"
+          onClick={() => onSavePolicy({ reset: true })}
+        >
+          重置自动
+        </button>
+      </div>
+
+      <div className="fd-roles-list">
+        {roles.map((r) => {
+          const curAgent = bindings[r.id] || 'auto'
+          const prof = profiles[r.id] || {}
+          return (
+            <div key={r.id} className="fd-role-card">
+              <div className="fd-role-label">{r.label}</div>
+              <div className="fd-role-grid">
+                <select
+                  className="fd-select"
+                  value={curAgent}
+                  onChange={(e) => onSavePolicy({ roleBindings: { ...bindings, [r.id]: e.target.value } })}
+                >
+                  <option value="auto">自动选厂 (FuguNano)</option>
+                  {roster.map((a: any) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label} ({a.remainingPct ?? '?'}%)
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="fd-select"
+                  value={prof.effort || 'auto'}
+                  onChange={(e) =>
+                    onSavePolicy({
+                      roleProfiles: { ...profiles, [r.id]: { ...prof, effort: e.target.value } }
+                    })
+                  }
+                >
+                  <option value="auto">思考: 自动</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                  <option value="max">max</option>
+                </select>
+                <select
+                  className="fd-select"
+                  value={prof.context || 'auto'}
+                  onChange={(e) =>
+                    onSavePolicy({
+                      roleProfiles: { ...profiles, [r.id]: { ...prof, context: e.target.value } }
+                    })
+                  }
+                >
+                  <option value="auto">窗口: 默认</option>
+                  <option value="compact">128K</option>
+                  <option value="standard">256K</option>
+                  <option value="large">500K</option>
+                  <option value="max_1m">1M</option>
+                </select>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="fd-rail-divider" />
+
+      <div className="fd-rail-section-head">
+        <span className="fd-rail-section-title">FuguNano 编排学习 ({exp.sampleCount || 0} 样本)</span>
+        <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={onDistillExperience}>
+          <Sparkles size={11} />
+          <span>提炼规则</span>
+        </button>
+      </div>
+
+      {rules.length === 0 ? (
+        <div className="fd-rail-empty">暂无提炼规则。持续运行带跨厂审查的任务后，可点击「提炼规则」复用高胜率配队。</div>
+      ) : (
+        <div className="fd-rules-list">
+          {rules.slice(0, 8).map((rule: any) => (
+            <div key={rule.id} className="fd-rule-card">
+              <div className="fd-rule-head">
+                <span className="mono">{rule.role} → {rule.agentId}</span>
+                <span className={`fd-status-pill ${rule.status === 'trusted' ? 'tone-ok' : 'tone-accent'}`}>
+                  {rule.status === 'trusted' ? 'Trusted' : 'Candidate'}
+                </span>
+              </div>
+              {rule.summary && <div className="fd-rule-sub">{rule.summary}</div>}
+              <div className="fd-job-actions">
+                {rule.status !== 'trusted' && (
+                  <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={() => onPromoteRule(rule.id)}>
+                    晋升 + memfw
+                  </button>
+                )}
+                <button type="button" className="fd-btn-ghost fd-btn-xs is-danger" onClick={() => onRejectRule(rule.id)}>
+                  退役
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FleetPanel({ snap, probing, onProbe }: { snap: SupervisorSnapshot; probing: boolean; onProbe: () => void }) {
+  const hosts = snap.fleet?.hosts || []
+  const onlineCount = hosts.filter((h) => h.online === true).length
+  return (
+    <div className="fd-rail-scroll">
+      <div className="fd-rail-section-head">
+        <span className="fd-rail-section-title">Homelab 机队 ({onlineCount}/{hosts.length})</span>
+        <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={probing} onClick={onProbe}>
+          <RefreshCw size={11} className={probing ? 'fd-spin' : ''} />
+          <span>{probing ? '探测中…' : '探测'}</span>
+        </button>
+      </div>
+      <div className="fd-fleet-list">
+        {hosts.map((h) => (
+          <div key={h.id} className="fd-fleet-card">
+            <div className="fd-quota-head">
+              <div className="fd-row-gap">
+                <span className={`fd-live-dot ${h.online === true ? 'tone-ok' : h.online === false ? 'tone-danger' : ''}`} />
+                <span className="fd-quota-name">{h.id}</span>
+                {h.supportsEgo && <span className="fd-chip-meta tone-accent">Ego</span>}
+              </div>
+              <span className="fd-subtle-meta mono tnum">
+                {h.isLocal ? '本机' : h.online === true ? `${h.ms ?? 0}ms` : h.online === false ? '离线' : '未测'}
+              </span>
+            </div>
+            <div className="fd-fleet-sub">
+              {h.label} · {h.os || 'host'}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function RightRail(props: RightRailProps) {
+  const { snap, tab, onTabChange, onClose } = props
+  const runningCount = (snap.activeJobs || []).length
+  const totalTasks = (snap.threadJobs || snap.activeJobs || []).length
+  const readyCount = (snap.roster || []).filter((a: any) => a.available && !a.depleted).length
+  const hostsCount = (snap.fleet?.hosts || []).length
+
+  return (
+    <aside className="fd-rail">
+      <Tabs.Root value={tab} onValueChange={(v) => onTabChange(v as RailTab)} className="fd-rail-tabs-root">
+        <div className="fd-rail-tabbar">
+          <Tabs.List className="fd-rail-tablist">
+            <Tabs.Trigger value="tasks" className="fd-rail-tab">
+              {runningCount > 0 && <span className="fd-live-dot tone-warn is-pulse" />}
+              <span>{runningCount > 0 ? `任务 ${runningCount}` : totalTasks > 0 ? `任务 (${totalTasks})` : '任务'}</span>
+            </Tabs.Trigger>
+            <Tabs.Trigger value="quota" className="fd-rail-tab">
+              <span>额度 {readyCount}</span>
+            </Tabs.Trigger>
+            <Tabs.Trigger value="roles" className="fd-rail-tab">
+              <span>配队</span>
+            </Tabs.Trigger>
+            <Tabs.Trigger value="fleet" className="fd-rail-tab">
+              <span>机队 {hostsCount}</span>
+            </Tabs.Trigger>
+          </Tabs.List>
+          <button type="button" className="fd-rail-close" onClick={onClose} title="收起侧栏 (Esc)">
+            <X size={14} />
+          </button>
+        </div>
+
+        <Tabs.Content value="tasks" className="fd-rail-content">
+          <TasksPanel
+            snap={props.snap}
+            selectedTaskKey={props.selectedTaskKey}
+            onSelectTask={props.onSelectTask}
+            inspectorTab={props.inspectorTab}
+            onInspectorTabChange={props.onInspectorTabChange}
+            stepDetails={props.stepDetails}
+            onLoadStepDetail={props.onLoadStepDetail}
+            onExtendJob={props.onExtendJob}
+            onCancelJob={props.onCancelJob}
+            onCancelAllJobs={props.onCancelAllJobs}
+            onToast={props.onToast}
+          />
+        </Tabs.Content>
+        <Tabs.Content value="quota" className="fd-rail-content">
+          <QuotaPanel snap={props.snap} />
+        </Tabs.Content>
+        <Tabs.Content value="roles" className="fd-rail-content">
+          <RolesPanel
+            snap={props.snap}
+            onSavePolicy={props.onSavePolicy}
+            onDistillExperience={props.onDistillExperience}
+            onPromoteRule={props.onPromoteRule}
+            onRejectRule={props.onRejectRule}
+          />
+        </Tabs.Content>
+        <Tabs.Content value="fleet" className="fd-rail-content">
+          <FleetPanel snap={props.snap} probing={props.probingFleet} onProbe={props.onProbeFleet} />
+        </Tabs.Content>
+      </Tabs.Root>
+    </aside>
+  )
+}

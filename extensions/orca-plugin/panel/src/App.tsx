@@ -18,41 +18,15 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-
-declare global {
-  interface Window {
-    orca?: {
-      plugin?: {
-        request: <T = any>(name: string, input?: any, opts?: { timeoutMs?: number }) => Promise<T>
-        on?: (event: string, cb: (payload: any) => void) => (() => void) | void
-      }
-      host?: {
-        call: (method: string, params?: any) => Promise<any>
-      }
-      on?: (event: string, cb: (payload: any) => void) => void
-    }
-  }
-}
-
-async function callWorker<T = any>(name: string, input: any = {}, timeoutMs = 15000): Promise<T> {
-  const api = window.orca
-  if (api?.plugin?.request) {
-    const res: any = await api.plugin.request(name, input, { timeoutMs })
-    return res && typeof res === 'object' && 'output' in res ? res.output : res
-  }
-  if (api?.host?.call) {
-    const res: any = await api.host.call('plugin.request', { name, input, timeoutMs })
-    return res && typeof res === 'object' && 'output' in res ? res.output : res
-  }
-  throw new Error('缺少 Orca plugin.request 接口')
-}
+import { callWorker, formatResetShort, initOrcaThemeSync, onPluginEvent } from '../../ui-shared/ipc'
+import { VendorIcon } from '../../ui-shared/VendorIcon'
 
 function Tip({ label, children }: { label: string; children: React.ReactElement }) {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
       <Tooltip.Portal>
-        <Tooltip.Content className="rx-tooltip" sideOffset={5}>
+        <Tooltip.Content className="fd-tooltip" sideOffset={5}>
           {label}
         </Tooltip.Content>
       </Tooltip.Portal>
@@ -73,15 +47,15 @@ function resolveWorkspaceLabel(sup: any): string {
     (w: any) => (focused?.path && w.path === focused.path) || (focused?.workspaceId && w.id === focused.workspaceId)
   )
   const raw =
-    (matchedWt?.remoteRepoName
-      && matchedWt?.folderName
-      && matchedWt.remoteRepoName.toLowerCase() !== matchedWt.folderName.toLowerCase()
-      && !isGenericBranch(matchedWt.folderName)
+    (matchedWt?.remoteRepoName &&
+    matchedWt?.folderName &&
+    matchedWt.remoteRepoName.toLowerCase() !== matchedWt.folderName.toLowerCase() &&
+    !isGenericBranch(matchedWt.folderName)
       ? `${matchedWt.remoteRepoName} · ${matchedWt.folderName}`
-      : matchedWt?.remoteRepoName || (!isGenericBranch(matchedWt?.displayName) ? matchedWt?.displayName : ''))
-    || (!isGenericBranch(focused?.project) ? focused?.project : '')
-    || repoFromPath(focused?.path || matchedWt?.path)
-    || (!isGenericBranch(focused?.displayName) ? focused?.displayName : '')
+      : matchedWt?.remoteRepoName || (!isGenericBranch(matchedWt?.displayName) ? matchedWt?.displayName : '')) ||
+    (!isGenericBranch(focused?.project) ? focused?.project : '') ||
+    repoFromPath(focused?.path || matchedWt?.path) ||
+    (!isGenericBranch(focused?.displayName) ? focused?.displayName : '')
   return raw || '当前活跃工作区'
 }
 
@@ -122,37 +96,35 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    const offTheme = initOrcaThemeSync()
     refreshAll(false)
-    const onEv = window.orca?.plugin?.on
-      ? (ev: string, cb: (p: any) => void) => window.orca!.plugin!.on!(ev, cb)
-      : null
-    const off1 = onEv?.('supervisor:update', (p) => {
+    const off1 = onPluginEvent('supervisor:update', (p) => {
       if (p) {
         setSup(p)
         setLoading(false)
       }
     })
-    const off2 = onEv?.('sched:update', (p) => {
+    const off2 = onPluginEvent('sched:update', (p) => {
       if (p) setSched(p)
     })
     return () => {
-      if (typeof off1 === 'function') off1()
-      if (typeof off2 === 'function') off2()
+      offTheme()
+      off1()
+      off2()
     }
   }, [refreshAll])
 
   const openWorkbench = async (opts: { threadId?: string | null; newThread?: boolean } | string | null = null) => {
-    const payload = typeof opts === 'string'
-      ? { threadId: opts }
-      : opts && typeof opts === 'object'
-        ? opts
-        : {}
+    const payload =
+      typeof opts === 'string'
+        ? { threadId: opts }
+        : opts && typeof opts === 'object'
+          ? opts
+          : {}
     try {
       const res = await callWorker('conductor.workbench.open', payload, 12000)
       if (!res?.opened) {
         toast(res?.error || '打开工作台失败，请确认 Orca 已打开至少一个本地工作区', true)
-      } else if (res.fallbackToHome) {
-        toast('已在本机 ~ 工作区打开 Super-Agent 工作台（可在工作台内切远端节点）')
       }
     } catch (err: any) {
       toast(`打开工作台失败：${err?.message || err}`, true)
@@ -200,8 +172,8 @@ export default function App() {
 
   if (loading && !sup) {
     return (
-      <div className="shell">
-        <div className="empty-page">正在连接 Super-Agent…</div>
+      <div className="sp-shell">
+        <div className="sp-empty">正在连接 Super-Agent…</div>
       </div>
     )
   }
@@ -211,7 +183,8 @@ export default function App() {
   const roster = (s.roster || []).filter((a: any) => a.available)
   const readyCount = roster.filter((a: any) => !a.depleted).length
   const attCount = Number(ov.attentionCount || 0)
-  const runningCount = (s.runningThreadIds || []).length
+  const activeJobsCount = (s.activeJobs || []).length
+  const runningCount = Math.max((s.runningThreadIds || []).length, activeJobsCount)
   const threads = s.threads || []
   const attentionThreads = threads.filter((t: any) => t.stage?.group === 'person')
   const runningThreads = threads.filter((t: any) => t.running || t.stage?.group === 'working')
@@ -230,106 +203,98 @@ export default function App() {
   const onlineHosts = hosts.filter((h: any) => h.online === true).length
 
   return (
-    <Tooltip.Provider delayDuration={380}>
-      <div className="shell">
-        {/* 36px Native Topbar */}
-        <header className="topbar">
-          <div className="topbar-left">
-            <span className="brand-title">Super-Agent</span>
+    <Tooltip.Provider delayDuration={340}>
+      <div className="sp-shell">
+        <header className="sp-topbar">
+          <div className="sp-top-left">
+            <Layers size={14} className="sp-brand-icon" />
+            <span className="sp-brand-title">Super-Agent</span>
             {attCount > 0 ? (
-              <span className="status-chip err">{attCount} 待决</span>
+              <span className="sp-chip tone-danger tnum">{attCount} 待决</span>
             ) : runningCount > 0 ? (
-              <span className="status-chip ok">
-                <span className="pulse-dot" /> {runningCount} 运行
+              <span className="sp-chip tone-accent tnum">
+                <span className="fd-live-dot tone-accent is-pulse" />
+                {runningCount} 运行
               </span>
             ) : (
-              <span className="status-chip ok">{readyCount}/{roster.length}</span>
+              <span className="sp-chip tone-ok tnum">{readyCount}/{roster.length}</span>
             )}
           </div>
 
-          <div className="topbar-right">
-            <Tip label="直接打开大屏工作台（无需先开终端）">
-              <button className="btn-compact primary" onClick={() => openWorkbench()}>
-                <Maximize2 size={12} strokeWidth={1.8} />
+          <div className="sp-top-right">
+            <Tip label="直接打开大屏工作台">
+              <button type="button" className="sp-btn-primary" onClick={() => openWorkbench()}>
+                <Maximize2 size={12} />
                 <span>工作台</span>
               </button>
             </Tip>
-            <Tip label="新建 Super-Agent 对话并打开工作台">
-              <button className="ibtn" onClick={() => openWorkbench({ newThread: true })}>
-                <Plus size={14} strokeWidth={1.8} />
+            <Tip label="新建 Super-Agent 协作对话">
+              <button type="button" className="sp-ibtn" onClick={() => openWorkbench({ newThread: true })}>
+                <Plus size={14} />
               </button>
             </Tip>
             <Tip label="刷新工作区与额度">
-              <button className="ibtn" disabled={refreshing} onClick={() => refreshAll(true)}>
-                <RefreshCw size={13.5} strokeWidth={1.75} className={refreshing ? 'spin' : ''} />
+              <button type="button" className="sp-ibtn" disabled={refreshing} onClick={() => refreshAll(true)}>
+                <RefreshCw size={13} className={refreshing ? 'fd-spin' : ''} />
               </button>
             </Tip>
           </div>
         </header>
 
-        {/* 32px Hairline Radix Tabs */}
-        <Tabs.Root className="tabs-root" value={tab} onValueChange={(v) => setTab(v as any)}>
-          <Tabs.List className="tabs-list">
-            <Tabs.Trigger className="tab-trigger" value="overview">
-              <Layers size={12.5} strokeWidth={1.7} />
+        <Tabs.Root className="sp-tabs" value={tab} onValueChange={(v) => setTab(v as any)}>
+          <Tabs.List className="sp-tablist">
+            <Tabs.Trigger className="sp-tab" value="overview">
+              <Layers size={12} />
               <span>总览</span>
-              {attCount > 0 && <span className="tab-badge err">{attCount}</span>}
+              {attCount > 0 && <span className="sp-badge tone-danger tnum">{attCount}</span>}
             </Tabs.Trigger>
-            <Tabs.Trigger className="tab-trigger" value="auto">
-              <Clock size={12.5} strokeWidth={1.7} />
+            <Tabs.Trigger className="sp-tab" value="auto">
+              <Clock size={12} />
               <span>调度</span>
-              {schedules.length > 0 && <span className="tab-num">{schedules.length}</span>}
+              {schedules.length > 0 && <span className="sp-badge tnum">{schedules.length}</span>}
             </Tabs.Trigger>
-            <Tabs.Trigger className="tab-trigger" value="pool">
-              <Gauge size={12.5} strokeWidth={1.7} />
+            <Tabs.Trigger className="sp-tab" value="pool">
+              <Gauge size={12} />
               <span>额度 · 机队</span>
             </Tabs.Trigger>
           </Tabs.List>
 
-          {/* Overview Tab */}
-          <Tabs.Content className="tab-panel" value="overview">
-            <div className="scroll-body">
+          <Tabs.Content className="sp-panel" value="overview">
+            <div className="sp-scroll">
               {attentionThreads.length > 0 && (
-                <section className="section alert-box">
-                  <div className="sec-head">
-                    <span className="sec-title err-txt">
-                      <AlertCircle size={12.5} /> 需你处理 ({attentionThreads.length})
+                <section className="sp-sec sp-alert-sec">
+                  <div className="sp-sec-head">
+                    <span className="sp-sec-title tone-danger">
+                      <AlertCircle size={12} /> 需你处理 ({attentionThreads.length})
                     </span>
-                    <button className="btn-link" onClick={() => openWorkbench(attentionThreads[0]?.id || null)}>
+                    <button type="button" className="sp-link" onClick={() => openWorkbench(attentionThreads[0]?.id || null)}>
                       大屏处理 <ArrowUpRight size={11} />
                     </button>
                   </div>
-                  <div className="flat-list">
+                  <div className="sp-list">
                     {attentionThreads.slice(0, 4).map((t: any) => (
-                      <button
-                        key={t.id}
-                        className="flat-row"
-                        onClick={() => openWorkbench(t.id)}
-                      >
-                        <div className="flat-row-top">
-                          <span className="flat-row-title">{t.title || '待决工单'}</span>
-                          <span className="status-chip warn">{t.stage?.label || '待处理'}</span>
+                      <button key={t.id} type="button" className="sp-row is-danger" onClick={() => openWorkbench(t.id)}>
+                        <div className="sp-row-top">
+                          <span className="sp-row-title">{t.title || '待决工单'}</span>
+                          <span className="sp-chip tone-danger">{t.stage?.label || '待处理'}</span>
                         </div>
-                        {t.attention?.question && (
-                          <div className="flat-row-sub">{t.attention.question.slice(0, 90)}</div>
-                        )}
+                        {t.attention?.question && <div className="sp-row-sub">{t.attention.question.slice(0, 88)}</div>}
                       </button>
                     ))}
                   </div>
                 </section>
               )}
 
-              {/* Borderless Composer */}
-              <section className="section">
-                <div className="sec-head">
-                  <span className="sec-title">快捷发单</span>
-                  <span className="mono meta-chip" title={wsName}>{wsName}</span>
+              <section className="sp-sec">
+                <div className="sp-sec-head">
+                  <span className="sp-sec-title">快捷发单</span>
+                  <span className="sp-ws-tag" title={wsName}>{wsName}</span>
                 </div>
-                <div className="composer">
+                <div className="sp-composer">
                   <textarea
-                    className="composer-input"
+                    className="sp-textarea"
                     rows={3}
-                    placeholder="描述目标（⌘↵ 立即派发）…"
+                    placeholder="描述目标（⌘↵ 立即新建工单并派发）…"
                     value={draft}
                     disabled={sending}
                     onChange={(e) => setDraft(e.target.value)}
@@ -340,44 +305,46 @@ export default function App() {
                       }
                     }}
                   />
-                  <div className="composer-foot">
-                    <span className="meta-muted mono">
+                  <div className="sp-composer-foot">
+                    <span className="sp-meta-txt">
                       {confirmLabels[policy.confirmBeforeDispatch] || '改码确认'} · {modeLabels[policy.learningMode] || '确认预填'}
                     </span>
                     <button
-                      className="btn-compact primary"
+                      type="button"
+                      className="sp-btn-primary"
                       disabled={sending || !draft.trim()}
                       onClick={sendQuickTask}
                     >
-                      <Send size={11.5} strokeWidth={1.8} />
+                      <Send size={11} />
                       <span>{sending ? '派发中…' : '发单'}</span>
                     </button>
                   </div>
                 </div>
               </section>
 
-              {/* Thread Stream */}
-              <section className="section with-divider">
-                <div className="sec-head">
-                  <span className="sec-title">工单动态 ({runningThreads.length} 运行中)</span>
-                  <button className="btn-link" onClick={() => openWorkbench()}>
+              <section className="sp-sec sp-sec--div">
+                <div className="sp-sec-head">
+                  <span className="sp-sec-title">工单动态 ({runningThreads.length} 运行中)</span>
+                  <button type="button" className="sp-link" onClick={() => openWorkbench()}>
                     全部 <ArrowUpRight size={11} />
                   </button>
                 </div>
                 {threads.length === 0 ? (
-                  <div className="empty-inline">暂无工单，在上方输入目标即可开始。</div>
+                  <div className="sp-inline-empty">暂无工单，在上方输入目标即可开始。</div>
                 ) : (
-                  <div className="flat-list">
+                  <div className="sp-list">
                     {threads.slice(0, 8).map((t: any) => (
-                      <button key={t.id} className="flat-row" onClick={() => openWorkbench(t.id)}>
-                        <div className="flat-row-top">
-                          <span className={`ws-dot ${t.running ? 'working' : t.stage?.group === 'person' ? 'permission' : 'idle'}`} />
-                          <span className="flat-row-title">{t.title || '新协作对话'}</span>
-                          <span className={`status-chip ${t.running ? 'ok' : t.stage?.group === 'person' ? 'err' : ''}`}>
+                      <button key={t.id} type="button" className="sp-row" onClick={() => openWorkbench(t.id)}>
+                        <div className="sp-row-top">
+                          <span
+                            className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : 'tone-ok'}`}
+                          />
+                          <span className="sp-row-title">{t.title || '新协作对话'}</span>
+                          <span className={`sp-chip ${t.running ? 'tone-accent' : t.stage?.group === 'person' ? 'tone-danger' : ''}`}>
                             {t.stage?.label || (t.running ? '运行中' : '就绪')}
                           </span>
                         </div>
-                        <div className="flat-row-meta mono">
+                        <div className="sp-row-meta tnum">
                           {[t.worktreeName || wsName, `${Math.ceil((t.messageCount || 0) / 2)} 轮`].filter(Boolean).join(' · ')}
                         </div>
                       </button>
@@ -388,102 +355,97 @@ export default function App() {
             </div>
           </Tabs.Content>
 
-          {/* Auto-Scheduler Tab */}
-          <Tabs.Content className="tab-panel" value="auto">
-            <div className="scroll-body">
-              <section className="section">
-                <div className="switch-row">
+          <Tabs.Content className="sp-panel" value="auto">
+            <div className="sp-scroll">
+              <section className="sp-sec">
+                <div className="sp-switch-row">
                   <div>
-                    <div className="row-label">自动调度总开关</div>
-                    <div className="row-desc">受 CodexBar 红线熔断保护</div>
+                    <div className="sp-row-title">自动调度总开关</div>
+                    <div className="sp-row-sub">受 CodexBar 红线熔断保护</div>
                   </div>
                   <Switch.Root
-                    className="rx-switch"
+                    className="sp-switch"
                     checked={!paused}
                     onCheckedChange={async () => {
-                      try {
-                        const res = await callWorker('super.togglePause', {}, 10000)
-                        await refreshAll(false)
-                        toast(res?.autoPaused ? '已暂停自动调度' : '已恢复自动调度')
-                      } catch (err: any) {
-                        toast(String(err?.message || err), true)
-                      }
+                      const res = await callWorker('super.togglePause', {}, 10000)
+                      await refreshAll(false)
+                      toast(res?.autoPaused ? '已暂停自动调度' : '已恢复自动调度')
                     }}
                   >
-                    <Switch.Thumb className="rx-switch-thumb" />
+                    <Switch.Thumb className="sp-switch-thumb" />
                   </Switch.Root>
                 </div>
 
-                <div className="switch-row">
+                <div className="sp-switch-row">
                   <div>
-                    <div className="row-label">Blurt #auto 自动接单</div>
-                    <div className="row-desc">带 #auto 标签的语音待办自动入队</div>
+                    <div className="sp-row-title">Blurt #auto 自动接单</div>
+                    <div className="sp-row-sub">带 #auto 标签的语音待办自动入队</div>
                   </div>
                   <Switch.Root
-                    className="rx-switch"
+                    className="sp-switch"
                     checked={Boolean(blurt.enabled)}
                     onCheckedChange={async (checked) => {
                       await callWorker('sched.blurtConfig', { enabled: checked })
                       refreshAll(false)
                     }}
                   >
-                    <Switch.Thumb className="rx-switch-thumb" />
+                    <Switch.Thumb className="sp-switch-thumb" />
                   </Switch.Root>
                 </div>
               </section>
 
-              <section className="section with-divider">
-                <div className="sec-head">
-                  <span className="sec-title">定时任务 ({schedules.length})</span>
-                  <button className="btn-link" onClick={() => setAddSchedOpen(true)}>
+              <section className="sp-sec sp-sec--div">
+                <div className="sp-sec-head">
+                  <span className="sp-sec-title">定时任务 ({schedules.length})</span>
+                  <button type="button" className="sp-link" onClick={() => setAddSchedOpen(true)}>
                     <Plus size={12} /> 新建
                   </button>
                 </div>
                 {schedules.length === 0 ? (
-                  <div className="empty-inline">暂无定时任务</div>
+                  <div className="sp-inline-empty">暂无定时任务</div>
                 ) : (
-                  <div className="flat-list">
+                  <div className="sp-list">
                     {schedules.map((sc: any) => (
-                      <div key={sc.id} className="flat-row static">
-                        <div className="flat-row-top">
-                          <span className="flat-row-title">{sc.goal || sc.id}</span>
-                          <div className="row-inline-actions">
-                            <Tip label="立即执行">
-                              <button
-                                className="ibtn sm"
-                                onClick={async () => {
-                                  await callWorker('sched.runNow', { id: sc.id })
-                                  toast('已触发定时任务')
-                                  refreshAll(false)
-                                }}
-                              >
-                                <Play size={11.5} />
-                              </button>
-                            </Tip>
+                      <div key={sc.id} className="sp-row is-static">
+                        <div className="sp-row-top">
+                          <span className="sp-row-title">{sc.goal || sc.id}</span>
+                          <div className="sp-inline-acts">
+                            <button
+                              type="button"
+                              className="sp-ibtn sm"
+                              title="立即执行"
+                              onClick={async () => {
+                                await callWorker('sched.runNow', { id: sc.id })
+                                toast('已触发定时任务')
+                                refreshAll(false)
+                              }}
+                            >
+                              <Play size={11} />
+                            </button>
                             <Switch.Root
-                              className="rx-switch sm"
+                              className="sp-switch sm"
                               checked={Boolean(sc.enabled)}
                               onCheckedChange={async (checked) => {
                                 await callWorker('sched.toggle', { id: sc.id, enabled: checked })
                                 refreshAll(false)
                               }}
                             >
-                              <Switch.Thumb className="rx-switch-thumb" />
+                              <Switch.Thumb className="sp-switch-thumb" />
                             </Switch.Root>
-                            <Tip label="删除">
-                              <button
-                                className="ibtn sm danger"
-                                onClick={async () => {
-                                  await callWorker('sched.delete', { id: sc.id })
-                                  refreshAll(false)
-                                }}
-                              >
-                                <Trash2 size={11.5} />
-                              </button>
-                            </Tip>
+                            <button
+                              type="button"
+                              className="sp-ibtn sm is-danger"
+                              title="删除"
+                              onClick={async () => {
+                                await callWorker('sched.delete', { id: sc.id })
+                                refreshAll(false)
+                              }}
+                            >
+                              <Trash2 size={11} />
+                            </button>
                           </div>
                         </div>
-                        <div className="flat-row-meta mono">
+                        <div className="sp-row-meta mono">
                           {sc.kind === 'daily' ? `每日 ${sc.timeOfDay}` : `每 ${sc.intervalMinutes} 分钟`}
                         </div>
                       </div>
@@ -493,41 +455,41 @@ export default function App() {
               </section>
 
               {failedBlurt.length > 0 && (
-                <section className="section with-divider">
-                  <div className="sec-head">
-                    <span className="sec-title err-txt">Blurt 失败队列 ({failedBlurt.length})</span>
+                <section className="sp-sec sp-sec--div">
+                  <div className="sp-sec-head">
+                    <span className="sp-sec-title tone-danger">Blurt 失败队列 ({failedBlurt.length})</span>
                   </div>
-                  <div className="flat-list">
+                  <div className="sp-list">
                     {failedBlurt.map((it: any) => (
-                      <div key={it.uid} className="flat-row static">
-                        <div className="flat-row-top">
-                          <span className="flat-row-title">{it.text || it.uid}</span>
-                          <div className="row-inline-actions">
-                            <Tip label="重试">
-                              <button
-                                className="ibtn sm"
-                                onClick={async () => {
-                                  await callWorker('sched.retryBlurt', { uid: it.uid })
-                                  refreshAll(false)
-                                }}
-                              >
-                                <RotateCcw size={11.5} />
-                              </button>
-                            </Tip>
-                            <Tip label="忽略">
-                              <button
-                                className="ibtn sm"
-                                onClick={async () => {
-                                  await callWorker('sched.dismissBlurt', { uid: it.uid })
-                                  refreshAll(false)
-                                }}
-                              >
-                                <X size={11.5} />
-                              </button>
-                            </Tip>
+                      <div key={it.uid} className="sp-row is-static">
+                        <div className="sp-row-top">
+                          <span className="sp-row-title">{it.text || it.uid}</span>
+                          <div className="sp-inline-acts">
+                            <button
+                              type="button"
+                              className="sp-ibtn sm"
+                              title="重试"
+                              onClick={async () => {
+                                await callWorker('sched.retryBlurt', { uid: it.uid })
+                                refreshAll(false)
+                              }}
+                            >
+                              <RotateCcw size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="sp-ibtn sm"
+                              title="忽略"
+                              onClick={async () => {
+                                await callWorker('sched.dismissBlurt', { uid: it.uid })
+                                refreshAll(false)
+                              }}
+                            >
+                              <X size={11} />
+                            </button>
                           </div>
                         </div>
-                        <div className="flat-row-meta">{(it.error || '派发失败').slice(0, 60)}</div>
+                        <div className="sp-row-sub">{(it.error || '派发失败').slice(0, 64)}</div>
                       </div>
                     ))}
                   </div>
@@ -536,93 +498,66 @@ export default function App() {
             </div>
           </Tabs.Content>
 
-          {/* Pool & Fleet Tab */}
-          <Tabs.Content className="tab-panel" value="pool">
-            <div className="scroll-body">
-              <section className="section">
-                <div className="sec-head">
-                  <span className="sec-title">
+          <Tabs.Content className="sp-panel" value="pool">
+            <div className="sp-scroll">
+              <section className="sp-sec">
+                <div className="sp-sec-head">
+                  <span className="sp-sec-title">
                     <Sparkles size={12} /> FuguNano × 决策模型
                   </span>
-                  <span className="mono meta-chip">{policy.decisionBackend || 'local-bandit'}</span>
+                  <span className="sp-ws-tag mono">{policy.decisionBackend || 'local-bandit'}</span>
                 </div>
-                <div className="flat-row-meta mono">
-                  {exp.sampleCount || 0} Evidence · {exp.trustedCount || 0} Trusted ({exp.memfwSyncedCount || 0} memfw) · {exp.candidateCount || 0} 候选
+                <div className="sp-row-meta mono tnum">
+                  {exp.sampleCount || 0} Evidence · {exp.trustedCount || 0} Trusted · {exp.candidateCount || 0} 候选
                 </div>
               </section>
 
-              <section className="section with-divider">
-                <div className="sec-head">
-                  <span className="sec-title">
+              <section className="sp-sec sp-sec--div">
+                <div className="sp-sec-head">
+                  <span className="sp-sec-title">
                     <Cpu size={12} /> 额度池 ({readyCount}/{roster.length})
                   </span>
-                  <span className="meta-muted mono">红线 ≤{policy.quotaHardStopPct ?? 95}%</span>
+                  <span className="sp-meta-txt mono">红线 ≤{policy.quotaHardStopPct ?? 95}%</span>
                 </div>
-                <div className="quota-list">
+                <div className="sp-list">
                   {[...roster]
                     .sort((a: any, b: any) => Number(b.remainingPct ?? 65) - Number(a.remainingPct ?? 65))
                     .map((a: any) => {
                       const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : null
-                      const bal = a.balance && typeof a.balance.amount === 'number' ? a.balance : null
-                      const balLabel = bal ? `${bal.currency === 'USD' ? '$' : 'CN¥'}${bal.amount.toFixed(2)}` : null
                       const wins: any[] = Array.isArray(a.quotaWindows) ? a.quotaWindows : []
-                      const fmtReset = (iso: any) => {
-                        if (!iso) return ''
-                        const ms = Date.parse(iso) - Date.now()
-                        if (!Number.isFinite(ms)) return ''
-                        if (ms <= 0) return '即将重置'
-                        const mins = Math.round(ms / 60000)
-                        if (mins < 60) return `${Math.max(1, mins)}m后`
-                        const hrs = Math.round(mins / 60)
-                        if (hrs < 36) return `${hrs}h后`
-                        const days = Math.round(hrs / 24)
-                        return days <= 30 ? `${days}天后` : String(iso).slice(5, 10)
-                      }
-                      const tone = a.depleted
-                        ? 'err'
-                        : (rem !== null && rem <= 20) || (bal !== null && bal.amount <= 10)
-                          ? 'warn'
-                          : 'ok'
-                      const widthPct = a.depleted ? 0 : rem !== null ? rem : bal !== null ? (bal.amount <= 10 ? 25 : 100) : 100
-                      const singleWin = wins.length === 1 ? wins[0] : null
-                      const singleMeta = singleWin
-                        ? [singleWin.label, fmtReset(singleWin.resetsAt)].filter(Boolean).join(' · ')
-                        : bal
-                          ? '账户余额'
-                          : ''
+                      const tone = a.depleted ? 'danger' : rem !== null && rem <= 20 ? 'warn' : 'ok'
                       return (
-                        <div key={a.id || a.label} className="quota-row">
-                          <div className="quota-top">
-                            <span className="quota-name">{a.label}</span>
-                            <span className="quota-val mono">{rem !== null ? `${rem}%` : balLabel || '可用'}</span>
+                        <div key={a.id} className="sp-quota-card">
+                          <div className="sp-row-top">
+                            <VendorIcon agentId={a.id} vendor={a.vendor} size={13} />
+                            <span className="sp-row-title">{a.label}</span>
+                            <span className={`sp-qpct tone-${tone} mono tnum`}>
+                              {rem !== null ? `${rem}%` : '可用'}
+                            </span>
                           </div>
-                          {wins.length >= 2 ? (
-                            <div className="quota-wins">
-                              {wins.map((w: any, idx: number) => {
-                                const wt = w.remainingPct <= 0 ? 'err' : w.remainingPct <= 20 ? 'warn' : 'ok'
-                                const wr = fmtReset(w.resetsAt)
+                          {wins.length > 0 ? (
+                            <div className="sp-qwins">
+                              {wins.slice(0, 4).map((w: any, i: number) => {
+                                const p = Math.max(0, Math.min(100, Number(w.remainingPct ?? 0)))
+                                const wt = p <= 10 ? 'danger' : p <= 25 ? 'warn' : 'ok'
                                 return (
-                                  <div key={`${w.label}-${idx}`} className="quota-win-row">
-                                    <span className="quota-win-lbl">{w.label}</span>
-                                    <div className="quota-win-bar">
-                                      <div
-                                        className={`quota-fill ${wt}`}
-                                        style={{ width: `${w.remainingPct <= 0 ? 0 : Math.max(4, w.remainingPct)}%` }}
-                                      />
+                                  <div key={i} className="sp-qwin-row">
+                                    <span className="sp-qwin-lbl">{w.label}</span>
+                                    <div className="sp-bar">
+                                      <div className={`sp-bar-fill tone-${wt}`} style={{ width: `${p}%` }} />
                                     </div>
-                                    <span className={`quota-win-pct mono ${wt}`}>{w.remainingPct}%</span>
-                                    <span className="quota-win-rst mono">{wr || ''}</span>
+                                    <span className="sp-qwin-val mono tnum">{p}%</span>
+                                    <span className="sp-qwin-rst">{formatResetShort(w.resetsAt)}</span>
                                   </div>
                                 )
                               })}
                             </div>
                           ) : (
-                            <>
-                              <div className="quota-bar">
-                                <div className={`quota-fill ${tone}`} style={{ width: `${widthPct}%` }} />
+                            rem !== null && (
+                              <div className="sp-bar">
+                                <div className={`sp-bar-fill tone-${tone}`} style={{ width: `${Math.max(0, Math.min(100, rem))}%` }} />
                               </div>
-                              {singleMeta && <div className="quota-sub mono">{singleMeta}</div>}
-                            </>
+                            )
                           )}
                         </div>
                       )
@@ -630,13 +565,14 @@ export default function App() {
                 </div>
               </section>
 
-              <section className="section with-divider">
-                <div className="sec-head">
-                  <span className="sec-title">
+              <section className="sp-sec sp-sec--div">
+                <div className="sp-sec-head">
+                  <span className="sp-sec-title">
                     <Server size={12} /> 机队节点 ({onlineHosts}/{hosts.length})
                   </span>
                   <button
-                    className="btn-link"
+                    type="button"
+                    className="sp-link"
                     disabled={probingFleet}
                     onClick={async () => {
                       setProbingFleet(true)
@@ -651,56 +587,51 @@ export default function App() {
                       }
                     }}
                   >
-                    <RefreshCw size={11} className={probingFleet ? 'spin' : ''} />
+                    <RefreshCw size={11} className={probingFleet ? 'fd-spin' : ''} />
                     {probingFleet ? '巡检中…' : '巡检'}
                   </button>
                 </div>
-                <div className="flat-row-meta">
-                  已配置 {hosts.length} 节点
-                  {(s.fleet?.blockedHosts || []).length > 0 ? ` · 已隔离 ${(s.fleet.blockedHosts || []).join('/')}` : ''}
+                <div className="sp-host-grid">
+                  {hosts.map((h: any) => (
+                    <div key={h.id} className="sp-host-chip" title={h.role || h.label}>
+                      <span className={`fd-live-dot ${h.online === true ? 'tone-ok' : h.online === false ? 'tone-danger' : ''}`} />
+                      <span className="mono">{h.id}</span>
+                    </div>
+                  ))}
                 </div>
-                {hosts.length > 0 && (
-                  <div className="host-grid">
-                    {hosts.map((h: any) => (
-                      <div key={h.id} className="host-chip" title={h.role || h.label}>
-                        <span className={`ws-dot ${h.online === true ? 'working' : h.online === false ? 'permission' : 'idle'}`} />
-                        <span className="mono truncate">{h.id}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </section>
             </div>
           </Tabs.Content>
         </Tabs.Root>
 
-        {/* Add Schedule Radix Dialog */}
         <Dialog.Root open={addSchedOpen} onOpenChange={setAddSchedOpen}>
           <Dialog.Portal>
-            <Dialog.Overlay className="rx-overlay" />
-            <Dialog.Content className="rx-dialog">
-              <div className="rx-dialog-head">
-                <Dialog.Title className="rx-dialog-title">新建定时任务</Dialog.Title>
+            <Dialog.Overlay className="sp-overlay" />
+            <Dialog.Content className="sp-dialog">
+              <div className="sp-dialog-head">
+                <Dialog.Title className="sp-dialog-title">新建定时任务</Dialog.Title>
                 <Dialog.Close asChild>
-                  <button className="ibtn"><X size={14} /></button>
+                  <button type="button" className="sp-ibtn">
+                    <X size={14} />
+                  </button>
                 </Dialog.Close>
               </div>
-              <form className="rx-form" onSubmit={submitSchedule}>
-                <label className="rx-field">
-                  <span className="rx-label">任务目标</span>
+              <form className="sp-form" onSubmit={submitSchedule}>
+                <label className="sp-field">
+                  <span>任务目标</span>
                   <input
-                    className="rx-input"
+                    className="sp-input"
                     autoFocus
                     placeholder="例如：每日检查单测并汇报失败原因"
                     value={schedGoal}
                     onChange={(e) => setSchedGoal(e.target.value)}
                   />
                 </label>
-                <div className="rx-form-row">
-                  <label className="rx-field" style={{ flex: 1 }}>
-                    <span className="rx-label">周期类型</span>
+                <div className="sp-form-row">
+                  <label className="sp-field" style={{ flex: 1 }}>
+                    <span>周期类型</span>
                     <select
-                      className="rx-select"
+                      className="sp-input"
                       value={schedKind}
                       onChange={(e) => {
                         const k = e.target.value as 'interval' | 'daily'
@@ -712,29 +643,27 @@ export default function App() {
                       <option value="daily">每日（HH:MM）</option>
                     </select>
                   </label>
-                  <label className="rx-field" style={{ width: 96 }}>
-                    <span className="rx-label">数值</span>
-                    <input
-                      className="rx-input mono"
-                      value={schedValue}
-                      onChange={(e) => setSchedValue(e.target.value)}
-                    />
+                  <label className="sp-field" style={{ width: 92 }}>
+                    <span>数值</span>
+                    <input className="sp-input mono" value={schedValue} onChange={(e) => setSchedValue(e.target.value)} />
                   </label>
                 </div>
-                <div className="rx-dialog-foot">
-                  <button type="button" className="btn ghost" onClick={() => setAddSchedOpen(false)}>取消</button>
-                  <button type="submit" className="btn primary" disabled={!schedGoal.trim()}>添加任务</button>
+                <div className="sp-dialog-foot">
+                  <button type="button" className="sp-btn-ghost" onClick={() => setAddSchedOpen(false)}>取消</button>
+                  <button type="submit" className="sp-btn-primary" disabled={!schedGoal.trim()}>添加任务</button>
                 </div>
               </form>
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>
 
-        <div className="toast-stack" aria-live="polite">
-          {toasts.map((t) => (
-            <div key={t.id} className={`toast-pill${t.err ? ' is-err' : ''}`}>{t.text}</div>
-          ))}
-        </div>
+        {toasts.length > 0 && (
+          <div className="sp-toast-stack" aria-live="polite">
+            {toasts.map((t) => (
+              <div key={t.id} className={`sp-toast${t.err ? ' is-err' : ''}`}>{t.text}</div>
+            ))}
+          </div>
+        )}
       </div>
     </Tooltip.Provider>
   )

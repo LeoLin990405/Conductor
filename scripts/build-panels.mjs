@@ -5,15 +5,17 @@ import * as esbuild from 'esbuild'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..')
+const sharedTokensPath = path.join(repoRoot, 'extensions', 'orca-plugin', 'ui-shared', 'tokens.css')
 
-const PANELS = [
-  { name: 'orca-workspace-views', dir: path.join(repoRoot, 'extensions', 'orca-workspace-views', 'panel') },
-  { name: 'orca-plugin', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'panel') },
-  { name: 'orca-toolkit', dir: path.join(repoRoot, 'extensions', 'orca-toolkit', 'panel') }
+const TARGETS = [
+  { name: 'orca-workspace-views/panel', dir: path.join(repoRoot, 'extensions', 'orca-workspace-views', 'panel'), sharedTokens: false },
+  { name: 'orca-plugin/panel', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'panel'), sharedTokens: true },
+  { name: 'orca-plugin/editor', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'editor'), sharedTokens: true },
+  { name: 'orca-toolkit/panel', dir: path.join(repoRoot, 'extensions', 'orca-toolkit', 'panel'), sharedTokens: false }
 ]
 
 await Promise.all(
-  PANELS.map(async ({ name, dir }) => {
+  TARGETS.map(async ({ name, dir, sharedTokens }) => {
     const distDir = path.join(dir, 'dist')
     fs.mkdirSync(distDir, { recursive: true })
     await esbuild.build({
@@ -28,7 +30,9 @@ await Promise.all(
       outfile: path.join(distDir, 'app.js'),
       define: { 'process.env.NODE_ENV': '"production"' }
     })
-    fs.copyFileSync(path.join(dir, 'src', 'styles.css'), path.join(distDir, 'styles.css'))
+    const ownCss = fs.readFileSync(path.join(dir, 'src', 'styles.css'), 'utf8')
+    const combinedCss = sharedTokens ? `${fs.readFileSync(sharedTokensPath, 'utf8')}\n\n${ownCss}` : ownCss
+    fs.writeFileSync(path.join(distDir, 'styles.css'), combinedCss, 'utf8')
     const jsKB = (fs.statSync(path.join(distDir, 'app.js')).size / 1024).toFixed(1)
     const cssKB = (fs.statSync(path.join(distDir, 'styles.css')).size / 1024).toFixed(1)
     console.log(`Built ${name}: dist/app.js=${jsKB}KB, dist/styles.css=${cssKB}KB`)

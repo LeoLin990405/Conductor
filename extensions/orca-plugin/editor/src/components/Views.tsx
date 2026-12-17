@@ -1,0 +1,176 @@
+import React, { useState } from 'react'
+import { ArrowUpRight, FolderGit2, Loader2, ShieldAlert } from 'lucide-react'
+import { formatElapsed, formatRelativeTime } from '../../../ui-shared/ipc'
+import { AgentBadge } from '../../../ui-shared/VendorIcon'
+import { SupervisorSnapshot, ThreadSummary } from '../lib/types'
+
+export function OverviewView({
+  snap,
+  onSelectThread
+}: {
+  snap: SupervisorSnapshot
+  onSelectThread: (id: string) => void
+}) {
+  const ov = snap.overview || {}
+  const threads = snap.threads || []
+  const needsPerson = threads.filter((t) => t.stage?.group === 'person')
+  const working = threads.filter((t) => t.running || t.stage?.group === 'working')
+  const activeWorkers = ov.activeWorkers || []
+
+  return (
+    <div className="fd-board-scroll">
+      <div className="fd-board-inner">
+        <div className="fd-kpi-row">
+          <div className="fd-kpi-card">
+            <div className="fd-kpi-label">需你拍板 / 审阅</div>
+            <div className={`fd-kpi-val tnum ${(ov.attentionCount || 0) > 0 ? 'tone-danger' : ''}`}>
+              {ov.attentionCount || 0}
+            </div>
+          </div>
+          <div className="fd-kpi-card">
+            <div className="fd-kpi-label">运行中工单</div>
+            <div className="fd-kpi-val tnum tone-accent">{ov.workingCount || 0}</div>
+          </div>
+          <div className="fd-kpi-card">
+            <div className="fd-kpi-label">24h Worker 派发</div>
+            <div className="fd-kpi-val tnum">{ov.last24h?.workerCalls || 0}</div>
+          </div>
+          <div className="fd-kpi-card">
+            <div className="fd-kpi-label">总工单数</div>
+            <div className="fd-kpi-val tnum">{threads.length}</div>
+          </div>
+        </div>
+
+        <section className="fd-board-sec">
+          <h2 className="fd-board-title">需你介入 ({needsPerson.length})</h2>
+          {needsPerson.length === 0 ? (
+            <div className="fd-rail-empty">当前没有阻塞或待拍板的工单。</div>
+          ) : (
+            <div className="fd-board-list">
+              {needsPerson.map((t) => (
+                <button key={t.id} type="button" className="fd-board-row is-danger" onClick={() => onSelectThread(t.id)}>
+                  <ShieldAlert size={14} className="fd-danger-icon" />
+                  <div className="fd-board-row-body">
+                    <div className="fd-board-row-title">{t.title}</div>
+                    <div className="fd-board-row-sub">
+                      <span>{t.worktreeName || '工作区'}</span>
+                      {t.attention?.question && <span>· {t.attention.question}</span>}
+                    </div>
+                  </div>
+                  <span className="fd-status-pill tone-danger">{t.stage?.label || '需拍板'}</span>
+                  <ArrowUpRight size={13} className="fd-muted-icon" />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="fd-board-sec">
+          <h2 className="fd-board-title">正在静默推进 ({activeWorkers.length || working.length})</h2>
+          {activeWorkers.length === 0 && working.length === 0 ? (
+            <div className="fd-rail-empty">当前没有正在后台运行的专业 Agent。</div>
+          ) : (
+            <div className="fd-board-list">
+              {activeWorkers.map((w: any, i: number) => (
+                <button
+                  key={`${w.threadId}-${w.pillKey}-${i}`}
+                  type="button"
+                  className="fd-board-row"
+                  onClick={() => onSelectThread(w.threadId)}
+                >
+                  <Loader2 size={14} className="fd-spin fd-accent-icon" />
+                  <div className="fd-board-row-body">
+                    <div className="fd-board-row-title">{w.title}</div>
+                    <div className="fd-board-row-sub">
+                      <span>{w.threadTitle}</span>
+                      {w.progressTail && <span className="mono">· {String(w.progressTail).slice(-60)}</span>}
+                    </div>
+                  </div>
+                  <AgentBadge agentId={w.agentId} agentLabel={w.agentLabel} vendor={w.vendor} size={12} />
+                  <span className="fd-subtle-meta mono tnum">{formatElapsed(Date.now() - Number(w.startedAt || Date.now()))}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}
+
+export function ExecutionView({
+  snap,
+  onSelectThread
+}: {
+  snap: SupervisorSnapshot
+  onSelectThread: (id: string) => void
+}) {
+  const [filter, setFilter] = useState<'all' | 'person' | 'working' | 'idle'>('all')
+  const [query, setQuery] = useState('')
+  const threads: ThreadSummary[] = snap.threads || []
+
+  const filtered = threads.filter((t) => {
+    if (filter === 'person' && t.stage?.group !== 'person') return false
+    if (filter === 'working' && !(t.running || t.stage?.group === 'working')) return false
+    if (filter === 'idle' && (t.running || t.stage?.group === 'person' || t.stage?.group === 'working')) return false
+    if (query.trim()) {
+      const q = query.trim().toLowerCase()
+      return `${t.title || ''} ${t.worktreeName || ''}`.toLowerCase().includes(q)
+    }
+    return true
+  })
+
+  return (
+    <div className="fd-board-scroll">
+      <div className="fd-board-inner">
+        <div className="fd-exec-toolbar">
+          <div className="fd-seg">
+            {([
+              ['all', `全部 ${threads.length}`],
+              ['person', '需介入'],
+              ['working', '执行中'],
+              ['idle', '空闲']
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`fd-seg-btn${filter === id ? ' is-active' : ''}`}
+                onClick={() => setFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            className="fd-input fd-exec-search"
+            placeholder="按标题或仓库筛选…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+
+        <div className="fd-board-list">
+          {filtered.map((t) => (
+            <button key={t.id} type="button" className="fd-board-row" onClick={() => onSelectThread(t.id)}>
+              <span
+                className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : 'tone-ok'}`}
+              />
+              <div className="fd-board-row-body">
+                <div className="fd-board-row-title">{t.title || '新协作对话'}</div>
+                <div className="fd-board-row-sub">
+                  <FolderGit2 size={11} />
+                  <span>{t.worktreeName || '活跃工作区'}</span>
+                  <span className="tnum">· {Math.ceil((t.messageCount || 0) / 2)} 轮</span>
+                  <span>· {formatRelativeTime(t.updatedAt)}</span>
+                </div>
+              </div>
+              <span className={`fd-status-pill tone-${t.stage?.tone || 'neutral'}`}>{t.stage?.label || '就绪'}</span>
+              <ArrowUpRight size={13} className="fd-muted-icon" />
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}

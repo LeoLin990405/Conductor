@@ -1,0 +1,311 @@
+export interface StageMeta {
+  code: string
+  group: 'person' | 'working' | 'idle' | string
+  tone: 'danger' | 'warn' | 'ok' | 'accent' | 'neutral' | string
+  label: string
+  actionHint?: string
+}
+
+export interface TraceEvent {
+  kind: string
+  label?: string
+  detail: string
+  ts?: number
+}
+
+export interface ChangedFile {
+  status: string
+  path: string
+}
+
+export interface DelegationPill {
+  key: string
+  title: string
+  role: 'worker' | 'fleet' | 'shell' | string
+  agentId: string
+  agentLabel?: string
+  vendor?: string
+  command?: string
+  hasFullDetail?: boolean
+  timeoutSec?: number | null
+  maxSec?: number | null
+  idleSec?: number | null
+  extendedSec?: number
+  activityState?: string | null
+  idleMs?: number
+  status: 'working' | 'done' | 'failed' | 'cancelled' | string
+  progressTail?: string
+  output?: string
+  outputLength?: number
+  traceEvents?: TraceEvent[]
+  traceCount?: number
+  changedFiles?: ChangedFile[]
+  changedFileCount?: number
+  logPath?: string | null
+  digestPath?: string | null
+  outputFilePath?: string | null
+  exitCode?: number | null
+  error?: string | null
+  elapsedMs?: number
+  startedAt?: number | null
+  finishedAt?: number | null
+  execMode?: string | null
+  effort?: string | null
+  modelUsed?: string | null
+  contextPreset?: string | null
+  failoverNote?: string | null
+  reviewVerdict?: string | null
+  procCount?: number
+  jobId?: string | null
+  async?: boolean
+  isolatedBranch?: string | null
+  mergeConflictBranch?: string | null
+}
+
+export interface AttentionPayload {
+  question: string
+  options?: string[]
+  context?: string
+  askedAt?: number
+  answeredAt?: number | null
+  answer?: string | null
+}
+
+export interface DispatchApprovalItem {
+  index: number
+  isWorker: boolean
+  label: string
+  role: string
+  agentId?: string
+  agentLabel?: string
+  model?: string
+  mode?: string
+  effort?: string
+  context?: string
+  briefPreview?: string
+  authority?: string
+  decisionConfidence?: number | null
+  recommendedAgent?: string
+  recommendedSource?: string
+  originalCommand?: string
+}
+
+export interface DispatchApproval {
+  id: string
+  status?: string
+  decision?: string | null
+  items: DispatchApprovalItem[]
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content?: string
+  createdAt?: number
+  status?: 'thinking' | 'delegating' | 'synthesizing' | 'done' | 'error' | 'cancelled' | 'awaiting_answer' | 'awaiting_dispatch' | string
+  brainId?: string
+  brainLabel?: string
+  targetHost?: string
+  targetHostLabel?: string
+  worktreePath?: string | null
+  worktreeName?: string
+  intro?: string
+  delegations?: DelegationPill[]
+  meter?: {
+    step?: number
+    maxSteps?: number
+    elapsedMs?: number
+    ctxChars?: number
+    memoryBytes?: number
+    recalledMemories?: number
+    workerCalls?: number
+    fleetCalls?: number
+  } | null
+  diffStat?: string
+  reviewedAt?: number | null
+  error?: string | null
+  finishedAt?: number | null
+  recalledMemories?: Array<{ id: string; title: string; layer?: string; excerpt?: string }>
+  savedToMemfw?: boolean
+  attention?: AttentionPayload | null
+  dispatchApproval?: DispatchApproval | null
+  isAsyncWakeup?: boolean
+  wakeupJobId?: string | null
+  wakeupJobTitle?: string | null
+  wakeupJobStatus?: string | null
+  wakeupWorkerLabel?: string | null
+  wakeupElapsedSec?: number
+}
+
+export interface ThreadJob {
+  jobId: string
+  threadId: string
+  turnId?: string | null
+  pillKey?: string | null
+  title: string
+  role: string
+  agentId: string
+  agentLabel?: string
+  vendor?: string
+  modelUsed?: string | null
+  execMode?: string | null
+  effort?: string | null
+  status: 'running' | 'done' | 'failed' | 'cancelled' | string
+  startedAt?: number | null
+  finishedAt?: number | null
+  elapsedMs?: number
+  maxSec?: number | null
+  idleSec?: number | null
+  idleMs?: number
+  activityState?: string
+  procCount?: number
+  progressTail?: string
+  changedFileCount?: number
+  traceCount?: number
+  error?: string | null
+  logPath?: string | null
+  digestPath?: string | null
+  outputFilePath?: string | null
+  worktreeName?: string
+}
+
+export interface ThreadSummary {
+  id: string
+  title: string
+  worktreeSelector?: string
+  worktreeName?: string
+  worktreePath?: string | null
+  brainId?: string
+  targetHost?: string
+  updatedAt?: number
+  messageCount?: number
+  running?: boolean
+  lastStatus?: string | null
+  stage?: StageMeta | null
+  attention?: AttentionPayload | null
+  hasDiff?: boolean
+  recentAgents?: Array<{ id: string; label: string; vendor?: string }>
+}
+
+export interface ActiveThread {
+  id: string
+  title: string
+  worktreeSelector?: string
+  worktreeName?: string
+  worktreePath?: string | null
+  brainId?: string
+  targetHost?: string
+  updatedAt?: number
+  stage?: StageMeta | null
+  asyncWorkers?: boolean
+  autoContinueOnWakeup?: boolean
+  omittedMessageCount?: number
+  pendingAttention?: { msgId: string; attention: AttentionPayload; createdAt?: number } | null
+  messages: ChatMessage[]
+}
+
+export interface StepDetailData {
+  ok: boolean
+  threadId: string
+  msgId: string
+  pillKey: string
+  jobId?: string | null
+  title: string
+  agentId: string
+  agentLabel: string
+  modelUsed?: string | null
+  status: string
+  command: string
+  output: string
+  digestContent?: string
+  progressTail?: string
+  traceEvents: TraceEvent[]
+  changedFiles: ChangedFile[]
+  logPath?: string | null
+  digestPath?: string | null
+  outputFilePath?: string | null
+  failoverNote?: string | null
+  error?: string | null
+}
+
+export interface SupervisorSnapshot {
+  asyncWorkers?: boolean
+  autoContinueOnWakeup?: boolean
+  brains?: Array<{ id: string; label: string }>
+  threads?: ThreadSummary[]
+  activeThread?: ActiveThread | null
+  activeJobs?: ThreadJob[]
+  threadJobs?: ThreadJob[]
+  activeMemory?: { path: string; bytes: number }
+  activeEventStore?: { path: string; stats?: Record<string, number>; artifactCount?: number }
+  overview?: {
+    attentionCount?: number
+    needsAnswerCount?: number
+    needsReviewCount?: number
+    blockedCount?: number
+    workingCount?: number
+    idleCount?: number
+    last24h?: { turns?: number; workerCalls?: number; fleetCalls?: number; questionsAsked?: number }
+    activeWorkers?: any[]
+  }
+  fleet?: {
+    ok?: boolean | null
+    checkedAt?: number | null
+    localHostId?: string
+    blockedHosts?: string[]
+    hosts?: Array<{
+      id: string
+      label: string
+      os?: string
+      role?: string
+      isLocal?: boolean
+      supportsEgo?: boolean
+      online?: boolean | null
+      ms?: number | null
+      sshStatus?: string
+    }>
+  }
+  focusedWorkspace?: any
+  runningThreadIds?: string[]
+  backgroundJobThreadIds?: string[]
+  roster?: any[]
+  worktrees?: any[]
+  projects?: any[]
+  policy?: any
+  agentModels?: Record<string, string[]>
+  cliCapabilities?: Record<string, any>
+  contextPresets?: Record<string, { id: string; label: string }>
+  experience?: any
+  circuitBreaker?: { tripped?: boolean; reason?: string | null }
+}
+
+export interface LiveStreamState {
+  phase: 'thinking' | 'reply' | string
+  content: string
+  reasoningTail: string
+  chars: number
+}
+
+export interface LivePillPatch {
+  status?: string
+  agentId?: string
+  agentLabel?: string
+  vendor?: string
+  execMode?: string | null
+  effort?: string | null
+  modelUsed?: string | null
+  failoverNote?: string | null
+  progressTail?: string
+  traceEvents?: TraceEvent[]
+  elapsedMs?: number
+  idleMs?: number
+  activityState?: string
+  procCount?: number
+}
+
+export interface OptimisticTurn {
+  threadId: string | null
+  text: string
+  createdAt: number
+  queued: boolean
+}
