@@ -11,6 +11,8 @@ dist/
 !extensions/orca-workspace-views/panel/dist/**
 !extensions/orca-plugin/panel/dist/
 !extensions/orca-plugin/panel/dist/**
+!extensions/orca-plugin/editor/dist/
+!extensions/orca-plugin/editor/dist/**
 !extensions/orca-toolkit/panel/dist/
 !extensions/orca-toolkit/panel/dist/**
 downloads/
@@ -23,6 +25,8 @@ sdist/
 !extensions/orca-workspace-views/panel/dist/**
 !extensions/orca-plugin/panel/dist/
 !extensions/orca-plugin/panel/dist/**
+!extensions/orca-plugin/editor/dist/
+!extensions/orca-plugin/editor/dist/**
 !extensions/orca-toolkit/panel/dist/
 !extensions/orca-toolkit/panel/dist/**
 var/
@@ -90,6 +94,8 @@ ts/**/dist/
 !extensions/orca-workspace-views/panel/dist/**
 !extensions/orca-plugin/panel/dist/
 !extensions/orca-plugin/panel/dist/**
+!extensions/orca-plugin/editor/dist/
+!extensions/orca-plugin/editor/dist/**
 !extensions/orca-toolkit/panel/dist/
 !extensions/orca-toolkit/panel/dist/**
 *.tsbuildinfo
@@ -153,6 +159,3 @@ data_routing.yaml
 
 # Pending auto-dispatch summaries (legacy cwd default; now under the Conductor state dir)
 /proposed/
-
-!extensions/orca-plugin/editor/dist/
-!extensions/orca-plugin/editor/dist/**

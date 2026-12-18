@@ -1865,6 +1865,66 @@ button, input, textarea, select {
   white-space: nowrap;
 }
 
+.fd-okf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-2);
+  background: var(--bg-surface);
+}
+
+.fd-toolchain-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.fd-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-recessed);
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.fd-tool-chip.is-ok {
+  color: var(--ink-1);
+}
+
+.fd-ab-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 7px;
+  border-radius: var(--radius-xs);
+  font-size: 10.5px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-recessed);
+}
+
+.fd-ab-banner.tone-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+}
+
+.fd-ab-banner.tone-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.fd-ab-banner.tone-accent {
+  color: var(--accent);
+}
+
 /* ---------- Right Mission Rail ---------- */
 .fd-rail {
   border-left: 1px solid var(--line-1);

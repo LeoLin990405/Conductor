@@ -36,6 +36,7 @@ const WAKEUP_LIMIT_OPTIONS = [
 ] as const
 
 const HARNESS_GATES = [
+  { key: 'contextReadiness' as const, label: '资料完备', allowEnforce: true, desc: '派发前核对三层 OKF 口径卡与物理文件是否齐备' },
   { key: 'guard' as const, label: '执行防护', allowEnforce: true, desc: '改码前核验用户约束（拦截态失败闭环转人工）' },
   { key: 'supervision' as const, label: '语义监督', allowEnforce: false, desc: '连环唤醒时检测空转/偏航并提前暂停（仅观察）' },
   { key: 'grounding' as const, label: '汇报核实', allowEnforce: true, desc: '核对最终汇报与执行证据（拦截态单轮纯文本修订）' },
@@ -169,6 +170,7 @@ export function ComposerDock({
   const curWakeupLimit =
     snap.policy?.maxConsecutiveAutoWakeups !== undefined ? Number(snap.policy.maxConsecutiveAutoWakeups) : 5
   const curHarness = {
+    contextReadiness: snap.policy?.decisionHarness?.contextReadiness || 'shadow',
     guard: snap.policy?.decisionHarness?.guard || 'shadow',
     supervision: snap.policy?.decisionHarness?.supervision || 'shadow',
     grounding: snap.policy?.decisionHarness?.grounding || 'shadow',

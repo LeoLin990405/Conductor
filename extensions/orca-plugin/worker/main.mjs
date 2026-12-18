@@ -21,6 +21,19 @@ import {
   resolveVendorSlashDispatch,
   selectBestVendorForSlash
 } from './cli-slash-adapter.mjs'
+import {
+  captureFeedbackRegressionCase,
+  deleteFeedbackRegressionCase,
+  listFeedbackRegressionCases,
+  runAbSnapshotRegression
+} from './feedback-regression.mjs'
+import {
+  compileProjectOkfBundle,
+  exportOkfGraphHtml,
+  getProjectOkfStatus,
+  okfBundleDirFor,
+  stageOkfToMemfwCandidates
+} from './okf-compiler-bridge.mjs'
 import { createSuperAgentManager } from './super-agent.mjs'
 import { createSupervisorChatManager, slimSnapshotForTransport } from './supervisor-chat.mjs'
 import {
@@ -1167,6 +1180,71 @@ export function createWorkerRuntime(orca, options = {}) {
         }
 
         return { ok: false, error: `Unsupported EDD eval mode: ${mode} (expected events | offline | live)` }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.knowledgeStatus', async (input) => {
+        const projectId = String(input?.projectId || input?.worktreeName || 'default').trim()
+        const repoPath = String(input?.repoPath || input?.worktreePath || '').trim()
+        const okf = await getProjectOkfStatus({ projectId, repoPath })
+        const fb = listFeedbackRegressionCases({ projectId: input?.filterByProject ? projectId : '', limit: 20 })
+        return {
+          ok: true,
+          okf,
+          feedback: {
+            total: fb.total,
+            cases: fb.cases.slice(0, 8),
+            casesPath: fb.casesPath
+          }
+        }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.compileProjectOkf', async (input) => {
+        const projectId = String(input?.projectId || input?.worktreeName || 'default').trim()
+        const projectName = String(input?.projectName || projectId).trim()
+        const repoPath = String(input?.repoPath || input?.worktreePath || '').trim()
+        const docPaths = Array.isArray(input?.docPaths) ? input.docPaths : []
+        return compileProjectOkfBundle({ projectId, projectName, repoPath, docPaths })
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.stageOkfCandidates', async (input) => {
+        const projectId = String(input?.projectId || input?.worktreeName || 'default').trim()
+        const bundleDir = String(input?.bundleDir || okfBundleDirFor(projectId)).trim()
+        return stageOkfToMemfwCandidates({ bundleDir, dryRun: Boolean(input?.dryRun) })
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.exportOkfGraph', async (input) => {
+        const projectId = String(input?.projectId || input?.worktreeName || 'default').trim()
+        const bundleDir = String(input?.bundleDir || okfBundleDirFor(projectId)).trim()
+        return exportOkfGraphHtml({ bundleDir })
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.captureFeedbackCase', async (input) => {
+        if (input?.action === 'delete' && input?.caseId) {
+          return deleteFeedbackRegressionCase(input.caseId)
+        }
+        return captureFeedbackRegressionCase(input || {})
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.runAbRegression', async (input) => {
+        const policy = superAgent.getSnapshot()?.policy || {}
+        return runAbSnapshotRegression({
+          promoteRuleId: input?.ruleId || input?.promoteRuleId || null,
+          baselinePolicy: policy,
+          candidatePolicy: input?.candidatePolicy || policy,
+          usePromptfoo: input?.usePromptfoo !== false
+        })
       })
     )
 

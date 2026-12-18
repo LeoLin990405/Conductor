@@ -115,12 +115,14 @@ import {
 } from './headless-runner.mjs'
 import { probeDecisionEndpoint, runDecisionModel } from './decision-model.mjs'
 import {
+  evaluateContextReadiness,
   evaluateDispatchGuard,
   evaluateMemoryGate,
   evaluateResponseGrounding,
   evaluateSupervisionProgress,
   sanitizeDecisionHarnessConfig
 } from './decision-harness.mjs'
+import { queryThreeLayerKnowledge } from './okf-compiler-bridge.mjs'
 import { formatModelIdentity, parseModelIdentity } from './model-identity.mjs'
 import {
   DEFAULT_DATASET_PATH,
@@ -2022,10 +2024,63 @@ export function createSupervisorChatManager({
             })
           )
 
+          // Gate 0: Context & 3-Layer OKF Knowledge Readiness (v8.7 — ByteDance Step 02 + REDtech 4-state)
+          const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
+          if (!skipConfirmThisStep && harnessCfg.contextReadiness !== 'off' && worktreeInfo.path && bashActions.length > 0) {
+            try {
+              const okfCtx = await queryThreeLayerKnowledge({
+                projectId: worktreeInfo.projectName || worktreeInfo.displayName || path.basename(worktreeInfo.path),
+                repoPath: worktreeInfo.path,
+                query: userText,
+                maxChars: 1400
+              })
+              if (okfCtx?.bundleExists) {
+                const readiness = await evaluateContextReadiness({
+                  mode: harnessCfg.contextReadiness,
+                  policy: livePolicy,
+                  taskGoal: userText,
+                  command: bashActions[0]?.command || '',
+                  okfContext: okfCtx,
+                  timeoutMs: 4000,
+                  fetchImpl
+                }).catch((err) => ({
+                  status: 'ERROR',
+                  mode: harnessCfg.contextReadiness,
+                  adoption: okfCtx.adoption || 'adapt',
+                  readinessProb: null,
+                  gaps: okfCtx.gaps || [],
+                  shouldBlock: false,
+                  error: String(err?.message || err).slice(0, 80),
+                  latencyMs: 0
+                }))
+                if (readiness && readiness.status !== 'SKIPPED') {
+                  recordThreadEvent(thread.id, {
+                    turnId: assistantMsg.id,
+                    worktreePath: worktreeInfo.path,
+                    worktreeName: worktreeInfo.displayName,
+                    type: 'judge.context_readiness',
+                    payload: {
+                      step,
+                      status: readiness.status,
+                      mode: readiness.mode,
+                      adoption: readiness.adoption,
+                      readinessProb: readiness.readinessProb,
+                      stale: Boolean(okfCtx.stale),
+                      gaps: (readiness.gaps || []).slice(0, 3),
+                      queryEngine: okfCtx.queryEngine,
+                      latencyMs: readiness.latencyMs || 0
+                    }
+                  })
+                }
+              }
+            } catch {
+              // strict fail-open on Gate 0 OKF probe
+            }
+          }
+
           // Gate 1: SystemOne Pre-Dispatch AutoMode Guard (v8.2)
           // Checks write/build workers against user constraints; ENFORCE is fail-closed
           // (escalates to human DispatchApprovalCard even when confirmMode === 'off').
-          const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
           const guardResults = skipConfirmThisStep
             ? bashActions.map(() => null)
             : await Promise.all(

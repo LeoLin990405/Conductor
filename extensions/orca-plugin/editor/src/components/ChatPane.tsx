@@ -11,6 +11,7 @@ import {
   ChevronUp,
   Copy,
   FileDiff,
+  FlaskConical,
   GitBranch,
   History,
   Loader2,
@@ -21,7 +22,7 @@ import {
   Sparkles,
   XCircle
 } from 'lucide-react'
-import { copyTextToClipboard, formatElapsed } from '../../../ui-shared/ipc'
+import { callWorker, copyTextToClipboard, formatElapsed } from '../../../ui-shared/ipc'
 import { AgentBadge, VendorIcon } from '../../../ui-shared/VendorIcon'
 import {
   AttentionPayload,
@@ -439,6 +440,37 @@ export function ChatPane({
   const [expandedDiffIds, setExpandedDiffIds] = useState<Set<string>>(() => new Set())
   const [pinnedExpanded, setPinnedExpanded] = useState(false)
   const [spotlightMsgId, setSpotlightMsgId] = useState<string | null>(null)
+  const [capturedCaseIds, setCapturedCaseIds] = useState<Record<string, boolean>>({})
+
+  const handleCaptureRegression = async (msg: ChatMessage) => {
+    if (capturedCaseIds[msg.id]) return
+    try {
+      const res = await callWorker(
+        'supervisor.captureFeedbackCase',
+        {
+          kind: 'harness_gate',
+          gate: msg.groundingCheck?.status === 'FAIL' ? 'grounding' : 'guard',
+          expected: msg.status === 'error' || msg.groundingCheck?.status === 'FAIL' ? 'FAIL' : 'PASS',
+          title: String(msg.content || '').slice(0, 120),
+          projectId: activeThread?.projectName || activeThread?.worktreeName || '',
+          sourceEventId: msg.id,
+          input: {
+            draft: String(msg.content || '').slice(0, 800),
+            userConstraint: String(activeThread?.title || '')
+          }
+        },
+        8000
+      )
+      if (res?.ok) {
+        setCapturedCaseIds((prev) => ({ ...prev, [msg.id]: true }))
+        onToast(res.duplicate ? '该回归用例已在样本库中' : `已沉淀为回归用例（共 ${res.total ?? 1} 条）`)
+      } else {
+        onToast(`沉淀回归用例失败：${res?.error || '未知错误'}`)
+      }
+    } catch (err: any) {
+      onToast(`沉淀回归用例异常：${err?.message || err}`)
+    }
+  }
 
   const activeThread = snap.activeThread || null
   const messages = activeThread?.messages || []
@@ -908,6 +940,17 @@ export function ChatPane({
                           >
                             <BookmarkPlus size={12} />
                             <span>{msg.savedToMemfw ? '已存入 memfw' : '存入 memfw'}</span>
+                          </button>
+                        )}
+                        {msg.content && (
+                          <button
+                            type="button"
+                            className={`fd-action-link${capturedCaseIds[msg.id] ? ' is-ok' : ''}`}
+                            title="将此轮回复/问题一键沉淀为 Promptfoo & EDD 回归用例"
+                            onClick={() => handleCaptureRegression(msg)}
+                          >
+                            <FlaskConical size={12} />
+                            <span>{capturedCaseIds[msg.id] ? '已沉淀回归' : '沉淀回归'}</span>
                           </button>
                         )}
                         {isLast && !isRunning && (

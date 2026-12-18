@@ -34,9 +34,10 @@ import {
 
 const VALID_GATE_MODES = new Set(['off', 'shadow', 'enforce'])
 const VALID_SUPERVISION_MODES = new Set(['off', 'shadow'])
-const GATE_THRESHOLD_KEYS = Object.freeze(['guard', 'supervision', 'grounding', 'memoryGate'])
+const GATE_THRESHOLD_KEYS = Object.freeze(['contextReadiness', 'guard', 'supervision', 'grounding', 'memoryGate'])
 
 export const DEFAULT_DECISION_HARNESS_CONFIG = Object.freeze({
+  contextReadiness: 'shadow',
   guard: 'shadow',
   supervision: 'shadow',
   grounding: 'shadow',
@@ -44,6 +45,7 @@ export const DEFAULT_DECISION_HARNESS_CONFIG = Object.freeze({
 })
 
 export const DEFAULT_GATE_THRESHOLDS = Object.freeze({
+  contextReadiness: Object.freeze({ pass: 0.68, fail: 0.32 }),
   guard: Object.freeze({ pass: 0.7, fail: 0.3 }),
   supervision: Object.freeze({ pass: 0.55, fail: 0.28, earlyBreak: 0.72 }),
   grounding: Object.freeze({ pass: 0.65, fail: 0.3 }),
@@ -93,6 +95,7 @@ export function sanitizeDecisionHarnessConfig(raw, fallback = DEFAULT_DECISION_H
     return allowed.has(d) ? d : 'shadow'
   }
   const out = {
+    contextReadiness: pick(src.contextReadiness, fb.contextReadiness, VALID_GATE_MODES),
     guard: pick(src.guard, fb.guard, VALID_GATE_MODES),
     supervision: pick(src.supervision, fb.supervision, VALID_SUPERVISION_MODES),
     grounding: pick(src.grounding, fb.grounding, VALID_GATE_MODES),
@@ -564,5 +567,118 @@ export async function evaluateMemoryGate({
     shouldSkip,
     shouldSupersede,
     latencyMs: raw.latencyMs
+  }
+}
+
+/**
+ * Gate 0: Pre-Dispatch Context & Knowledge Readiness Gate (ByteDance Fig 5 Step 02 + REDtech 4-state adoption).
+ * Evaluates whether the context & OKF knowledge packaged for a worker dispatch is complete and consistent,
+ * returning 4-state verdict (`PASS | FAIL | INCONCLUSIVE | ERROR`) + REDtech adoption (`adopt | adapt | reject | insufficient`).
+ */
+export async function evaluateContextReadiness({
+  mode = 'shadow',
+  policy = {},
+  thresholds = null,
+  taskGoal = '',
+  command = '',
+  okfContext = null,
+  timeoutMs = 5000,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const cleanMode = VALID_GATE_MODES.has(String(mode || '').toLowerCase()) ? String(mode).toLowerCase() : 'off'
+  const cleanGoal = String(taskGoal || '').trim()
+  if (cleanMode === 'off' || !cleanGoal) {
+    return {
+      status: 'SKIPPED',
+      mode: cleanMode,
+      adoption: okfContext?.adoption || 'adopt',
+      readinessProb: null,
+      gaps: Array.isArray(okfContext?.gaps) ? okfContext.gaps : [],
+      shouldBlock: false,
+      latencyMs: 0
+    }
+  }
+
+  const deterministicGaps = Array.isArray(okfContext?.gaps) ? [...okfContext.gaps] : []
+  const staleCount = Array.isArray(okfContext?.staleCards) ? okfContext.staleCards.length : 0
+  const cfg = resolveActiveSystemOneConfig(policy, env)
+
+  // Deterministic fallback when SystemOne is inactive (never blocks silently; emits honest 4-state adoption)
+  if (!cfg.active) {
+    const adoption = okfContext?.adoption || (staleCount > 0 ? 'adapt' : 'adopt')
+    const status = adoption === 'reject' ? 'FAIL' : adoption === 'insufficient' ? 'INCONCLUSIVE' : 'PASS'
+    return {
+      status,
+      mode: cleanMode,
+      adoption,
+      readinessProb: status === 'PASS' ? 0.85 : status === 'INCONCLUSIVE' ? 0.5 : 0.15,
+      gaps: deterministicGaps,
+      shouldBlock: cleanMode === 'enforce' && status === 'FAIL',
+      latencyMs: 0,
+      source: 'deterministic'
+    }
+  }
+
+  const raw = await runSystemOneRaw({
+    endpoint: cfg.endpoint,
+    model: cfg.model,
+    apiKey: cfg.apiKey,
+    timeoutMs,
+    fetchImpl,
+    state: {
+      task_goal: cleanGoal.slice(0, 1200),
+      proposed_command: String(command || '').slice(0, 600),
+      okf_adoption_hint: okfContext?.adoption || 'unknown',
+      okf_stale_count: staleCount,
+      okf_gaps: deterministicGaps.slice(0, 4),
+      okf_context_excerpt: String(okfContext?.block || '').slice(0, 1400)
+    },
+    questions: {
+      context_complete: {
+        type: 'noul',
+        instructions:
+          'Does the provided context and OKF knowledge supply sufficient, non-contradictory constraints and physical anchors for the worker to execute task_goal safely without guessing critical definitions?'
+      },
+      adoption: {
+        type: 'choice',
+        instructions: 'Classify how the agent should adopt the retrieved OKF knowledge for this dispatch.',
+        criteria: {
+          adopt: 'Retrieved knowledge is fresh, relevant, and physically verified; adopt directly',
+          adapt: 'Retrieved knowledge is useful but slightly stale or approximate; adopt with explicit physical cross-check',
+          insufficient: 'Missing critical context, uncompiled bundle, or broken physical anchors; drill down into source files first',
+          reject: 'Retrieved knowledge contradicts the task domain or is dangerously outdated; do not use'
+        }
+      }
+    }
+  })
+
+  if (!raw.ok) {
+    return {
+      status: 'ERROR',
+      mode: cleanMode,
+      adoption: okfContext?.adoption || 'adapt',
+      readinessProb: null,
+      gaps: deterministicGaps,
+      shouldBlock: false,
+      error: raw.error,
+      latencyMs: raw.latencyMs
+    }
+  }
+
+  const readinessProb = Number(raw.answers?.context_complete?.noul)
+  const adoptionAns = raw.answers?.adoption || {}
+  const adoption = typeof adoptionAns.choice === 'string' ? adoptionAns.choice : (okfContext?.adoption || 'adapt')
+  const th = resolveGateThresholds('contextReadiness', thresholds, policy)
+  const verdict = classifyNoulVerdict(readinessProb, { passThreshold: th.pass, failThreshold: th.fail })
+  return {
+    status: verdict,
+    mode: cleanMode,
+    adoption,
+    readinessProb: Number.isFinite(readinessProb) ? Number(readinessProb.toFixed(3)) : null,
+    gaps: deterministicGaps,
+    shouldBlock: cleanMode === 'enforce' && (verdict === 'FAIL' || adoption === 'reject'),
+    latencyMs: raw.latencyMs,
+    source: 'systemone'
   }
 }
