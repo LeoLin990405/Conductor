@@ -410,9 +410,9 @@ export async function evaluateResponseGrounding({
     title: String(f.title || '').slice(0, 80),
     status: String(f.status || ''),
     exitCode: f.exitCode ?? null,
-    error: f.error ? String(f.error).slice(0, 180) : null,
+    error: f.error ? String(f.error).slice(0, 220) : null,
     changedFiles: Array.isArray(f.changedFiles) ? f.changedFiles.slice(0, 8) : [],
-    outputTail: String(f.outputTail || '').slice(0, 260)
+    outputTail: String(f.outputTail || '').slice(0, 1400)
   }))
   const raw = await runSystemOneRaw({
     endpoint: cfg.endpoint,

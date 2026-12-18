@@ -1046,7 +1046,7 @@ function RolesPanel({
                 memoryGate: '记忆准入'
               }
               const cal = eddReport.calibration?.[g]
-              const gm = eddReport.metrics?.byGate?.[g]
+              const gm = eddReport.metrics?.perGate?.[g] || eddReport.metrics?.byGate?.[g]
               const readiness = cal?.readiness || 'NEEDS_MORE_SAMPLES'
               const tone =
                 readiness === 'READY' ? 'tone-ok' : readiness === 'NEEDS_TUNING' ? 'tone-warn' : 'tone-neutral'

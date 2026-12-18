@@ -1723,14 +1723,21 @@ export function createSupervisorChatManager({
           const replyHarnessCfg = sanitizeDecisionHarnessConfig(replyPolicy?.decisionHarness)
           const executedFacts = (assistantMsg.delegations || [])
             .filter((d) => d && d.status !== 'working')
-            .map((d) => ({
-              title: d.title || d.agentLabel || '步骤',
-              status: d.status || 'done',
-              exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
-              error: d.error || null,
-              changedFiles: Array.isArray(d.changedFiles) ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`) : [],
-              outputTail: extractReadableOutput(String(d.output || '')).slice(-320)
-            }))
+            .map((d) => {
+              const readable = extractReadableOutput(String(d.output || ''))
+              const excerpt =
+                readable.length > 1400
+                  ? `${readable.slice(0, 900)}\n...\n${readable.slice(-480)}`
+                  : readable
+              return {
+                title: d.title || d.agentLabel || '步骤',
+                status: d.status || 'done',
+                exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
+                error: d.error || null,
+                changedFiles: Array.isArray(d.changedFiles) ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`) : [],
+                outputTail: excerpt
+              }
+            })
           if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent) {
             let groundingRes = await evaluateResponseGrounding({
               mode: replyHarnessCfg.grounding,
@@ -2021,8 +2028,10 @@ export function createSupervisorChatManager({
           // Checks write/build workers against user constraints; ENFORCE is fail-closed
           // (escalates to human DispatchApprovalCard even when confirmMode === 'off').
           const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
-          const guardResults = await Promise.all(
-            bashActions.map(async (act, idx) => {
+          const guardResults = skipConfirmThisStep
+            ? bashActions.map(() => null)
+            : await Promise.all(
+                bashActions.map(async (act, idx) => {
               const spec = parsedSpecs[idx]
               if (!spec || harnessCfg.guard === 'off') return null
               const isWriteAction =
