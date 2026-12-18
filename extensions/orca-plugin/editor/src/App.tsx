@@ -315,7 +315,8 @@ export default function App() {
       const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
       const hasOpenDialog = Boolean(memoryOpenRef.current || document.querySelector('[role="dialog"]'))
       const hasOpenOverlay = Boolean(
-        hasOpenDialog || document.querySelector('[data-radix-popper-content-wrapper]')
+        hasOpenDialog ||
+          document.querySelector('[data-radix-popper-content-wrapper], [data-pinned-attention-open="1"]')
       )
       if ((e.metaKey || e.ctrlKey) && (e.key === '.' || e.key === '\\')) {
         if (hasOpenDialog) return

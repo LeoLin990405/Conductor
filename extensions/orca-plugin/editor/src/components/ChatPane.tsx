@@ -6,12 +6,15 @@ import {
   BookmarkPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   FileDiff,
   GitBranch,
   History,
   Loader2,
+  LocateFixed,
   Play,
   RotateCcw,
   ShieldAlert,
@@ -144,25 +147,38 @@ function AttentionCard({
   attention,
   answering,
   onSubmit,
-  onDismiss
+  onDismiss,
+  msgId,
+  spotlight = false,
+  embedded = false
 }: {
   attention: AttentionPayload
   answering: boolean
   onSubmit: (answer: string, saveToMemfw: boolean) => void
   onDismiss?: () => void
+  msgId?: string
+  spotlight?: boolean
+  embedded?: boolean
 }) {
   const [custom, setCustom] = useState('')
   const [saveMem, setSaveMem] = useState(false)
   const answered = Boolean(attention.answeredAt)
 
   return (
-    <div className={`fd-decision-card${answered ? ' is-answered' : ''}`}>
-      <div className="fd-decision-head">
-        <span className={`fd-status-pill ${answered ? 'tone-ok' : 'tone-danger'}`}>
-          {answered ? '已拍板' : '需你拍板'}
-        </span>
-        {attention.context && <span className="fd-decision-ctx">{attention.context}</span>}
-      </div>
+    <div
+      data-attention-msg-id={!embedded && msgId ? msgId : undefined}
+      className={`fd-decision-card${answered ? ' is-answered' : ''}${spotlight ? ' is-spotlight' : ''}${embedded ? ' is-embedded' : ''}`}
+    >
+      {(!embedded || attention.context) && (
+        <div className="fd-decision-head">
+          {!embedded && (
+            <span className={`fd-status-pill ${answered ? 'tone-ok' : 'tone-danger'}`}>
+              {answered ? '已拍板' : '需你拍板'}
+            </span>
+          )}
+          {attention.context && <span className="fd-decision-ctx">{attention.context}</span>}
+        </div>
+      )}
       <div className="fd-decision-q">{attention.question}</div>
       {answered ? (
         <div className="fd-decision-answer">
@@ -221,7 +237,7 @@ function AttentionCard({
               <input type="checkbox" checked={saveMem} onChange={(e) => setSaveMem(e.target.checked)} />
               <span>同时沉淀此决定到 memfw 长期记忆</span>
             </label>
-            {onDismiss && (
+            {!embedded && onDismiss && (
               <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={answering} onClick={onDismiss}>
                 跳过此拍板
               </button>
@@ -387,23 +403,86 @@ export function ChatPane({
   onToast
 }: ChatPaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const spotlightTimerRef = useRef<number | null>(null)
+  const scrollLockUntilRef = useRef(0)
   const [scrolledUp, setScrolledUp] = useState(false)
   const [expandedDiffIds, setExpandedDiffIds] = useState<Set<string>>(() => new Set())
+  const [pinnedExpanded, setPinnedExpanded] = useState(false)
+  const [spotlightMsgId, setSpotlightMsgId] = useState<string | null>(null)
 
   const activeThread = snap.activeThread || null
   const messages = activeThread?.messages || []
   const lastMsg = messages.at(-1)
   const pendingAtt = activeThread?.pendingAttention || null
-  const showPinnedAtt = Boolean(pendingAtt && pendingAtt.msgId && pendingAtt.msgId !== lastMsg?.id)
+  const pendingAttMsgId = pendingAtt?.msgId || null
+  const pendingAttInDom = Boolean(pendingAttMsgId && messages.some((m) => m.id === pendingAttMsgId))
+  const [inlineCardVisible, setInlineCardVisible] = useState(() =>
+    Boolean(pendingAttMsgId && pendingAttMsgId === lastMsg?.id)
+  )
+  const showPinnedAtt = Boolean(pendingAtt && pendingAttMsgId && (pinnedExpanded || !inlineCardVisible))
 
   const lastLiveLen = lastMsg?.id ? liveStreams[lastMsg.id]?.content?.length || 0 : 0
 
   useEffect(() => {
     setScrolledUp(false)
+    setPinnedExpanded(false)
+    setSpotlightMsgId(null)
   }, [activeThread?.id])
 
   useEffect(() => {
-    if (!scrolledUp && scrollRef.current) {
+    setPinnedExpanded(false)
+    setInlineCardVisible(Boolean(pendingAttMsgId && pendingAttMsgId === lastMsg?.id))
+  }, [pendingAttMsgId])
+
+  useEffect(() => {
+    return () => {
+      if (spotlightTimerRef.current !== null) window.clearTimeout(spotlightTimerRef.current)
+    }
+  }, [])
+
+  // Hide pinned attention bar automatically whenever the real inline AttentionCard is already in viewport
+  useEffect(() => {
+    const root = scrollRef.current
+    if (!root || !pendingAttMsgId) {
+      setInlineCardVisible(false)
+      return
+    }
+    const target = root.querySelector<HTMLElement>(`[data-attention-msg-id="${CSS.escape(pendingAttMsgId)}"]`)
+    if (!target) {
+      setInlineCardVisible(false)
+      return
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      setInlineCardVisible(pendingAttMsgId === lastMsg?.id)
+      return
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0]
+        if (!entry) return
+        setInlineCardVisible(Boolean(entry.isIntersecting && entry.intersectionRatio >= 0.25))
+      },
+      { root, threshold: [0, 0.25, 0.5] }
+    )
+    io.observe(target)
+    return () => io.disconnect()
+  }, [pendingAttMsgId, messages.length, activeThread?.id])
+
+  // Collapse expanded pinned drawer on Escape without closing RightRail
+  useEffect(() => {
+    if (!pinnedExpanded) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setPinnedExpanded(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [pinnedExpanded])
+
+  useEffect(() => {
+    if (!scrolledUp && Date.now() >= scrollLockUntilRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
   }, [activeThread?.id, messages.length, lastMsg?.content?.length, lastLiveLen, optimisticTurn?.createdAt, scrolledUp])
@@ -411,23 +490,49 @@ export function ChatPane({
   const handleScroll = () => {
     const el = scrollRef.current
     if (!el) return
+    if (Date.now() < scrollLockUntilRef.current) return
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 72
     setScrolledUp(!nearBottom)
   }
 
   const scrollToBottom = () => {
+    scrollLockUntilRef.current = 0
     setScrolledUp(false)
     if (scrollRef.current) {
       scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
     }
   }
 
-  const scrollToMessage = (msgId: string) => {
-    const el = document.querySelector(`[data-msg-id="${CSS.escape(msgId)}"]`)
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const scrollToAttention = (msgId: string) => {
+    const root = scrollRef.current
+    const el =
+      root?.querySelector<HTMLElement>(`[data-attention-msg-id="${CSS.escape(msgId)}"]`) ||
+      root?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(msgId)}"]`)
+    if (root && el) {
+      // Lock out auto-scroll-to-bottom and initial smooth-scroll nearBottom frames so the viewport never yanks back
+      scrollLockUntilRef.current = Date.now() + 1200
+      setPinnedExpanded(false)
+      setScrolledUp(true)
+      const targetTop = Math.max(
+        0,
+        el.getBoundingClientRect().top -
+          root.getBoundingClientRect().top +
+          root.scrollTop -
+          Math.max(36, (root.clientHeight - el.offsetHeight) / 2)
+      )
+      root.scrollTo({ top: targetTop, behavior: 'smooth' })
+      setSpotlightMsgId(null)
+      window.requestAnimationFrame(() => {
+        setSpotlightMsgId(msgId)
+      })
+      if (spotlightTimerRef.current !== null) window.clearTimeout(spotlightTimerRef.current)
+      spotlightTimerRef.current = window.setTimeout(() => {
+        spotlightTimerRef.current = null
+        setSpotlightMsgId(null)
+      }, 1900)
     } else {
-      onToast('该拍板卡位于较早历史轮次，可在「记忆 → 事件库」查看或点击「跳过」')
+      setPinnedExpanded(true)
+      onToast('原拍板卡位于已折叠的历史轮次，已直接为你展开就地拍板')
     }
   }
 
@@ -436,32 +541,78 @@ export function ChatPane({
   return (
     <div className="fd-chat-pane">
       {showPinnedAtt && pendingAtt && (
-        <div className="fd-pinned-bar tone-danger">
-          <div className="fd-pinned-bar-text">
-            <ShieldAlert size={14} />
-            <span className="fd-status-pill tone-danger">需你拍板</span>
-            <span className="fd-pinned-q">{pendingAtt.attention.question}</span>
-          </div>
-          <div className="fd-row-gap">
-            {onDismissAttention && (
+        <div
+          className={`fd-pinned-wrap${pinnedExpanded ? ' is-expanded' : ''}`}
+          data-pinned-attention-open={pinnedExpanded ? '1' : undefined}
+        >
+          <div className="fd-pinned-bar">
+            <button
+              type="button"
+              className="fd-pinned-bar-text"
+              onClick={() => setPinnedExpanded((v) => !v)}
+              title={pinnedExpanded ? '收起拍板面板' : `${pendingAtt.attention.question}\n（点击就地展开拍板）`}
+              aria-expanded={pinnedExpanded}
+            >
+              <ShieldAlert size={13} className="fd-pinned-icon" />
+              <span className="fd-status-pill tone-danger">待拍板</span>
+              <span className="fd-pinned-q">{pendingAtt.attention.question}</span>
+            </button>
+            <div className="fd-pinned-actions">
+              {onDismissAttention && (
+                <button
+                  type="button"
+                  className="fd-btn-ghost fd-btn-xs"
+                  disabled={answering}
+                  onClick={() => {
+                    setPinnedExpanded(false)
+                    onDismissAttention(pendingAtt.msgId)
+                  }}
+                  title="标记此旧拍板为已跳过，不再提醒"
+                >
+                  跳过
+                </button>
+              )}
               <button
                 type="button"
                 className="fd-btn-ghost fd-btn-xs"
-                disabled={answering}
-                onClick={() => onDismissAttention(pendingAtt.msgId)}
-                title="标记此旧拍板为已跳过，不再置顶提醒"
+                onClick={() => scrollToAttention(pendingAtt.msgId)}
+                title={pendingAttInDom ? '滚动到原拍板卡位置并高亮' : '原轮次已折叠，点击就地展开拍板'}
               >
-                跳过
+                <LocateFixed size={11} />
+                <span>定位</span>
               </button>
-            )}
-            <button
-              type="button"
-              className="fd-btn-primary fd-btn-xs"
-              onClick={() => scrollToMessage(pendingAtt.msgId)}
-            >
-              定位拍板卡
-            </button>
+              <button
+                type="button"
+                className={pinnedExpanded ? 'fd-btn-ghost fd-btn-xs' : 'fd-btn-primary fd-btn-xs'}
+                onClick={() => setPinnedExpanded((v) => !v)}
+                aria-expanded={pinnedExpanded}
+              >
+                <span>{pinnedExpanded ? '收起' : '展开拍板'}</span>
+                {pinnedExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+            </div>
           </div>
+          {pinnedExpanded && (
+            <div className="fd-pinned-drawer">
+              <AttentionCard
+                attention={pendingAtt.attention}
+                answering={answering}
+                embedded
+                onSubmit={(answer, saveMem) => {
+                  setPinnedExpanded(false)
+                  onAnswerAttention(answer, saveMem)
+                }}
+                onDismiss={
+                  onDismissAttention
+                    ? () => {
+                        setPinnedExpanded(false)
+                        onDismissAttention(pendingAtt.msgId)
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -595,6 +746,8 @@ export function ChatPane({
 
                     {msg.attention && (
                       <AttentionCard
+                        msgId={msg.id}
+                        spotlight={spotlightMsgId === msg.id}
                         attention={msg.attention}
                         answering={answering}
                         onSubmit={onAnswerAttention}
