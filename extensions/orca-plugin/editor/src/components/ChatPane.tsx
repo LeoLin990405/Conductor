@@ -34,6 +34,7 @@ import {
   SupervisorSnapshot
 } from '../lib/types'
 import { MarkdownBody } from './MarkdownBody'
+import { modelDisplayName, parseModelIdentity } from '../lib/model'
 
 const QUICK_STARTS = [
   { title: '盘点仓库现状', desc: '只读梳理目录结构、近期提交与潜在风险，先给方案再动手' },
@@ -92,6 +93,9 @@ function TaskChip({
   const agentLabel = patch?.agentLabel || pill.agentLabel || agentId
   const vendor = patch?.vendor || pill.vendor
   const modelUsed = patch?.modelUsed || pill.modelUsed
+  const modelIdentity = parseModelIdentity(modelUsed)
+  const modelProvider = patch?.modelProvider || pill.modelProvider || modelIdentity?.provider || ''
+  const modelSource = patch?.modelSource || pill.modelSource || ''
   const tail = patch?.progressTail || pill.progressTail
   const isWorking = status === 'working'
   const isDone = status === 'done'
@@ -120,7 +124,12 @@ function TaskChip({
         <span className="fd-task-chip-title">{pill.title || '后台任务'}</span>
         <div className="fd-task-chip-right">
           <AgentBadge agentId={agentId} agentLabel={agentLabel} vendor={vendor} size={12} />
-          {modelUsed && <span className="fd-chip-meta mono">{modelUsed}</span>}
+          {modelUsed && (
+            <span className="fd-chip-meta mono" title={modelSource ? `实际模型来源: ${modelSource}` : undefined}>
+              {modelProvider && <span className="fd-model-provider">{modelProvider}/</span>}
+              {modelDisplayName(modelUsed)}
+            </span>
+          )}
           {pill.reviewVerdict && (
             <span className={`fd-verdict-tag is-${pill.reviewVerdict.toLowerCase()}`}>
               {pill.reviewVerdict === 'APPROVE' ? '通过' : pill.reviewVerdict === 'REJECT' ? '驳回' : '建议修改'}
@@ -319,9 +328,11 @@ function DispatchApprovalCard({
                     onChange={(e) => update({ model: e.target.value })}
                   />
                   <datalist id={`dl-models-${approval.id}-${it.index}`}>
-                    {modelSuggestions.map((m) => (
-                      <option key={m} value={m} />
-                    ))}
+                    {modelSuggestions.map((m) => {
+                      const id = typeof m === 'string' ? m : m.id
+                      const label = typeof m === 'string' ? m : m.label || m.id
+                      return <option key={id} value={id} label={label} />
+                    })}
                   </datalist>
                   <select className="fd-select" value={d.mode} onChange={(e) => update({ mode: e.target.value })}>
                     <option value="plan">规划 (只读)</option>
@@ -675,28 +686,34 @@ export function ChatPane({
                     <div className="fd-asst-head">
                       <div className="fd-asst-ident">
                         <span className="fd-asst-name">Super-Agent</span>
-                        {msg.isAsyncWakeup && (
-                          <button
-                            type="button"
-                            className={`fd-wakeup-chip ${msg.wakeupJobStatus === 'done' ? 'tone-ok' : 'tone-warn'}`}
-                            title="点击在右侧任务台定位该任务详情"
-                            onClick={() => {
-                              const match = (snap.threadJobs || []).find((j) => j.jobId === msg.wakeupJobId)
-                              onFocusTask({
-                                msgId: match?.turnId || null,
-                                pillKey: match?.pillKey || null,
-                                jobId: msg.wakeupJobId || null,
-                                tab: 'raw'
-                              })
-                            }}
-                          >
-                            <span>
-                              ↳ {msg.wakeupJobTitle || '后台任务'}
-                              {msg.wakeupWorkerLabel ? ` · ${msg.wakeupWorkerLabel}` : ''}
-                              {msg.wakeupElapsedSec ? ` · ${formatElapsed(msg.wakeupElapsedSec * 1000)}` : ''}
-                            </span>
-                          </button>
-                        )}
+                        {msg.isAsyncWakeup && (() => {
+                          const rawTitle = String(msg.wakeupJobTitle || '后台任务').trim()
+                          const cleanWorker = String(msg.wakeupWorkerLabel || '')
+                            .replace(/[·•\s]*默认/gu, '')
+                            .trim()
+                          const elapsedText = msg.wakeupElapsedSec ? formatElapsed(msg.wakeupElapsedSec * 1000) : ''
+                          const fullTitle = [rawTitle, cleanWorker, elapsedText].filter(Boolean).join(' · ')
+                          return (
+                            <button
+                              type="button"
+                              className={`fd-wakeup-chip ${msg.wakeupJobStatus === 'done' ? 'tone-ok' : 'tone-warn'}`}
+                              title={`${fullTitle}\n点击在右侧任务台定位该任务详情`}
+                              onClick={() => {
+                                const match = (snap.threadJobs || []).find((j) => j.jobId === msg.wakeupJobId)
+                                onFocusTask({
+                                  msgId: match?.turnId || null,
+                                  pillKey: match?.pillKey || null,
+                                  jobId: msg.wakeupJobId || null,
+                                  tab: 'raw'
+                                })
+                              }}
+                            >
+                              <span className="fd-wakeup-title">↳ {rawTitle}</span>
+                              {cleanWorker && <span className="fd-wakeup-meta">· {cleanWorker}</span>}
+                              {elapsedText && <span className="fd-wakeup-time tnum">· {elapsedText}</span>}
+                            </button>
+                          )
+                        })()}
                         {msg.brainLabel && <span className="fd-asst-sub">{msg.brainLabel}</span>}
                       </div>
 

@@ -280,6 +280,8 @@ export default function App() {
             execMode: delta.execMode,
             effort: delta.effort,
             modelUsed: delta.modelUsed,
+            modelProvider: delta.modelProvider,
+            modelSource: delta.modelSource,
             failoverNote: delta.failoverNote,
             progressTail: delta.progressTail,
             traceEvents: delta.traceEvents,
@@ -728,6 +730,7 @@ export default function App() {
                   onToggleConfirmMode={(nextMode) => handleSavePolicy({ confirmBeforeDispatch: nextMode })}
                   onToggleAsync={(next) => handleSetPrefs({ asyncWorkers: next })}
                   onToggleAutoContinue={(next) => handleSetPrefs({ autoContinueOnWakeup: next })}
+                  onChangeMaxAutoWakeups={(nextLimit) => handleSavePolicy({ maxConsecutiveAutoWakeups: nextLimit })}
                 />
               </>
             )}

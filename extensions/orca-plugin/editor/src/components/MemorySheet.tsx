@@ -421,21 +421,32 @@ export function MemorySheet({
               ) : (
                 <>
                   <div className="fd-seg fd-seg--sm">
-                    {([
-                      ['all', '全部'],
-                      ['doc', '文档'],
-                      ['dir', '目录'],
-                      ['log', '日志']
-                    ] as const).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        className={`fd-seg-btn${scratchFilter === id ? ' is-active' : ''}`}
-                        onClick={() => setScratchFilter(id)}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                    {(() => {
+                      const allItems = scratchData?.items || []
+                      const counts = {
+                        all: allItems.length,
+                        doc: allItems.filter((it: any) => it.kind === 'doc').length,
+                        dir: allItems.filter((it: any) => it.kind === 'dir').length,
+                        log: allItems.filter((it: any) => it.kind === 'log').length
+                      }
+                      return (
+                        [
+                          ['all', `全部 (${counts.all})`],
+                          ['doc', `文档 (${counts.doc})`],
+                          ['log', `日志 (${counts.log})`],
+                          ['dir', `目录 (${counts.dir})`]
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`fd-seg-btn${scratchFilter === id ? ' is-active' : ''}`}
+                          onClick={() => setScratchFilter(id)}
+                        >
+                          {label}
+                        </button>
+                      ))
+                    })()}
                   </div>
 
                   {scratchLoading || scratchReading ? (

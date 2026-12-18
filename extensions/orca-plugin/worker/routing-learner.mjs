@@ -59,16 +59,20 @@ function cleanToken(val, maxLen = 64) {
 }
 
 /**
- * Strip UI display suffixes like `·默认` / `•默认` from model identifiers before
- * persisting or comparing against live CLI model allowlists.
+ * Strip UI display suffixes like `·默认` / `•默认` AND normalize redundant provider
+ * prefixes (e.g. `minimax/MiniMax-M4` -> `MiniMax-M4`, `zai/glm-5.3` -> `glm-5.3`)
+ * so FuguNano experience stats never split the same model across two keys.
  */
+const EXPERIENCE_PROVIDER_PREFIX_RE =
+  /^(?:minimax|zai|bigmodel|zhipuai-coding-plan|zhipu|stepfun|doubao|xiaomi|anthropic|openai|xai|moonshot|alibaba|qwen|deepseek|agent-plan)\//i
+
 export function sanitizeExperienceModel(val, maxLen = 96) {
-  return cleanToken(
-    String(val || '')
-      .replace(/[·•\s]*默认$/u, '')
-      .trim(),
-    maxLen
-  )
+  const cleaned = String(val || '')
+    .replace(/[·•\s]*默认$/u, '')
+    .trim()
+    .replace(EXPERIENCE_PROVIDER_PREFIX_RE, '')
+    .trim()
+  return cleanToken(cleaned, maxLen)
 }
 
 function makeRuleId() {
@@ -88,7 +92,7 @@ export function classifyFailureKind(errorText = '', { model = '' } = {}) {
   const mod = String(model || '').trim().toLowerCase()
   if (mod === 'pytest' || /^--?[a-z]/.test(mod)) return 'infra_error'
   if (
-    /unrecognized_model|unknown\s+flag|unknown\s+option|cli_arg_error|took\s+"--dangerously-skip-permissions"|auth_error|unauthorized|MISSING_CREDENTIAL|ECONNREFUSED|Prompt turn ended with reason:\s*failed|invalid[_\s-]*api[_\s-]*key|quota[_\s-]*exhausted|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|ENOENT|spawn\s+\S+\s+ENOENT|aborted|cancelled|暂不支持静默后台执行|cyber_policy|安全策略拦截|syntax error near unexpected token/i.test(
+    /unrecognized_model|must be a provider\/model ID|unknown\s+flag|unknown\s+option|cli_arg_error|took\s+"--dangerously-skip-permissions"|auth_error|unauthorized|MISSING_CREDENTIAL|ECONNREFUSED|Prompt turn ended with reason:\s*failed|invalid[_\s-]*api[_\s-]*key|quota[_\s-]*exhausted|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|ENOENT|spawn\s+\S+\s+ENOENT|aborted|cancelled|暂不支持静默后台执行|cyber_policy|安全策略拦截|syntax error near unexpected token/i.test(
       err
     )
   ) {

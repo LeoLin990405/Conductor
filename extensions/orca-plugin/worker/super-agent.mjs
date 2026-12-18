@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { getBlockedFleetHosts, getFleetHosts } from './fleet-hosts.mjs'
+import { parseAcpConfigOptionsRuntimeModel, parseModelIdentity, readDshRuntimeModel } from './model-identity.mjs'
 import {
   DEFAULT_CONFIDENCE_THRESHOLD,
   DEFAULT_DECISION_BACKEND,
@@ -32,9 +33,9 @@ export const MISSIONS_STORE_PATH = path.join(os.homedir(), '.conductor', 'orca-m
 export const ROUTING_POLICY_PATH = path.join(os.homedir(), '.conductor', 'routing-policy.json')
 export const DEFAULT_MEMFW_VAULT = path.join(os.homedir(), '.local', 'share', 'memfw', 'fleet-vault')
 export const DEEPSEEK_PLANNER_URL = 'http://127.0.0.1:8093/deepseek/v1/chat/completions'
-export const DEEPSEEK_PLANNER_MODEL = 'deepseek-flash' // DeepSeek-V4.1-Flash-1214
-export const DEEPSEEK_FALLBACK_MODEL = 'deepseek-v4-pro'
-// Backwards-compatible alias (now routed to DeepSeek-1214 instead of StepFun 3.5)
+export const DEEPSEEK_PLANNER_MODEL = 'deepseek-flash' // local 8093 bridge alias; Orca ACP uses ["deepseek-account","deepseek-flash"]
+export const DEEPSEEK_FALLBACK_MODEL = 'deepseek-v4-pro' // local 8093 bridge alias; Orca ACP uses ["deepseek-official","deepseek-v4-pro"]
+// Backwards-compatible alias (now routed to DeepSeek V4.1 Flash instead of StepFun 3.5)
 export const STEPFUN_BRIDGE_URL = DEEPSEEK_PLANNER_URL
 
 export const DEFAULT_ROLE_BINDINGS = Object.freeze({
@@ -73,7 +74,7 @@ export function sanitizeRoleProfiles(raw) {
   const validEfforts = new Set(['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
   const validTiers = new Set(['auto', 'fast', 'balanced', 'deep'])
   const validContexts = new Set(['auto', 'compact', 'standard', 'large', 'max_1m'])
-  const modelRe = /^[a-zA-Z0-9._:/[\]=,-]{1,96}$/
+  const modelRe = /^[a-zA-Z0-9._:/[\]=",-]{1,160}$/
   for (const role of Object.keys(DEFAULT_ROLE_PROFILES)) {
     const src = raw && typeof raw === 'object' && raw[role] && typeof raw[role] === 'object' ? raw[role] : {}
     const m = String(src.mode || 'auto').trim().toLowerCase()
@@ -105,10 +106,25 @@ export function sanitizeLearningMode(raw, fallback = 'prefill') {
   return VALID_LEARNING_MODES.has(s) ? s : fallback
 }
 
+/**
+ * Consecutive healthy auto-wakeup breaker threshold:
+ * `0` means unlimited healthy auto-wakeups (failure safety cap still applies);
+ * positive integers clamp to [1, 50] (UI presets: 5, 10, 20, 0).
+ */
+export function sanitizeMaxConsecutiveAutoWakeups(raw, fallback = 5) {
+  if (raw === undefined || raw === null || raw === '') return fallback
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return fallback
+  const rounded = Math.round(n)
+  if (rounded <= 0) return 0
+  return Math.max(1, Math.min(50, rounded))
+}
+
 export const DEFAULT_ROUTING_POLICY = {
   autoPaused: false,
   maxConcurrentWorkers: 2,
   maxAutoFailoverRetries: 1,
+  maxConsecutiveAutoWakeups: 5,
   autoFixOnReviewReject: false,
   maxAutoRemediateRounds: 1,
   isolateParallelWorktrees: true,
@@ -142,6 +158,10 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
         maxAutoFailoverRetries: Math.max(
           0,
           Math.min(3, raw?.maxAutoFailoverRetries !== undefined ? Number(raw.maxAutoFailoverRetries) : DEFAULT_ROUTING_POLICY.maxAutoFailoverRetries)
+        ),
+        maxConsecutiveAutoWakeups: sanitizeMaxConsecutiveAutoWakeups(
+          raw?.maxConsecutiveAutoWakeups,
+          DEFAULT_ROUTING_POLICY.maxConsecutiveAutoWakeups
         ),
         autoFixOnReviewReject: Boolean(raw?.autoFixOnReviewReject),
         maxAutoRemediateRounds: Math.max(
@@ -211,6 +231,10 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
       patch?.maxAutoFailoverRetries !== undefined
         ? Math.max(0, Math.min(3, Number(patch.maxAutoFailoverRetries)))
         : current.maxAutoFailoverRetries,
+    maxConsecutiveAutoWakeups:
+      patch?.maxConsecutiveAutoWakeups !== undefined
+        ? sanitizeMaxConsecutiveAutoWakeups(patch.maxConsecutiveAutoWakeups, current.maxConsecutiveAutoWakeups)
+        : current.maxConsecutiveAutoWakeups,
     autoFixOnReviewReject:
       patch?.autoFixOnReviewReject !== undefined
         ? Boolean(patch.autoFixOnReviewReject)
@@ -1837,7 +1861,7 @@ export function createSuperAgentManager({
     }
     if (force || lastModelProbeAt === 0 || now - lastModelProbeAt > 5 * 60_000) {
       lastModelProbeAt = now
-      const probeAgents = ['claude', 'codex', 'grok']
+      const probeAgents = ['claude', 'codex', 'grok', 'dsh']
       const modelResults = await Promise.allSettled(
         probeAgents.map((aid) => orcaRunner(['agent', 'models', '--agent', aid], { timeoutMs: 8000 }))
       )
@@ -1846,12 +1870,17 @@ export function createSuperAgentManager({
         const aid = probeAgents[i]
         const res = modelResults[i]
         if (res.status === 'fulfilled' && Array.isArray(res.value?.models) && res.value.models.length > 0) {
-          nextMap[aid] = res.value.models.slice(0, 14).map((m) => ({
-            id: m.id,
-            label: m.label || m.id,
-            isDefault: Boolean(m.isDefault),
-            efforts: Array.isArray(m.efforts) ? m.efforts.map((e) => e?.value || e).filter(Boolean) : []
-          }))
+          nextMap[aid] = res.value.models.slice(0, 14).map((m) => {
+            const identity = parseModelIdentity(m?.id)
+            return {
+              id: m.id,
+              label: m.label || m.id,
+              isDefault: Boolean(m.isDefault),
+              ...(identity?.provider ? { provider: identity.provider } : {}),
+              ...(identity?.model ? { model: identity.model } : {}),
+              efforts: Array.isArray(m.efforts) ? m.efforts.map((e) => e?.value || e).filter(Boolean) : []
+            }
+          })
         }
       }
       // Best-effort `pi --list-models` for StepFun models (non-blocking)
@@ -2262,6 +2291,17 @@ export function createSuperAgentManager({
       }
       const sessionId = extractSessionId(res)
       task.orcaSessionId = sessionId
+      const launchAcpRuntime =
+        parseAcpConfigOptionsRuntimeModel(res?.configOptionUpdate) ||
+        parseAcpConfigOptionsRuntimeModel({ configOptions: res?.configOptions }) ||
+        parseAcpConfigOptionsRuntimeModel({ configOptions: res?.reportedOptions?.configOptions })
+      const launchModel = launchAcpRuntime?.model || res?.reportedOptions?.model || res?.runtimeModel?.model
+      if (launchModel) {
+        const identity = parseModelIdentity(launchModel)
+        task.modelUsed = identity?.model || launchModel
+        task.modelProvider = launchAcpRuntime?.provider || res?.runtimeModel?.provider || identity?.provider || ''
+        task.modelSource = launchAcpRuntime?.source || res?.runtimeModel?.source || 'orca-session'
+      }
       task.status = 'working'
       task.lastMessage = sessionId ? `已在 Orca 启动 ${agent.label}（${sessionId.slice(0, 28)}…）` : `已在 Orca 启动 ${agent.label}`
       mission.updatedAt = Date.now()
@@ -2538,6 +2578,44 @@ export function createSuperAgentManager({
           if (task.surface === 'bridge' || String(task.orcaSessionId).startsWith('bridge:')) continue
           try {
             const showRes = await orcaRunner(['agent', 'show', task.orcaSessionId], { timeoutMs: 8000 })
+            if (task.agentId === 'dsh') {
+              const wtPath =
+                task.isolatedWorktreePath ||
+                (mission.worktreeSelector?.startsWith('path:')
+                  ? mission.worktreeSelector.slice(5)
+                  : mission.worktreeSelector?.startsWith('id:')
+                    ? cachedWorktrees.find((w) => w.id === mission.worktreeSelector.slice(3))?.path
+                    : cachedWorktrees[0]?.path)
+              const runtime = readDshRuntimeModel({ sessionId: task.orcaSessionId, cwd: wtPath || '' })
+              if (runtime && (task.modelUsed !== runtime.model || task.modelProvider !== runtime.provider || task.modelSource !== runtime.source)) {
+                task.modelUsed = runtime.model
+                task.modelProvider = runtime.provider
+                task.modelSource = runtime.source
+                changed = true
+              }
+            } else {
+              // Prefer ACP's current config-option frame. It reports the live route selection;
+              // catalog/default entries and the roster's configured model are not proof of use.
+              const acpRuntime =
+                parseAcpConfigOptionsRuntimeModel(showRes?.configOptionUpdate) ||
+                parseAcpConfigOptionsRuntimeModel(showRes?.agent?.configOptionUpdate) ||
+                parseAcpConfigOptionsRuntimeModel({ configOptions: showRes?.configOptions }) ||
+                parseAcpConfigOptionsRuntimeModel({ configOptions: showRes?.agent?.configOptions }) ||
+                parseAcpConfigOptionsRuntimeModel({ configOptions: showRes?.reportedOptions?.configOptions })
+              const runtime = acpRuntime || showRes?.runtimeModel || showRes?.agent?.runtimeModel
+              const modelUsed = runtime?.model || runtime?.modelUsed || showRes?.modelUsed || showRes?.reportedOptions?.model
+              if (modelUsed) {
+                const identity = parseModelIdentity(modelUsed)
+                const provider = runtime?.provider || showRes?.modelProvider || identity?.provider || ''
+                const source = runtime?.source || showRes?.modelSource || (acpRuntime ? 'acp-config-option' : 'orca-session')
+                if (task.modelUsed !== (identity?.model || modelUsed) || task.modelProvider !== provider || task.modelSource !== source) {
+                  task.modelUsed = identity?.model || modelUsed
+                  task.modelProvider = provider
+                  task.modelSource = source
+                  changed = true
+                }
+              }
+            }
             const state = String(showRes?.state || showRes?.agent?.state || '').toLowerCase()
             let readRes = null
             if (state === 'idle' || state === 'done' || state === 'completed' || state === 'stopped' || state === 'error') {

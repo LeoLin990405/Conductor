@@ -52,6 +52,8 @@ export interface DelegationPill {
   execMode?: string | null
   effort?: string | null
   modelUsed?: string | null
+  modelProvider?: string | null
+  modelSource?: string | null
   contextPreset?: string | null
   failoverNote?: string | null
   reviewVerdict?: string | null
@@ -149,6 +151,8 @@ export interface ThreadJob {
   agentLabel?: string
   vendor?: string
   modelUsed?: string | null
+  modelProvider?: string | null
+  modelSource?: string | null
   execMode?: string | null
   effort?: string | null
   status: 'running' | 'done' | 'failed' | 'cancelled' | string
@@ -216,6 +220,8 @@ export interface StepDetailData {
   agentId: string
   agentLabel: string
   modelUsed?: string | null
+  modelProvider?: string | null
+  modelSource?: string | null
   status: string
   command: string
   output: string
@@ -276,11 +282,20 @@ export interface SupervisorSnapshot {
   worktrees?: any[]
   projects?: any[]
   policy?: any
-  agentModels?: Record<string, string[]>
+  agentModels?: Record<string, Array<string | ModelOption>>
   cliCapabilities?: Record<string, any>
   contextPresets?: Record<string, { id: string; label: string }>
   experience?: any
   circuitBreaker?: { tripped?: boolean; reason?: string | null }
+}
+
+export interface ModelOption {
+  id: string
+  label?: string
+  isDefault?: boolean
+  provider?: string
+  model?: string
+  efforts?: string[]
 }
 
 export interface LogSearchMatch {
@@ -294,6 +309,8 @@ export interface LogSearchMatch {
   agentLabel: string
   vendor?: string
   modelUsed?: string | null
+  modelProvider?: string | null
+  modelSource?: string | null
   status: string
   source: string
   lineNo: number
@@ -317,6 +334,8 @@ export interface LivePillPatch {
   execMode?: string | null
   effort?: string | null
   modelUsed?: string | null
+  modelProvider?: string | null
+  modelSource?: string | null
   failoverNote?: string | null
   progressTail?: string
   traceEvents?: TraceEvent[]

@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 
 import {
   buildHeadlessCommandSpec,
@@ -49,7 +50,7 @@ test('buildHeadlessCommandSpec maps all 12 CLI agents with full-auto YOLO flags'
     { agent: { orcaAgent: 'pi', model: 'stepfun/step-3.5' }, cmd: 'pi', mustInclude: ['-p', '--model', 'stepfun/step-3.5', 'check repo'], stdin: false },
     { agent: { orcaAgent: 'omp', model: 'doubao/seed-2.0' }, cmd: 'omp', mustInclude: ['-p', '--model', 'doubao/seed-2.0', 'check repo'], stdin: false },
     { agent: { orcaAgent: 'zcode' }, cmd: 'zcode', mustInclude: ['-p', 'check repo', '--mode', 'yolo', '--cwd', cwd], stdin: false },
-    { agent: { orcaAgent: 'dsh' }, cmd: 'dsh', mustInclude: ['headless', 'check repo'], stdin: false },
+    { agent: { orcaAgent: 'dsh' }, cmd: 'dsh', mustInclude: ['headless', '--json', 'check repo'], stdin: false },
     { agent: { orcaAgent: 'grok' }, cmd: 'grok', mustInclude: ['-p', 'check repo', '--always-approve'], stdin: false },
     { agent: { orcaAgent: 'qwen-code' }, cmd: 'qwen', mustInclude: ['-p', 'check repo', '--yolo'], stdin: false },
     { agent: { orcaAgent: 'mimo-code' }, cmd: 'mimo', mustInclude: ['run', '--yolo', '--dir', cwd, 'check repo'], stdin: false },
@@ -117,6 +118,59 @@ test('runHeadlessWorker captures codex -o output file and streams progress', asy
   // Temp file must be cleaned up
   const outIdx = capturedArgs.indexOf('-o')
   assert.equal(fs.existsSync(capturedArgs[outIdx + 1]), false)
+})
+
+test('runHeadlessWorker reads DSH NDJSON and reports the durable provider/model actually used', async () => {
+  const dshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cond-dsh-headless-'))
+  const cwd = '/tmp/conductor-dsh-headless'
+  const previousDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHome
+  try {
+    fs.mkdirSync(cwd, { recursive: true })
+    const sessionDir = path.join(dshHome, 'sessions', '--tmp-conductor-dsh-headless--', 'session-headless-runtime')
+    fs.mkdirSync(sessionDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(sessionDir, 'session.v4.jsonl.zstd'),
+      zlib.zstdCompressSync(Buffer.from(`${JSON.stringify({
+        type: 'request/context',
+        data: { provider: 'deepseek-official', model: 'deepseek-v4-pro', contextWindow: 128000 }
+      })}\n`))
+    )
+    const progress = []
+    const res = await runHeadlessWorker({
+      agent: { id: 'dsh', label: 'DeepSeek Harness', orcaAgent: 'dsh' },
+      prompt: 'check repo',
+      cwd,
+      onProgress: (event) => progress.push(event),
+      spawnImpl: (_cmd, args) => {
+        assert.ok(args.includes('--json'))
+        assert.ok(!args.includes('--model'))
+        const child = makeMockChild()
+        queueMicrotask(() => {
+          child.stdout.emit('data', `${JSON.stringify({ type: 'session', sessionId: 'session-headless-runtime' })}\n`)
+          child.stdout.emit('data', `${JSON.stringify({ type: 'text', text: 'Working through the repository.' })}\n`)
+          child.stdout.emit('data', `${JSON.stringify({ type: 'final', text: 'Repository check complete.' })}\n`)
+          child.emit('close', 0)
+        })
+        return child
+      }
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.output, 'Repository check complete.')
+    assert.deepEqual(res.runtimeModel, {
+      provider: 'deepseek-official',
+      model: 'deepseek-v4-pro',
+      source: 'dsh-session',
+      sessionId: 'session-headless-runtime'
+    })
+    assert.ok(progress.some((event) => String(event.tail || '').includes('已完成输出，正在整理结果')))
+    assert.ok(progress.every((event) => !String(event.tail || '').includes('{"type":')))
+  } finally {
+    if (previousDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousDshHome
+    fs.rmSync(dshHome, { recursive: true, force: true })
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
 })
 
 test('runHeadlessWorker strips DEEPSEEK_API_KEY for pi and omp', async () => {

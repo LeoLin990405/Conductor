@@ -252,6 +252,8 @@ export function backfillThreadEventsIfNeeded(thread, baseDir = DEFAULT_THREADS_B
           agentLabel: d.agentLabel || d.agentId || '',
           vendor: d.vendor || '',
           modelUsed: d.modelUsed || null,
+          modelProvider: d.modelProvider || null,
+          modelSource: d.modelSource || null,
           execMode: d.execMode || null,
           effort: d.effort || null,
           elapsedMs: Number(d.elapsedMs || 0),
@@ -648,7 +650,7 @@ export function buildEventCheckpointContext({
     for (const ev of completed) {
       const p = ev.payload || {}
       const sec = p.elapsedMs ? `${Math.round(p.elapsedMs / 1000)}s` : ''
-      const who = [p.agentLabel || p.agentId, p.modelUsed].filter(Boolean).join('/')
+      const who = [p.agentLabel || p.agentId, [p.modelProvider, p.modelUsed].filter(Boolean).join('/') || p.modelUsed].filter(Boolean).join('/')
       const files =
         Array.isArray(p.changedFiles) && p.changedFiles.length > 0
           ? ` | files: ${p.changedFiles.slice(0, 5).map((f) => f.path || f).join(', ')}`
@@ -699,7 +701,7 @@ export function upsertMemoryLedgerEntry({ memoryFile, entry, maxEntries = 16 } =
   try {
     fs.mkdirSync(path.dirname(memoryFile), { recursive: true, mode: 0o700 })
     const existing = fs.existsSync(memoryFile) ? fs.readFileSync(memoryFile, 'utf8') : ''
-    const who = [entry.agentLabel || entry.agentId, entry.modelUsed].filter(Boolean).join('/')
+    const who = [entry.agentLabel || entry.agentId, [entry.modelProvider, entry.modelUsed].filter(Boolean).join('/') || entry.modelUsed].filter(Boolean).join('/')
     const sec = entry.elapsedMs ? `${Math.round(entry.elapsedMs / 1000)}s` : ''
     const repo = entry.worktreeName ? `[${entry.worktreeName}] ` : ''
     const files =
@@ -855,4 +857,76 @@ export function writeStepDigest({
   } catch {
     return null
   }
+}
+
+/**
+ * Safely prune orphaned, empty/smoke-test thread workspace directories left behind under
+ * `~/.conductor/threads/` that are no longer referenced by `super-threads.json`.
+ * Strict safety gates:
+ *   1. Directory name is NOT in `activeThreadIds`
+ *   2. Older than `minAgeMs` (default 10 min) so in-flight threads are never touched
+ *   3. `events.jsonl` has at most `maxEvents` (default 3) lines
+ *   4. `memory.md` is missing or <= 32 bytes
+ *   5. `scratch/` contains ZERO user artifacts (ignoring `roster.json` and `.sa-meta-*`)
+ */
+export function pruneOrphanThreadDirs(
+  activeThreadIds,
+  threadsBaseDir = DEFAULT_THREADS_DIR,
+  { minAgeMs = 10 * 60 * 1000, maxEvents = 3, now = Date.now() } = {}
+) {
+  const removed = []
+  if (!threadsBaseDir || !fs.existsSync(threadsBaseDir)) {
+    return { ok: true, removed }
+  }
+  const activeSet = activeThreadIds instanceof Set ? activeThreadIds : new Set(activeThreadIds || [])
+  try {
+    const entries = fs.readdirSync(threadsBaseDir, { withFileTypes: true })
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.isSymbolicLink()) continue
+      const name = ent.name
+      if (activeSet.has(name) || name.startsWith('.')) continue
+      const dir = path.join(threadsBaseDir, name)
+      try {
+        const st = fs.lstatSync(dir)
+        if (st.isSymbolicLink() || !st.isDirectory()) continue
+        let latestMtime = st.mtimeMs || 0
+        const evPath = path.join(dir, 'events.jsonl')
+        if (fs.existsSync(evPath)) {
+          const evStat = fs.statSync(evPath)
+          latestMtime = Math.max(latestMtime, evStat.mtimeMs || 0)
+          if (evStat.size > 16384) continue
+          const lineCount = fs
+            .readFileSync(evPath, 'utf8')
+            .split(/\r?\n/)
+            .filter((l) => l.trim().length > 0).length
+          if (lineCount > maxEvents) continue
+        }
+        const memPath = path.join(dir, 'memory.md')
+        if (fs.existsSync(memPath)) {
+          const memStat = fs.statSync(memPath)
+          latestMtime = Math.max(latestMtime, memStat.mtimeMs || 0)
+          if (memStat.size > 32) continue
+        }
+        const scratchDir = path.join(dir, 'scratch')
+        let hasUserScratch = false
+        if (fs.existsSync(scratchDir)) {
+          const sEntries = fs.readdirSync(scratchDir, { withFileTypes: true })
+          for (const se of sEntries) {
+            if (/^(?:roster\.json|\.sa-meta-|\.)/i.test(se.name)) continue
+            hasUserScratch = true
+            break
+          }
+        }
+        if (hasUserScratch) continue
+        if (now - latestMtime < minAgeMs) continue
+        fs.rmSync(dir, { recursive: true, force: true })
+        removed.push(name)
+      } catch {
+        // fail-open per directory
+      }
+    }
+  } catch {
+    return { ok: false, removed }
+  }
+  return { ok: true, removed }
 }

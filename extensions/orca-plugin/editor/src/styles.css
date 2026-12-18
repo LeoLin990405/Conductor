@@ -557,6 +557,7 @@
 .fd-wakeup-chip {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 1px 8px;
   border-radius: 999px;
   border: 1px solid var(--line-1);
@@ -564,9 +565,27 @@
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  max-width: 360px;
+  max-width: min(460px, 100%);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.fd-wakeup-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fd-wakeup-meta {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.9;
+}
+.fd-wakeup-time {
+  flex-shrink: 0;
   white-space: nowrap;
 }
 .fd-wakeup-chip.tone-ok { border-color: var(--ok-border); background: var(--ok-soft); color: var(--ok); }
@@ -660,6 +679,7 @@
 }
 .fd-chip-meta.tone-accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
 .fd-chip-meta.tone-warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
+.fd-model-provider { color: var(--ink-3); }
 
 .fd-chip-time { font-size: 11px; color: var(--ink-3); }
 .fd-task-chip-tail {

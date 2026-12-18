@@ -20,6 +20,7 @@ import {
   deleteScratchArtifact,
   inspectScratchDirectory,
   listScratchArtifacts,
+  pruneOrphanThreadDirs,
   readScratchArtifact,
   readThreadEvents,
   upsertMemoryLedgerEntry,
@@ -67,6 +68,7 @@ import {
   runHeadlessWorker
 } from './headless-runner.mjs'
 import { getAgentCostProfile, probeDecisionEndpoint, runDecisionModel } from './decision-model.mjs'
+import { formatModelIdentity, parseModelIdentity } from './model-identity.mjs'
 import {
   DEFAULT_DATASET_PATH,
   DEFAULT_EXPERIENCE_PATH,
@@ -116,7 +118,7 @@ export const DEFAULT_THREADS_PATH = path.join(os.homedir(), '.conductor', 'super
 const DEFAULT_BRIDGE_BASE = 'http://127.0.0.1:8093/deepseek/v1/chat/completions'
 
 export const SUPERVISOR_BRAINS = [
-  { id: 'deepseek-flash', label: 'DeepSeek-1214 (快·省)', kind: 'deepseek-http', model: DEEPSEEK_PLANNER_MODEL },
+  { id: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (快·省)', kind: 'deepseek-http', model: DEEPSEEK_PLANNER_MODEL },
   { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro (强推理)', kind: 'deepseek-http', model: DEEPSEEK_FALLBACK_MODEL },
   { id: 'claude', label: 'Claude 主管', kind: 'headless-brain', orcaAgent: 'claude' },
   { id: 'codex', label: 'Codex 主管', kind: 'headless-brain', orcaAgent: 'codex' }
@@ -275,27 +277,149 @@ function loadThreadsSync(storePath) {
   return []
 }
 
-function compactThreadsForDisk(threads) {
+export function compactThreadsForDisk(threads) {
   return threads.slice(0, 30).map((t) => {
     if (!t || !Array.isArray(t.messages)) return t
     return {
       ...t,
       messages: t.messages.map((m) => {
-        if (!m || !Array.isArray(m.delegations) || m.delegations.length === 0) return m
-        return {
-          ...m,
-          delegations: m.delegations.map((d) => {
+        if (!m || typeof m !== 'object') return m
+        const isSettled = !['thinking', 'delegating', 'synthesizing'].includes(String(m.status || ''))
+        let nextMsg = m
+        // Slim recalledMemories on settled messages (drops large bodies/raw payloads that bloat super-threads.json ~40%)
+        if (isSettled && Array.isArray(m.recalledMemories) && m.recalledMemories.length > 0) {
+          const slimMemories = m.recalledMemories.slice(0, 6).map((rm) => {
+            if (!rm || typeof rm !== 'object') return rm
+            const rawSnippet = String(rm.snippet || rm.excerpt || rm.summary || rm.body || rm.content || '').trim()
+            return {
+              ...(rm.id ? { id: rm.id } : {}),
+              ...(rm.title ? { title: String(rm.title).slice(0, 120) } : {}),
+              ...(rm.type ? { type: rm.type } : {}),
+              ...(rm.scope ? { scope: rm.scope } : {}),
+              ...(rm.score !== undefined ? { score: rm.score } : {}),
+              ...(rawSnippet ? { snippet: rawSnippet.slice(0, 140) } : {})
+            }
+          })
+          nextMsg = { ...nextMsg, recalledMemories: slimMemories }
+        }
+        if (Array.isArray(m.delegations) && m.delegations.length > 0) {
+          const nextDelegations = m.delegations.map((d) => {
             if (!d || d.status === 'working') return d
+            let nextD = d
             // When full log is already persisted on disk, keep a crisp 1200-char inline preview in super-threads.json
             if (d.logPath && typeof d.output === 'string' && d.output.length > 1200) {
-              return { ...d, output: d.output.slice(0, 1200) }
+              nextD = { ...nextD, output: d.output.slice(0, 1200) }
             }
-            return d
+            if (Array.isArray(nextD.traceEvents) && nextD.traceEvents.length > 30) {
+              nextD = { ...nextD, traceEvents: nextD.traceEvents.slice(-30) }
+            }
+            return nextD
           })
+          nextMsg = { ...nextMsg, delegations: nextDelegations }
         }
+        return nextMsg
       })
     }
   })
+}
+
+const SCRATCH_ONLY_READONLY_RE =
+  /(?:只读|不改仓库|不修改仓库|禁止修改仓库|不得修改[^\n]{0,12}仓库|不改[^\n]{0,10}代码|不碰[^\n]{0,10}仓库|仅写[^\n]{0,16}scratch|只写[^\n]{0,16}scratch|落盘到[^\n]{0,20}(?:scratch|\$SA_SCRATCH_DIR))/i
+const REPO_WRITE_INTENT_RE = /(?:修改[^\n]{0,10}源码|改动[^\n]{0,10}代码|git\s+commit|提交代码|实现[^\n]{0,14}并跑测试)/i
+const SCRATCH_FILE_TARGET_RE =
+  /(?:\$SA_SCRATCH_DIR|\$\{SA_SCRATCH_DIR\}|\/\.conductor\/threads\/[^/\s"']+\/scratch|\bscratch)\/([a-zA-Z0-9._-]+\.(?:md|markdown|txt|json|ya?ml|patch|diff|py|js|mjs|ts|tsx|sh))/gi
+
+/**
+ * Analyze a parallel dispatch batch to:
+ *   1. Identify true repo-modifying `build` workers (skipping wasteful git worktree clones for
+ *      scratch-only writers that explicitly declare the repo read-only).
+ *   2. Detect same-scratch-file write collisions across concurrent workers (e.g. two parallel
+ *      workers targeting `$SA_SCRATCH_DIR/step4-plan.md`) so colliding writers are serialized in
+ *      order while disjoint workers remain fully parallel.
+ */
+export function analyzeParallelBatchPlan(batchEntries = []) {
+  const repoBuildEntries = []
+  const scratchOnlyEntries = []
+  const writersByScratchFile = new Map()
+
+  for (const entry of batchEntries || []) {
+    if (!entry?.meta?.isWorker) continue
+    const cmd = String(entry?.act?.command || '')
+    const sp = parseSaWorkerCommandSpec(cmd)
+    if (!sp) continue
+    const isReadOnlyRole = ['research', 'review'].includes(sp.role) || sp.mode === 'plan'
+
+    // Extract explicit scratch file targets (`--output-file` or scratch/<file> references in command)
+    const targetFiles = new Set()
+    if (sp.outputFile) {
+      const base = path.basename(String(sp.outputFile).trim())
+      if (base && !base.startsWith('.')) targetFiles.add(base.toLowerCase())
+    }
+    let m
+    SCRATCH_FILE_TARGET_RE.lastIndex = 0
+    while ((m = SCRATCH_FILE_TARGET_RE.exec(cmd)) !== null) {
+      if (m[1]) targetFiles.add(m[1].toLowerCase())
+    }
+
+    const isScratchOnlyWriter =
+      !isReadOnlyRole &&
+      targetFiles.size > 0 &&
+      SCRATCH_ONLY_READONLY_RE.test(cmd) &&
+      !REPO_WRITE_INTENT_RE.test(cmd)
+
+    if (!isReadOnlyRole) {
+      if (isScratchOnlyWriter) {
+        scratchOnlyEntries.push(entry)
+      } else {
+        repoBuildEntries.push(entry)
+      }
+    }
+
+    // Track scratch writers (either build mode or explicit --output-file) for same-file collision detection
+    const isScratchWriter = (!isReadOnlyRole || Boolean(sp.outputFile)) && targetFiles.size > 0
+    if (isScratchWriter) {
+      for (const fname of targetFiles) {
+        if (!writersByScratchFile.has(fname)) writersByScratchFile.set(fname, [])
+        writersByScratchFile.get(fname).push(entry)
+      }
+    }
+  }
+
+  const conflictingFiles = new Map()
+  for (const [fname, list] of writersByScratchFile.entries()) {
+    if (list.length >= 2) {
+      conflictingFiles.set(fname, list)
+    }
+  }
+
+  return {
+    repoBuildEntries,
+    scratchOnlyEntries,
+    conflictingFiles
+  }
+}
+
+export function formatCleanWakeupWorkerLabel(agentLabel, agentId, modelUsed) {
+  const cleanAgent = String(agentLabel || agentId || 'worker').trim()
+  const cleanModel = formatModelIdentity(modelUsed)
+    .replace(/[·•\s]*默认$/u, '')
+    .trim()
+  if (!cleanModel) return cleanAgent
+  if (cleanAgent.toLowerCase() === cleanModel.toLowerCase()) return cleanAgent
+  return `${cleanAgent} · ${cleanModel}`
+}
+
+export function buildWakeupJobExcerpt(pill, maxChars = 360) {
+  const raw = extractReadableOutput(String(pill?.output || pill?.progressTail || pill?.error || '')).trim()
+  if (!raw) return ''
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('[sa-worker]') && !l.startsWith('{"type":'))
+    .slice(0, 5)
+  const joined = lines.join('\n').trim()
+  if (!joined) return ''
+  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined
 }
 
 function saveThreadsSync(threads, storePath) {
@@ -834,6 +958,8 @@ function slimDelegationForTransport(d, { isRecentMsg = false } = {}) {
   if (d.execMode) out.execMode = d.execMode
   if (d.effort) out.effort = d.effort
   if (d.modelUsed) out.modelUsed = d.modelUsed
+  if (d.modelProvider) out.modelProvider = d.modelProvider
+  if (d.modelSource) out.modelSource = d.modelSource
   if (d.contextPreset && d.contextPreset !== 'auto') out.contextPreset = d.contextPreset
   if (d.reviewVerdict) out.reviewVerdict = d.reviewVerdict
   if (d.failoverNote) out.failoverNote = String(d.failoverNote).slice(0, 180)
@@ -1069,12 +1195,19 @@ export function createSupervisorChatManager({
   for (const th of threads) {
     backfillThreadEventsIfNeeded(th, threadsBaseDir)
   }
+  try {
+    pruneOrphanThreadDirs(new Set(threads.map((t) => t.id)), threadsBaseDir)
+  } catch {
+    // non-fatal startup housekeeping
+  }
   const activeAborts = new Map() // threadId -> AbortController (active Brain turn)
   const activeJobs = new Map() // jobId -> Async Background Job record
   const threadTurnChains = new Map() // threadId -> Promise FIFO serializer for Brain turns
   const consecutiveWakeupsByThread = new Map() // threadId -> count of consecutive auto-wakeups without user input
+  const consecutiveFailedWakeupsByThread = new Map() // threadId -> consecutive failed wakeups (always capped at 3)
   const recentInfraFailures = new Map() // agentId -> { count, lastTs, reason }
-  const MAX_CONSECUTIVE_AUTO_WAKEUPS = 5
+  const DEFAULT_MAX_CONSECUTIVE_AUTO_WAKEUPS = 5
+  const MAX_CONSECUTIVE_FAILED_WAKEUPS = 3
   const INFRA_COOLDOWN_WINDOW_MS = 10 * 60 * 1000
 
   function recordInfraCooldown(agentId, reason = '') {
@@ -1183,6 +1316,8 @@ export function createSupervisorChatManager({
       agentLabel: p.agentLabel || p.agentId || 'sa-worker',
       vendor: p.vendor || '',
       modelUsed: p.modelUsed || job.act?._resolvedModel || null,
+      modelProvider: p.modelProvider || null,
+      modelSource: p.modelSource || null,
       execMode: p.execMode || null,
       effort: p.effort || null,
       status: job.status,
@@ -1242,6 +1377,8 @@ export function createSupervisorChatManager({
           traceCount: Array.isArray(d.traceEvents) ? d.traceEvents.length : 0
         }
         if (d.modelUsed) jobEntry.modelUsed = d.modelUsed
+        if (d.modelProvider) jobEntry.modelProvider = d.modelProvider
+        if (d.modelSource) jobEntry.modelSource = d.modelSource
         if (d.execMode) jobEntry.execMode = d.execMode
         if (d.effort) jobEntry.effort = d.effort
         if (d.finishedAt) jobEntry.finishedAt = d.finishedAt
@@ -1405,7 +1542,7 @@ export function createSupervisorChatManager({
         wakeupJobId: job.id,
         wakeupJobTitle: p.title || '后台任务',
         wakeupJobStatus: job.status,
-        wakeupWorkerLabel: [p.agentLabel || p.agentId || 'worker', p.modelUsed].filter(Boolean).join(' · '),
+        wakeupWorkerLabel: formatCleanWakeupWorkerLabel(p.agentLabel || p.agentId || 'worker', p.agentId, p.modelUsed),
         wakeupElapsedSec: sec,
         worktreePath: job.worktreeInfo?.path || th.worktreePath || null,
         worktreeName: job.worktreeInfo?.displayName || th.worktreeName || '',
@@ -1432,12 +1569,44 @@ export function createSupervisorChatManager({
       return
     }
 
-    // 3. Consecutive Auto-Wakeup Circuit Breaker: stop runaway retry storms after 5 back-to-back
-    // automatic wakeups with no user turn in between, asking the user to confirm continuing.
+    // 3. Consecutive Auto-Wakeup Circuit Breaker:
+    // Respect user-configurable `policy.maxConsecutiveAutoWakeups` (0 = unlimited for healthy runs)
+    // and per-thread `unlimitedAutoWakeups`, while always enforcing a 3-strike failure-only safety cap.
+    const livePolicy = superAgent?.getSnapshot?.()?.policy || {}
+    const configuredLimit =
+      th.unlimitedAutoWakeups === true
+        ? 0
+        : livePolicy?.maxConsecutiveAutoWakeups !== undefined
+          ? Number(livePolicy.maxConsecutiveAutoWakeups)
+          : DEFAULT_MAX_CONSECUTIVE_AUTO_WAKEUPS
     const wakeCount = (consecutiveWakeupsByThread.get(th.id) || 0) + 1
     consecutiveWakeupsByThread.set(th.id, wakeCount)
-    if (wakeCount > MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+    const failCount = job.status === 'done' ? 0 : (consecutiveFailedWakeupsByThread.get(th.id) || 0) + 1
+    consecutiveFailedWakeupsByThread.set(th.id, failCount)
+
+    const hitFailureCap = failCount >= MAX_CONSECUTIVE_FAILED_WAKEUPS
+    const hitHealthyCap = configuredLimit > 0 && wakeCount > configuredLimit
+    if (hitFailureCap || hitHealthyCap) {
       const now = Date.now()
+      const statusZh = job.status === 'done' ? '已完成' : '执行失败'
+      const workerLabel = formatCleanWakeupWorkerLabel(p.agentLabel, p.agentId, p.modelUsed)
+      const excerpt = buildWakeupJobExcerpt(p, 360)
+      const nextBatch = configuredLimit > 0 ? configuredLimit : DEFAULT_MAX_CONSECUTIVE_AUTO_WAKEUPS
+      const breakerQuestion = hitFailureCap
+        ? `后台任务已连续失败 ${failCount} 轮，是否继续自动推进下一阶段？`
+        : `连续自动推进已达 ${configuredLimit} 轮上限，是否继续自动推进下一阶段？`
+      const contextLines = [
+        `最新任务：${p.title || job.id}（${workerLabel}，${sec}s，${statusZh}）`,
+        p.outputFilePath ? `产物文件：${path.basename(p.outputFilePath)}` : null,
+        excerpt ? `输出摘要：\n${excerpt}` : null
+      ].filter(Boolean)
+      const bodyLines = [
+        hitFailureCap
+          ? `后台任务已连续失败 ${failCount} 轮（最新：**${p.title || job.id}**，${sec}s，${statusZh}）。为防止连环空转，已自动熔断暂停。`
+          : `已连续自动唤醒推进 ${configuredLimit} 轮（最新完成：**${p.title || job.id}**，${sec}s，${statusZh}）。为防止连环空转，已自动熔断暂停，请确认是否继续推进。`,
+        p.outputFilePath ? `- 产物落盘：\`${p.outputFilePath}\`` : null,
+        excerpt ? `\n> ${excerpt.replace(/\n/g, '\n> ')}` : null
+      ].filter(Boolean)
       const pauseMsg = {
         id: `m_a_${now.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
         role: 'assistant',
@@ -1447,16 +1616,20 @@ export function createSupervisorChatManager({
         wakeupJobId: job.id,
         wakeupJobTitle: p.title || '后台任务',
         wakeupJobStatus: job.status,
-        wakeupWorkerLabel: [p.agentLabel || p.agentId || 'worker', p.modelUsed].filter(Boolean).join(' · '),
+        wakeupWorkerLabel: workerLabel,
         wakeupElapsedSec: sec,
         worktreePath: job.worktreeInfo?.path || th.worktreePath || null,
         worktreeName: job.worktreeInfo?.displayName || th.worktreeName || '',
         intro: '',
-        content: `已连续自动唤醒推进 ${MAX_CONSECUTIVE_AUTO_WAKEUPS} 轮（最新完成：**${p.title || job.id}**，${sec}s）。为防止连环空转，已自动熔断暂停，请确认是否继续推进。`,
+        content: bodyLines.join('\n'),
         attention: {
-          question: `连续自动推进已达 ${MAX_CONSECUTIVE_AUTO_WAKEUPS} 轮上限，是否继续自动推进下一阶段？`,
-          options: ['继续推进下一步', '先停下来，我先复核当前产物'],
-          context: `最新完成任务：${p.title || job.id}（${p.agentLabel || p.agentId || 'worker'}，${sec}s，status=${job.status}）`,
+          question: breakerQuestion,
+          options: [
+            `继续推进（再放行 ${nextBatch} 轮）`,
+            '本次任务改为不限轮次自动推进',
+            '先停下来，我先复核当前产物'
+          ],
+          context: contextLines.join('\n'),
           askedAt: now,
           answeredAt: null,
           answer: null
@@ -1475,7 +1648,7 @@ export function createSupervisorChatManager({
         worktreePath: pauseMsg.worktreePath,
         worktreeName: pauseMsg.worktreeName,
         type: 'attention.asked',
-        payload: { question: pauseMsg.attention.question, breaker: true, wakeCount }
+        payload: { question: pauseMsg.attention.question, breaker: true, wakeCount, failCount, configuredLimit }
       })
       persistAndNotify()
       return
@@ -1512,7 +1685,7 @@ export function createSupervisorChatManager({
       const wakeupPrompt = [
         `[ASYNC_JOB_COMPLETED jobId=${job.id} status=${job.status} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
         `Title: ${p.title || '后台任务'}`,
-        `Worker: ${p.agentLabel || p.agentId || 'worker'}${p.modelUsed ? ` / ${p.modelUsed}` : ''}`,
+        `Worker: ${p.agentLabel || p.agentId || 'worker'}${p.modelUsed ? ` / ${formatModelIdentity(p.modelUsed)}` : ''}`,
         `Changed files: ${filesTxt}`,
         p.outputFilePath ? `Saved output file: ${p.outputFilePath}` : null,
         p.digestPath ? `Digest file: ${p.digestPath}` : null,
@@ -1534,7 +1707,7 @@ export function createSupervisorChatManager({
         wakeupJobId: job.id,
         wakeupJobTitle: p.title || '后台任务',
         wakeupJobStatus: job.status,
-        wakeupWorkerLabel: [p.agentLabel || p.agentId || 'worker', p.modelUsed].filter(Boolean).join(' · '),
+        wakeupWorkerLabel: formatCleanWakeupWorkerLabel(p.agentLabel, p.agentId, p.modelUsed),
         wakeupElapsedSec: sec,
         brainId: brain.id,
         brainLabel: brain.label,
@@ -1777,6 +1950,8 @@ export function createSupervisorChatManager({
       agentId: foundPill.agentId || '',
       agentLabel: foundPill.agentLabel || '',
       modelUsed: foundPill.modelUsed || null,
+      modelProvider: foundPill.modelProvider || null,
+      modelSource: foundPill.modelSource || null,
       status: foundPill.status,
       command: String(foundPill.command || ''),
       output: fullOutput,
@@ -1913,6 +2088,8 @@ export function createSupervisorChatManager({
               agentLabel: d.agentLabel || d.agentId || '',
               vendor: d.vendor || '',
               modelUsed: d.modelUsed || null,
+              modelProvider: d.modelProvider || null,
+              modelSource: d.modelSource || null,
               status: d.status || 'done',
               source: hit.source,
               lineNo: hit.lineNo,
@@ -2181,6 +2358,8 @@ export function createSupervisorChatManager({
               execMode: d.execMode || null,
               effort: d.effort || null,
               modelUsed: d.modelUsed || null,
+              modelProvider: d.modelProvider || null,
+              modelSource: d.modelSource || null,
               startedAt: d.startedAt || m.createdAt || nowMs,
               timeoutSec: d.timeoutSec || null,
               maxSec: d.maxSec || null,
@@ -2574,7 +2753,7 @@ export function createSupervisorChatManager({
           const jobLines = liveJobs.map((j) => {
             const s = serializeJobSummary(j)
             const sec = Math.round(s.elapsedMs / 1000)
-            const mod = s.modelUsed ? `/${s.modelUsed}` : ''
+            const mod = s.modelUsed ? `/${formatModelIdentity(s.modelUsed)}` : ''
             const procs = s.procCount > 1 ? ` · ${s.procCount} procs` : ''
             const tail = s.progressTail ? ` | tail: ${s.progressTail.slice(-120)}` : ''
             return `- [${s.jobId}] "${s.title}" (${s.agentLabel}${mod}, running ${sec}s${procs})${tail}`
@@ -3311,16 +3490,14 @@ export function createSupervisorChatManager({
           assistantMsg.status = 'delegating'
           persistAndNotify()
 
-          // Strategy B (Strong Isolation): when a single step dispatches >=2 parallel `build` workers
-          // on a clean git repo, automatically isolate each parallel writer in a temporary git worktree
-          // so concurrent edits & unit tests never collide or lock `.git/index.lock`.
-          const parallelBuildEntries = batchEntries.filter((e) => {
-            if (!e.meta.isWorker) return false
-            const sp = parseSaWorkerCommandSpec(e.act.command)
-            if (!sp) return false
-            const isReadOnlyRole = ['research', 'review'].includes(sp.role) || sp.mode === 'plan'
-            return !isReadOnlyRole
-          })
+          // Strategy B (Strong Isolation + Same-Scratch-File Serialization):
+          //   1. Skip cloning temporary git worktrees for scratch-only tasks (explicitly repo read-only).
+          //   2. When >=2 parallel repo-modifying `build` workers target a clean git repo, isolate each
+          //      writer in a temp git worktree so concurrent edits & unit tests never collide.
+          //   3. When >=2 concurrent workers target the exact same `$SA_SCRATCH_DIR/<file>`, serialize
+          //      ONLY the colliding writers sequentially while disjoint tasks keep running in parallel.
+          const batchPlan = analyzeParallelBatchPlan(batchEntries)
+          const parallelBuildEntries = batchPlan.repoBuildEntries
           const shouldIsolateBatch =
             livePolicy.isolateParallelWorktrees !== false &&
             parallelBuildEntries.length >= 2 &&
@@ -3356,15 +3533,84 @@ export function createSupervisorChatManager({
             }
           }
 
+          // Wire lightweight per-file serialization gates when two parallel writers target the same scratch file
+          if (batchPlan.conflictingFiles.size > 0) {
+            const fileChains = new Map()
+            for (const [fname, entries] of batchPlan.conflictingFiles.entries()) {
+              recordThreadEvent(thread.id, {
+                turnId: assistantMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: 'step.serialized',
+                payload: {
+                  reason: 'same_scratch_file',
+                  file: fname,
+                  pillKeys: entries.map((e) => e.pill.key)
+                }
+              })
+              for (const entry of entries) {
+                const prev = fileChains.get(fname) || Promise.resolve()
+                let releaseFn = null
+                const gatePromise = new Promise((resolve) => {
+                  releaseFn = resolve
+                })
+                fileChains.set(fname, prev.then(() => gatePromise))
+                if (!Array.isArray(entry.scratchWaitGates)) entry.scratchWaitGates = []
+                if (!Array.isArray(entry.scratchReleaseGates)) entry.scratchReleaseGates = []
+                entry.scratchWaitGates.push({ file: fname, promise: prev })
+                entry.scratchReleaseGates.push(releaseFn)
+              }
+            }
+          }
+
           const mergeQueue = { chain: Promise.resolve() }
-          const runOneEntry = async ({ act, idx, meta, pill, isolatedWorktree = null, jobSignal = signal, onExtender = null }) => {
+          const runOneEntry = async ({
+            act,
+            idx,
+            meta,
+            pill,
+            isolatedWorktree = null,
+            scratchWaitGates = [],
+            scratchReleaseGates = [],
+            jobSignal = signal,
+            onExtender = null
+          }) => {
+            if (Array.isArray(scratchWaitGates) && scratchWaitGates.length > 0) {
+              const waitFiles = scratchWaitGates.map((g) => g.file).join(', ')
+              pill.progressTail = `等待同文件写入队列释放（${waitFiles}）…`
+              persistAndNotify()
+              await Promise.all(scratchWaitGates.map((g) => g.promise.catch(() => {})))
+              if (jobSignal?.aborted) {
+                for (const rel of scratchReleaseGates || []) {
+                  try { rel() } catch {}
+                }
+                return { act, idx, pill, res: { ok: false, cancelled: true, exitCode: -1, error: '已取消', output: '' } }
+              }
+            }
+            const releaseAllScratchGates = () => {
+              for (const rel of scratchReleaseGates || []) {
+                try { rel() } catch {}
+              }
+            }
+            try {
             const effectiveCwd = isolatedWorktree?.worktreePath || worktreeInfo.path
             const applyWorkerMeta = (wm) => {
               if (!wm) return false
               let changed = false
-              if (wm.agentId && pill.agentId !== wm.agentId) {
+              const agentChanged = Boolean(wm.agentId && pill.agentId !== wm.agentId)
+              if (agentChanged) {
                 pill.agentId = wm.agentId
                 changed = true
+                // A failover target has no identity until it reports one; never carry
+                // the failed vendor's model/provider into the backup worker's status.
+                if (!wm.modelUsed) {
+                  if (pill.modelUsed) changed = true
+                  if (pill.modelProvider) changed = true
+                  if (pill.modelSource) changed = true
+                  pill.modelUsed = null
+                  pill.modelProvider = null
+                  pill.modelSource = null
+                }
               }
               if (wm.agentLabel && pill.agentLabel !== wm.agentLabel) {
                 pill.agentLabel = wm.agentLabel
@@ -3384,6 +3630,14 @@ export function createSupervisorChatManager({
               }
               if (wm.modelUsed !== undefined && wm.modelUsed !== null && pill.modelUsed !== wm.modelUsed) {
                 pill.modelUsed = wm.modelUsed
+                changed = true
+              }
+              if (wm.modelProvider !== undefined && (wm.modelProvider || null) !== (pill.modelProvider || null)) {
+                pill.modelProvider = wm.modelProvider || null
+                changed = true
+              }
+              if (wm.modelSource !== undefined && (wm.modelSource || null) !== (pill.modelSource || null)) {
+                pill.modelSource = wm.modelSource || null
                 changed = true
               }
               if (wm.contextPreset && pill.contextPreset !== wm.contextPreset) {
@@ -3429,7 +3683,22 @@ export function createSupervisorChatManager({
                 },
                 onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, procCount, workerMeta }) => {
                   // Only stamp worker identity onto actual `sa-worker` pills — never let `shell cat step.log` hijack pill metadata
-                  const metaChanged = meta.isWorker ? applyWorkerMeta(workerMeta || parseSaWorkerMetadata(tail)) : false
+                  const parsedWorkerMeta = meta.isWorker ? workerMeta || parseSaWorkerMetadata(tail) : null
+              const metaChanged = meta.isWorker ? applyWorkerMeta(parsedWorkerMeta) : false
+              if (metaChanged && parsedWorkerMeta?.modelSource) {
+                recordThreadEvent(thread.id, {
+                  turnId: assistantMsg.id,
+                  type: 'worker.runtime',
+                  payload: {
+                    pillKey: pill.key,
+                    agentId: pill.agentId || '',
+                    agentLabel: pill.agentLabel || pill.agentId || '',
+                    modelProvider: pill.modelProvider || null,
+                    modelUsed: pill.modelUsed || null,
+                    modelSource: pill.modelSource || null
+                  }
+                })
+              }
                   if (tail) {
                     pill.progressTail = tail
                     const freshEvents = extractStructuredTraceEvents(tail, { maxEvents: 12 })
@@ -3464,6 +3733,8 @@ export function createSupervisorChatManager({
                       execMode: pill.execMode || null,
                       effort: pill.effort || null,
                       modelUsed: pill.modelUsed || null,
+                      modelProvider: pill.modelProvider || null,
+                      modelSource: pill.modelSource || null,
                       failoverNote: pill.failoverNote || null,
                       progressTail: pill.progressTail,
                       traceEvents: (pill.traceEvents || []).slice(-20),
@@ -3485,7 +3756,21 @@ export function createSupervisorChatManager({
             }
 
             const finalWorkerMeta = meta.isWorker ? res.workerMeta || parseSaWorkerMetadata(res.output) : null
-            if (meta.isWorker) applyWorkerMeta(finalWorkerMeta)
+            const finalMetaChanged = meta.isWorker ? applyWorkerMeta(finalWorkerMeta) : false
+            if (finalMetaChanged && finalWorkerMeta?.modelSource) {
+              recordThreadEvent(thread.id, {
+                turnId: assistantMsg.id,
+                type: 'worker.runtime',
+                payload: {
+                  pillKey: pill.key,
+                  agentId: pill.agentId || '',
+                  agentLabel: pill.agentLabel || pill.agentId || '',
+                  modelProvider: pill.modelProvider || null,
+                  modelUsed: pill.modelUsed || null,
+                  modelSource: pill.modelSource || null
+                }
+              })
+            }
             // Credit infra cooldown to the pre-failover agent so broken adapters never loop 10x
             if (meta.isWorker && finalWorkerMeta?.failoverFromAgentId) {
               recordInfraCooldown(finalWorkerMeta.failoverFromAgentId, finalWorkerMeta.failoverReason || 'failover')
@@ -3584,6 +3869,8 @@ export function createSupervisorChatManager({
                     title: pill.title,
                     agentLabel: pill.agentLabel,
                     modelUsed: pill.modelUsed || act._resolvedModel || '',
+                    modelProvider: pill.modelProvider || null,
+                    modelSource: pill.modelSource || null,
                     output: pill.output,
                     changedFiles: pill.changedFiles || []
                   })
@@ -3603,6 +3890,8 @@ export function createSupervisorChatManager({
                 agentLabel: pill.agentLabel,
                 vendor: pill.vendor,
                 modelUsed: pill.modelUsed || act._resolvedModel || null,
+                modelProvider: pill.modelProvider || null,
+                modelSource: pill.modelSource || null,
                 routingAuthority: act._routingAuthority || null,
                 costTier: act._costTier || null,
                 execMode: pill.execMode || null,
@@ -3625,6 +3914,8 @@ export function createSupervisorChatManager({
                   agentId: pill.agentId,
                   agentLabel: pill.agentLabel,
                   modelUsed: pill.modelUsed || act._resolvedModel || null,
+                  modelProvider: pill.modelProvider || null,
+                  modelSource: pill.modelSource || null,
                   elapsedMs: pill.elapsedMs,
                   worktreeName: worktreeInfo.displayName,
                   changedFiles: pill.changedFiles || [],
@@ -3650,7 +3941,7 @@ export function createSupervisorChatManager({
                   role: cmdSpec?.role || 'implement',
                   agentId: pill.agentId,
                   vendor: pill.vendor,
-                  model: pill.modelUsed || cmdSpec?.model || '',
+                  model: parseModelIdentity(pill.modelUsed)?.model || pill.modelUsed || cmdSpec?.model || '',
                   mode: pill.execMode || cmdSpec?.mode || '',
                   effort: pill.effort || cmdSpec?.effort || '',
                   context: pill.contextPreset || cmdSpec?.context || 'auto',
@@ -3681,6 +3972,9 @@ export function createSupervisorChatManager({
             }
             persistAndNotify()
             return { act, idx, pill, res }
+            } finally {
+              releaseAllScratchGates()
+            }
           }
 
           // Async Background Job Plane (Plan A): detach heavy sa-worker / sa-fleet steps
@@ -4074,6 +4368,7 @@ export function createSupervisorChatManager({
     thread.updatedAt = now
     // Fresh user message resets the consecutive auto-wakeup circuit breaker
     consecutiveWakeupsByThread.set(thread.id, 0)
+    consecutiveFailedWakeupsByThread.set(thread.id, 0)
     threads = [thread, ...threads.filter((t) => t.id !== thread.id)]
 
     const startThisTurn = async () => {
@@ -4413,12 +4708,18 @@ export function createSupervisorChatManager({
   async function answerAttention({ threadId, answer, brainId = null, targetHost = null, saveToMemfw = false } = {}) {
     const clean = String(answer || '').trim()
     if (!clean) throw new Error('请输入决策回答')
-    if (threadId) consecutiveWakeupsByThread.set(threadId, 0)
+    if (threadId) {
+      consecutiveWakeupsByThread.set(threadId, 0)
+      consecutiveFailedWakeupsByThread.set(threadId, 0)
+    }
+    const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
+    const openAttMsg = th
+      ? [...(th.messages || [])].reverse().find((m) => m?.role === 'assistant' && m.attention && !m.attention.answeredAt)
+      : null
+    if (th && /不限轮次自动推进/.test(clean)) {
+      th.unlimitedAutoWakeups = true
+    }
     if (saveToMemfw) {
-      const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
-      const openAttMsg = th
-        ? [...(th.messages || [])].reverse().find((m) => m?.role === 'assistant' && m.attention && !m.attention.answeredAt)
-        : null
       if (openAttMsg?.attention) {
         const repoLabel = openAttMsg.worktreeName || th?.worktreeName || 'workspace'
         const q = String(openAttMsg.attention.question || '').trim()
@@ -4448,6 +4749,22 @@ export function createSupervisorChatManager({
           // strict fail-open: never block supervisor resume
         }
       }
+    }
+    // If user chose "pause & review" on an auto-wakeup breaker card, settle cleanly without wasting another Brain turn
+    if (th && openAttMsg?.attention && /^先停下来[，,]?\s*我先复核/.test(clean)) {
+      openAttMsg.attention.answeredAt = Date.now()
+      openAttMsg.attention.answer = clean
+      if (openAttMsg.status === 'awaiting_answer') openAttMsg.status = 'done'
+      th.updatedAt = Date.now()
+      recordThreadEvent(th.id, {
+        turnId: openAttMsg.id,
+        worktreePath: openAttMsg.worktreePath || th.worktreePath || null,
+        worktreeName: openAttMsg.worktreeName || th.worktreeName || '',
+        type: 'attention.answered',
+        payload: { question: String(openAttMsg.attention.question || '').slice(0, 260), answer: clean, pausedByUser: true }
+      })
+      persistAndNotify()
+      return { ok: true, threadId: th.id, pausedByUser: true, snapshot: getSnapshot(th.id) }
     }
     return sendMessage({ threadId, text: clean, brainId, targetHost })
   }
@@ -4850,6 +5167,7 @@ export function createSupervisorChatManager({
     pendingDispatches.delete(threadId)
     activeExtenders.delete(threadId)
     consecutiveWakeupsByThread.delete(threadId)
+    consecutiveFailedWakeupsByThread.delete(threadId)
     // Remove thread BEFORE aborting active turns/jobs so abort handlers see isThreadAlive(threadId) === false
     threads = threads.filter((t) => t.id !== threadId)
     const ac = activeAborts.get(threadId)

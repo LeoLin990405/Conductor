@@ -28,6 +28,13 @@ const CONFIRM_LABELS: Record<string, string> = {
   always: '每次确认'
 }
 
+const WAKEUP_LIMIT_OPTIONS = [
+  { value: 5, label: '5 轮' },
+  { value: 10, label: '10 轮' },
+  { value: 20, label: '20 轮' },
+  { value: 0, label: '不限' }
+] as const
+
 interface ComposerDockProps {
   snap: SupervisorSnapshot
   draft: string
@@ -49,6 +56,7 @@ interface ComposerDockProps {
   onToggleConfirmMode: (nextMode: string) => void
   onToggleAsync: (next: boolean) => void
   onToggleAutoContinue: (next: boolean) => void
+  onChangeMaxAutoWakeups: (nextLimit: number) => void
 }
 
 export function ComposerDock({
@@ -71,7 +79,8 @@ export function ComposerDock({
   onOpenRolesRail,
   onToggleConfirmMode,
   onToggleAsync,
-  onToggleAutoContinue
+  onToggleAutoContinue,
+  onChangeMaxAutoWakeups
 }: ComposerDockProps) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const [strategyOpen, setStrategyOpen] = useState(false)
@@ -109,8 +118,10 @@ export function ComposerDock({
   const hasWorktreeOption = worktree === 'active' || worktrees.some((w: any) => `id:${w.id}` === worktree)
   const fallbackWorktreeLabel = activeThread?.worktreeName || worktree.replace(/^(id:|path:)/, '')
   const hosts = snap.fleet?.hosts || []
-  const brains = snap.brains || [{ id: 'deepseek-flash', label: 'DeepSeek-1214 (快·省)' }]
+  const brains = snap.brains || [{ id: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (快·省)' }]
   const curConfirm = snap.policy?.confirmBeforeDispatch || 'writes'
+  const curWakeupLimit =
+    snap.policy?.maxConsecutiveAutoWakeups !== undefined ? Number(snap.policy.maxConsecutiveAutoWakeups) : 5
   const pinnedRoles = Object.values(snap.policy?.roleBindings || {}).filter((v) => v && v !== 'auto').length
   const confirmLabel = CONFIRM_LABELS[curConfirm] || '改码确认'
   const strategySummary = `${asyncMode ? '异步' : '同步'} · ${confirmLabel}${asyncMode && !autoContinue ? ' · 仅汇报' : ''}`
@@ -280,6 +291,29 @@ export function ComposerDock({
                           >
                             仅汇报等拍板
                           </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {asyncMode && autoContinue && (
+                      <div className="fd-strategy-section">
+                        <div className="fd-strategy-row-head">
+                          <span className="fd-strategy-title">连续自动推进上限</span>
+                          <span className="fd-subtle-meta tnum">
+                            {curWakeupLimit === 0 ? '不限（连续失败3轮仍熔断）' : `满 ${curWakeupLimit} 轮暂停确认`}
+                          </span>
+                        </div>
+                        <div className="fd-strategy-grid">
+                          {WAKEUP_LIMIT_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              className={`fd-strategy-opt${curWakeupLimit === opt.value ? ' is-active' : ''}`}
+                              onClick={() => curWakeupLimit !== opt.value && onChangeMaxAutoWakeups(opt.value)}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
                         </div>
                       </div>
                     )}

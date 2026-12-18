@@ -10,7 +10,7 @@ export const PROJECT_HUB_STORE_PATH = path.join(os.homedir(), '.conductor', 'pro
 export const PROJECT_BRIEFS_DIR = path.join(os.homedir(), '.conductor', 'project-briefs')
 export const DEFAULT_MEMFW_VAULT = path.join(os.homedir(), '.local', 'share', 'memfw', 'fleet-vault')
 export const DEEPSEEK_PLANNER_URL = 'http://127.0.0.1:8093/deepseek/v1/chat/completions'
-export const DEEPSEEK_PLANNER_MODEL = 'deepseek-flash'
+export const DEEPSEEK_PLANNER_MODEL = 'deepseek-flash' // local 8093 bridge alias (not an Orca ACP tuple ID)
 export const STEPFUN_BRIDGE_URL = DEEPSEEK_PLANNER_URL
 export const ORCA_BIN = '/opt/homebrew/bin/orca'
 

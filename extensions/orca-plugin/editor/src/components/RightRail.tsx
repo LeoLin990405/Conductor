@@ -20,6 +20,7 @@ import {
 import { callWorker, copyTextToClipboard, formatElapsed, formatResetShort } from '../../../ui-shared/ipc'
 import { AgentBadge, VendorIcon } from '../../../ui-shared/VendorIcon'
 import { LogSearchMatch, StepDetailData, SupervisorSnapshot, ThreadJob } from '../lib/types'
+import { modelDisplayName, parseModelIdentity } from '../lib/model'
 
 export type RailTab = 'tasks' | 'quota' | 'roles' | 'fleet'
 
@@ -331,7 +332,14 @@ function TasksPanel({
 
                 <div className="fd-job-meta">
                   <AgentBadge agentId={j.agentId} agentLabel={j.agentLabel} vendor={j.vendor} size={12} />
-                  {j.modelUsed && <span className="fd-chip-meta mono">{j.modelUsed}</span>}
+                  {j.modelUsed && (
+                    <span className="fd-chip-meta mono" title={j.modelSource ? `实际模型来源: ${j.modelSource}` : undefined}>
+                      {(j.modelProvider || parseModelIdentity(j.modelUsed)?.provider) && (
+                        <span className="fd-model-provider">{j.modelProvider || parseModelIdentity(j.modelUsed)?.provider}/</span>
+                      )}
+                      {modelDisplayName(j.modelUsed)}
+                    </span>
+                  )}
                   {isLive && (j.procCount || 1) > 1 && (
                     <span className="fd-chip-meta tone-accent tnum">{j.procCount} 子进程</span>
                   )}
@@ -381,7 +389,14 @@ function TasksPanel({
           <div className="fd-inspector-head">
             <div className="fd-inspector-title-row">
               <span className="fd-inspector-title">{selectedJob.title || '任务详情'}</span>
-              {selectedJob.modelUsed && <span className="fd-chip-meta mono">{selectedJob.modelUsed}</span>}
+              {selectedJob.modelUsed && (
+                <span className="fd-chip-meta mono" title={selectedJob.modelSource ? `实际模型来源: ${selectedJob.modelSource}` : undefined}>
+                  {(selectedJob.modelProvider || parseModelIdentity(selectedJob.modelUsed)?.provider) && (
+                    <span className="fd-model-provider">{selectedJob.modelProvider || parseModelIdentity(selectedJob.modelUsed)?.provider}/</span>
+                  )}
+                  {modelDisplayName(selectedJob.modelUsed)}
+                </span>
+              )}
             </div>
             <div className="fd-inspector-bar">
               <div className="fd-seg fd-seg--sm">
@@ -790,9 +805,11 @@ function RolesPanel({
                   }}
                 />
                 <datalist id={`dl-role-model-${r.id}`}>
-                  {modelSuggestions.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
+                  {modelSuggestions.map((m) => {
+                    const id = typeof m === 'string' ? m : m.id
+                    const label = typeof m === 'string' ? m : m.label || m.id
+                    return <option key={id} value={id} label={label} />
+                  })}
                 </datalist>
                 <select
                   className="fd-select"

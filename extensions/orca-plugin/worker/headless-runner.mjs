@@ -4,7 +4,21 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const DEFAULT_PATH = `/opt/homebrew/bin:/usr/local/bin:${path.join(os.homedir(), '.local', 'bin')}:${path.join(os.homedir(), 'bin')}:/usr/bin:/bin:${process.env.PATH || ''}`
+import { parseModelIdentity, readDshRuntimeModel } from './model-identity.mjs'
+
+const DEFAULT_PATH = Array.from(
+  new Set(
+    [
+      ...(process.env.PATH ? process.env.PATH.split(path.delimiter) : []),
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      path.join(os.homedir(), '.local', 'bin'),
+      path.join(os.homedir(), 'bin'),
+      '/usr/bin',
+      '/bin'
+    ].filter(Boolean)
+  )
+).join(path.delimiter)
 
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g
@@ -56,7 +70,12 @@ function readClaudeDefaultModel() {
  */
 export function resolveEffectiveModelLabel(agent = null, profile = null) {
   const explicit = String(profile?.model || '').trim()
-  if (explicit) return { model: explicit, isDefault: false }
+  if (explicit) {
+    const identity = parseModelIdentity(explicit)
+    return identity
+      ? { model: identity.model, provider: identity.provider, isDefault: false }
+      : { model: explicit, provider: '', isDefault: false }
+  }
   const orcaAgent = String(agent?.orcaAgent || agent?.id || '').trim().toLowerCase()
   const agentDefault = String(agent?.defaultModel || '').trim()
   let fallback = agentDefault
@@ -120,7 +139,7 @@ export const CLI_CAPABILITIES = Object.freeze({
     efforts: ['low', 'medium', 'high', 'max'],
     contextKind: 'budget',
     slashCommands: 'prompt-expanded',
-    fallbackModels: ['glm-5.3', 'glm-5.1', 'glm-4.7']
+    fallbackModels: ['zai/glm-5.3', 'zai/glm-5.1', 'zai/glm-4.7']
   },
   'minimax-code': {
     supportsModel: true,
@@ -162,6 +181,8 @@ export const CLI_CAPABILITIES = Object.freeze({
     efforts: [],
     contextKind: 'budget',
     slashCommands: 'prompt-expanded',
+    // `dsh headless` has no --model/--provider flag. The effective identity is
+    // read from DSH's durable request/context event after the session runs.
     fallbackModels: []
   },
   antigravity: {
@@ -274,7 +295,7 @@ export function resolveWorkerExecutionProfile({
   const resolvedContext = pick(context, rp.context, defaults.context || 'auto', VALID_CONTEXTS)
 
   const orcaAgent = String(agent?.orcaAgent || agent?.id || '').trim().toLowerCase()
-  const modelRe = /^[a-zA-Z0-9._:/[\]=,-]{1,96}$/
+  const modelRe = /^[a-zA-Z0-9._:/[\]=",-]{1,160}$/
   const explicitModel = typeof model === 'string' && modelRe.test(model.trim()) ? model.trim() : null
   const savedModel = typeof rp.model === 'string' && modelRe.test(rp.model.trim()) ? rp.model.trim() : null
   const agentDefaultModel = typeof agent?.model === 'string' && agent.model.trim() ? agent.model.trim() : null
@@ -381,18 +402,25 @@ export function buildHeadlessCommandSpec(
         const piThinking = cleanEffort === 'ultra' ? 'max' : cleanEffort
         args.push('--thinking', piThinking)
       }
-      if (model) args.push('--model', model)
+      if (model) {
+        const piModel = !model.includes('/') && /^step-/i.test(model) ? `stepfun/${model}` : model
+        args.push('--model', piModel)
+      }
       args.push(text)
       return { cmd: 'pi', args, stdinText: null, cwd: workDir }
     }
     case 'omp': {
       const args = ['-p']
-      if (model) args.push('--model', model)
+      if (model) {
+        const ompModel = !model.includes('/') && /^doubao-/i.test(model) ? `doubao/${model}` : model
+        args.push('--model', ompModel)
+      }
       args.push(text)
       return { cmd: 'omp', args, stdinText: null, cwd: workDir }
     }
     case 'zcode': {
       // zcode 0.18.4 rejects `--mode plan` in headless `-p` mode; enforce read-only via `--disallowed-tools`
+      // and requires `--model` to be a `<provider>/<model>` ID (e.g. `zai/glm-5.3`).
       const args = ['-p', text, '--mode', 'yolo']
       if (cleanMode === 'plan') {
         args.push('--disallowed-tools', 'Edit', 'Write')
@@ -402,7 +430,10 @@ export function buildHeadlessCommandSpec(
         const zcodeEffort = cleanEffort === 'xhigh' || cleanEffort === 'ultra' ? 'max' : cleanEffort
         args.push('--effort', zcodeEffort)
       }
-      if (model) args.push('--model', model)
+      if (model) {
+        const zcodeModel = model.includes('/') ? model : `zai/${model}`
+        args.push('--model', zcodeModel)
+      }
       return {
         cmd: 'zcode',
         args,
@@ -411,14 +442,20 @@ export function buildHeadlessCommandSpec(
       }
     }
     case 'dsh': {
+      const args = ['headless', '--json']
+      if (cleanMode === 'plan') {
+        args.push('--permission-mode', 'read-only')
+      }
+      args.push(text)
       return {
         cmd: 'dsh',
-        args: ['headless', text],
+        args,
         stdinText: null,
         cwd: workDir,
         envPatch: {
           DSH_PERMISSION_MODE: cleanMode === 'plan' ? 'read-only' : 'danger-full-access'
-        }
+        },
+        streamProtocol: 'dsh-jsonl'
       }
     }
     case 'grok': {
@@ -575,6 +612,41 @@ export function parseStructuredCliEvent(line, protocol = '') {
     return null
   }
   if (!obj || typeof obj !== 'object') return null
+
+  if (protocol === 'dsh-jsonl') {
+    if (obj.type === 'session' && typeof obj.sessionId === 'string') {
+      return { progressLine: '已建立 DeepSeek Harness 会话…', sessionId: obj.sessionId }
+    }
+    if (obj.type === 'status') {
+      if (obj.phase === 'turn_start') return { progressLine: '开始推演任务…' }
+      if (obj.phase === 'step_start') return { progressLine: `执行步骤 ${Number(obj.step || 0) + 1}…` }
+      if (obj.phase === 'step_end') return { progressLine: '步骤完成，正在整理结果…' }
+      if (obj.phase === 'turn_end') return { progressLine: obj.reason === 'failed' ? 'DeepSeek Harness 执行失败' : '已完成输出，正在整理结果…' }
+    }
+    if (obj.type === 'thinking' && typeof obj.text === 'string' && obj.text.trim()) {
+      return { progressLine: `思考中: ${obj.text.trim().slice(0, 90)}` }
+    }
+    if (obj.type === 'text' && typeof obj.text === 'string') {
+      return obj.text.trim() ? { progressLine: obj.text.trim().split(/\r?\n/).at(-1).slice(0, 120), assistantText: obj.text } : { ignored: true }
+    }
+    if (obj.type === 'final') {
+      const text = String(obj.text || '').trim()
+      return text ? { progressLine: '已完成输出，正在整理结果…', finalResult: text } : { ignored: true }
+    }
+    if (obj.type === 'tool_call') {
+      const name = String(obj.tool || 'tool')
+      const input = obj.input && typeof obj.input === 'object' ? obj.input : {}
+      const target = input.file_path || input.path || input.pattern || input.command || input.query || ''
+      const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+      return { progressLine: shortTarget ? `调用 ${name}: ${shortTarget}` : `调用工具 ${name}` }
+    }
+    if (obj.type === 'tool_result') {
+      return obj.status === 'error'
+        ? { progressLine: `工具执行失败: ${String(obj.error || obj.result || '').slice(0, 120)}` }
+        : { ignored: true }
+    }
+    return null
+  }
 
   if (protocol === 'mcode-stream-json') {
     if (obj.type === 'exec.started' || obj.type === 'session.started') {
@@ -784,6 +856,7 @@ export function extractReadableOutput(rawText, protocol = 'claude-stream-json') 
     if (!t.startsWith('{')) continue
     const ev =
       parseStructuredCliEvent(t, protocol || 'claude-stream-json') ||
+      parseStructuredCliEvent(t, 'dsh-jsonl') ||
       parseStructuredCliEvent(t, 'mcode-stream-json') ||
       parseStructuredCliEvent(t, 'codex-jsonl')
     if (!ev) continue
@@ -794,8 +867,11 @@ export function extractReadableOutput(rawText, protocol = 'claude-stream-json') 
   if (finalResult) return finalResult
   if (assistantTexts.length > 0) return assistantTexts.at(-1)
   if (structuredErr) return structuredErr
-  // Preserve any non-JSON plain lines if present
-  const nonJson = lines.filter((l) => !l.trim().startsWith('{"type":')).join('\n').trim()
+  // Preserve non-JSON plain lines, but never surface sa-worker side-channel metadata as deliverable text.
+  const nonJson = lines.filter((l) => {
+    const trimmed = l.trim()
+    return !trimmed.startsWith('{"type":') && !/^\[sa-worker(?:\]|:)/.test(trimmed)
+  }).join('\n').trim()
   return nonJson || clean
 }
 
@@ -898,6 +974,8 @@ export function runHeadlessWorker({
     let structuredFinalResult = ''
     let lastAssistantText = ''
     let structuredErrorMessage = ''
+    let dshSessionId = ''
+    let initModel = ''
     let connRefusedHits = 0
     let receivedStructuredContent = false
     let failFastError = null
@@ -1068,6 +1146,8 @@ export function runHeadlessWorker({
         for (const ln of lines) {
           const ev = parseStructuredCliEvent(ln, spec.streamProtocol)
           if (!ev) continue
+          if (ev.sessionId) dshSessionId = ev.sessionId
+          if (ev.initModel) initModel = ev.initModel
           if (ev.progressLine) {
             structuredProgressLines.push(ev.progressLine)
             if (structuredProgressLines.length > 24) structuredProgressLines = structuredProgressLines.slice(-24)
@@ -1137,6 +1217,8 @@ export function runHeadlessWorker({
 
       if (spec.streamProtocol && streamLineBuf.trim()) {
         const tailEv = parseStructuredCliEvent(streamLineBuf, spec.streamProtocol)
+        if (tailEv?.sessionId) dshSessionId = tailEv.sessionId
+        if (tailEv?.initModel) initModel = tailEv.initModel
         if (tailEv?.assistantText) lastAssistantText = tailEv.assistantText
         if (tailEv?.finalResult) structuredFinalResult = tailEv.finalResult
         if (tailEv?.errorMessage) structuredErrorMessage = tailEv.errorMessage
@@ -1154,12 +1236,18 @@ export function runHeadlessWorker({
       }
       const cleanErr = stripAnsi(stderrBuf).trim()
       const elapsedMs = Date.now() - startedAt
+      const runtimeModel = spec.cmd === 'dsh' && dshSessionId
+        ? readDshRuntimeModel({ sessionId: dshSessionId, cwd: spec.cwd })
+        : initModel
+          ? { model: parseModelIdentity(initModel)?.model || initModel, source: 'cli-init' }
+          : null
+      const withRuntimeModel = (result) => resolve(runtimeModel ? { ...result, runtimeModel } : result)
 
       if (killedByAbort) {
-        return resolve({ ok: false, cancelled: true, exitCode: code ?? -1, output: finalOutput, error: '已取消执行', elapsedMs })
+        return withRuntimeModel({ ok: false, cancelled: true, exitCode: code ?? -1, output: finalOutput, error: '已取消执行', elapsedMs })
       }
       if (killedByIdle) {
-        return resolve({
+        return withRuntimeModel({
           ok: false,
           idleTimedOut: true,
           exitCode: code ?? -1,
@@ -1169,7 +1257,7 @@ export function runHeadlessWorker({
         })
       }
       if (killedByTimeout) {
-        return resolve({
+        return withRuntimeModel({
           ok: false,
           exitCode: code ?? -1,
           output: finalOutput,
@@ -1178,13 +1266,13 @@ export function runHeadlessWorker({
         })
       }
       if (failFastError) {
-        return resolve({ ok: false, exitCode: code && code !== 0 ? code : 1, output: finalOutput, error: failFastError, elapsedMs })
+        return withRuntimeModel({ ok: false, exitCode: code && code !== 0 ? code : 1, output: finalOutput, error: failFastError, elapsedMs })
       }
       if (errMsg) {
-        return resolve({ ok: false, exitCode: code ?? -1, output: finalOutput, error: errMsg, elapsedMs })
+        return withRuntimeModel({ ok: false, exitCode: code ?? -1, output: finalOutput, error: errMsg, elapsedMs })
       }
       if (code === 0 && !structuredErrorMessage && (finalOutput || cleanErr)) {
-        return resolve({
+        return withRuntimeModel({
           ok: true,
           exitCode: 0,
           output: finalOutput || cleanErr,
@@ -1192,7 +1280,7 @@ export function runHeadlessWorker({
           elapsedMs
         })
       }
-      return resolve({
+      return withRuntimeModel({
         ok: false,
         exitCode: code && code !== 0 ? code : 1,
         output: finalOutput,
