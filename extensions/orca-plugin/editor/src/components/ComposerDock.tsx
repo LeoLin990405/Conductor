@@ -48,6 +48,18 @@ const GATE_MODE_LABELS: Record<string, string> = {
   enforce: '拦截'
 }
 
+const SLASH_HINTS = [
+  { cmd: '/review', mode: '只读', desc: '跨厂代码审查与风险定位' },
+  { cmd: '/plan', mode: '只读', desc: '架构拆解与分步实施计划' },
+  { cmd: '/security', mode: '只读', desc: '权限、注入与密钥安全审计' },
+  { cmd: '/test', mode: '改码', desc: '运行或补全单测与回归验证' },
+  { cmd: '/fix', mode: '改码', desc: '定位根因并修复缺陷' },
+  { cmd: '/explain', mode: '只读', desc: '梳理模块调用链与数据流' },
+  { cmd: '/diff', mode: '只读', desc: '总结当前工作树改动与影响面' },
+  { cmd: '/status', mode: '只读', desc: '盘点仓库与后台任务状态' },
+  { cmd: '/compact', mode: '只读', desc: '压缩整理上下文与工作记忆' }
+] as const
+
 interface ComposerDockProps {
   snap: SupervisorSnapshot
   draft: string
@@ -99,6 +111,24 @@ export function ComposerDock({
 }: ComposerDockProps) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const [strategyOpen, setStrategyOpen] = useState(false)
+  const [slashIdx, setSlashIdx] = useState(0)
+  const [slashDismissed, setSlashDismissed] = useState(false)
+
+  const trimmedDraft = draft.trimStart()
+  const slashQuery =
+    !slashDismissed && /^\/[a-z-]*$/i.test(trimmedDraft) ? trimmedDraft.toLowerCase() : null
+  const slashMatches = slashQuery ? SLASH_HINTS.filter((s) => s.cmd.startsWith(slashQuery)) : []
+
+  useEffect(() => {
+    setSlashIdx(0)
+    if (!draft.trimStart().startsWith('/')) setSlashDismissed(false)
+  }, [draft])
+
+  const pickSlash = (cmd: string) => {
+    onDraftChange(`${cmd} `)
+    setSlashDismissed(true)
+    taRef.current?.focus()
+  }
 
   useEffect(() => {
     const el = taRef.current
@@ -127,6 +157,7 @@ export function ComposerDock({
   const asyncMode = Boolean(snap.asyncWorkers)
   const autoContinue = snap.autoContinueOnWakeup !== false
   const lockComposer = isRunning && !asyncMode
+  const showSlashMenu = !lockComposer && slashMatches.length > 0
   const activeThread = snap.activeThread
   const isPinned = Boolean(activeThread?.worktreePath && (activeThread?.messages?.length || 0) > 0)
   const worktrees = snap.worktrees || []
@@ -178,6 +209,27 @@ export function ComposerDock({
       )}
 
       <div className={`fd-composer-box${lockComposer ? ' is-locked' : ''}`}>
+        {showSlashMenu && (
+          <div className="fd-slash-menu" role="listbox" aria-label="斜杠命令补全">
+            {slashMatches.map((item, idx) => (
+              <button
+                key={item.cmd}
+                type="button"
+                role="option"
+                aria-selected={idx === slashIdx}
+                className={`fd-slash-item${idx === slashIdx ? ' is-active' : ''}`}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  pickSlash(item.cmd)
+                }}
+              >
+                <span className="fd-slash-cmd mono">{item.cmd}</span>
+                <span className={`fd-chip-meta ${item.mode === '改码' ? 'tone-warn' : 'tone-accent'}`}>{item.mode}</span>
+                <span className="fd-slash-desc">{item.desc}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <textarea
           ref={taRef}
           className="fd-composer-input"
@@ -188,12 +240,35 @@ export function ComposerDock({
             lockComposer
               ? '同步等待执行中，可点击右下角停止…'
               : activeJobs.length > 0
-                ? `后台有 ${activeJobs.length} 个任务并行推进中，可随时追问、补充要求或追加新任务…（Enter 发送）`
-                : '下达任务、追问进度，或让 Super-Agent 先只读盘点再给方案…（Enter 发送，Shift+Enter 换行）'
+                ? `后台有 ${activeJobs.length} 个任务并行推进中，可随时追问或输入 /review 等斜杠命令…（Enter 发送）`
+                : '下达任务、追问进度，或输入 /review /plan /security 快捷派发…（Enter 发送，Shift+Enter 换行）'
           }
           onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
+            if (showSlashMenu) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setSlashIdx((i) => (i + 1) % slashMatches.length)
+                return
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
+                return
+              }
+              if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                e.preventDefault()
+                const target = slashMatches[slashIdx] || slashMatches[0]
+                if (target) pickSlash(target.cmd)
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setSlashDismissed(true)
+                return
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               if (draft.trim() && !sending && !lockComposer) onSend()

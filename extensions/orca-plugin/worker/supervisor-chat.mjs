@@ -47,6 +47,7 @@ import {
   readGitCommittedChangedFiles,
   readGitDiffStat,
   readGitHead,
+  resolveChatSlashPreflight,
   resolveUnifiedWorkerDispatch,
   resolveWorktreeInfo as resolveWorktreeInfoHelper,
   shellQuote
@@ -1461,6 +1462,12 @@ export function createSupervisorChatManager({
         }
         for (const hm of historyMsgs) {
           loopMessages.push({ ...hm })
+        }
+        if (userText && loopMessages.length > 0) {
+          const lastMsg = loopMessages[loopMessages.length - 1]
+          if (lastMsg?.role === 'user' && lastMsg.content !== userText) {
+            lastMsg.content = userText
+          }
         }
       }
 
@@ -3098,6 +3105,12 @@ export function createSupervisorChatManager({
     }
 
     const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
+    // v8.4: Preflight canonical slash commands via cli-slash-adapter (fail-closed on shell injection)
+    const slashPlan = resolveChatSlashPreflight({ text: clean, roster: saSnap.roster || [] })
+    if (slashPlan.active && !slashPlan.ok) {
+      throw new Error(slashPlan.error || '非法斜杠命令')
+    }
+    const brainUserText = slashPlan.active && slashPlan.ok ? slashPlan.brainPrompt : clean
     // Ensure legacy unpinned threads lock back to their original repository before processing this turn
     syncThreadPinnedWorktree(thread, saSnap)
 
@@ -3239,9 +3252,18 @@ export function createSupervisorChatManager({
           mode: 'new'
         }
       })
+      if (slashPlan.active && slashPlan.ok) {
+        recordThreadEvent(thread.id, {
+          turnId: assistantMsg.id,
+          worktreePath: worktreeInfo.path,
+          worktreeName: worktreeInfo.displayName,
+          type: 'slash.resolved',
+          payload: slashPlan.eventPayload
+        })
+      }
       persistAndNotify()
 
-      await runTurnInBackground(thread, clean, assistantMsg, {
+      await runTurnInBackground(thread, brainUserText, assistantMsg, {
         worktreeInfo,
         brainId: thread.brainId,
         targetHost: thread.targetHost,

@@ -530,6 +530,7 @@ export function MemorySheet({
                 <div className="fd-events-list">
                   {[...(eventsData?.events || [])].reverse().slice(0, 80).map((ev: any) => {
                     const isJudge = typeof ev.type === 'string' && ev.type.startsWith('judge.')
+                    const isSlash = ev.type === 'slash.resolved'
                     const judgeLabels: Record<string, string> = {
                       'judge.guard': '执行防护',
                       'judge.supervision': '语义监督',
@@ -538,7 +539,11 @@ export function MemorySheet({
                     }
                     const p = ev.payload || {}
                     let desc = p.title || p.userText || p.question || p.contentPreview || ''
-                    if (isJudge) {
+                    if (isSlash) {
+                      desc = [p.command, p.agentId, p.recommendedRole, p.recommendedExecMode, p.argsPreview]
+                        .filter(Boolean)
+                        .join(' · ')
+                    } else if (isJudge) {
                       const prob =
                         typeof p.safeProb === 'number'
                           ? p.safeProb
@@ -569,7 +574,7 @@ export function MemorySheet({
                       <div key={ev.seq} className="fd-event-row">
                         <span className="fd-event-seq mono tnum">#{ev.seq}</span>
                         <span className="fd-event-type mono" title={ev.type}>
-                          {isJudge ? judgeLabels[ev.type] || ev.type : ev.type}
+                          {isSlash ? '斜杠派发' : isJudge ? judgeLabels[ev.type] || ev.type : ev.type}
                         </span>
                         <span className="fd-event-desc" title={desc}>
                           {isJudge && p.status && (

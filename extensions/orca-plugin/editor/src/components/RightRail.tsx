@@ -641,13 +641,20 @@ function RolesPanel({
   onSavePolicy,
   onDistillExperience,
   onPromoteRule,
-  onRejectRule
-}: Pick<RightRailProps, 'snap' | 'onSavePolicy' | 'onDistillExperience' | 'onPromoteRule' | 'onRejectRule'>) {
+  onRejectRule,
+  onToast
+}: Pick<RightRailProps, 'snap' | 'onSavePolicy' | 'onDistillExperience' | 'onPromoteRule' | 'onRejectRule' | 'onToast'>) {
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [distilling, setDistilling] = useState(false)
   const [busyRuleId, setBusyRuleId] = useState<string | null>(null)
   const [confirmRejectId, setConfirmRejectId] = useState<string | null>(null)
+  const [eddLoading, setEddLoading] = useState<string | null>(null)
+  const [eddReport, setEddReport] = useState<any | null>(null)
+  const [applyingThresh, setApplyingThresh] = useState(false)
+  const [cliOpen, setCliOpen] = useState(false)
+  const [cliLoading, setCliLoading] = useState(false)
+  const [cliMatrix, setCliMatrix] = useState<any | null>(null)
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const rejectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -703,6 +710,70 @@ function RolesPanel({
       await onDistillExperience()
     } finally {
       setDistilling(false)
+    }
+  }
+
+  const runEddEval = async (mode: 'offline' | 'live' | 'events') => {
+    if (eddLoading) return
+    setEddLoading(mode)
+    try {
+      const res = await callWorker(
+        'supervisor.runEddEval',
+        { mode, threadId: snap.activeThread?.id || null, gateMode: 'shadow' },
+        mode === 'live' ? 45000 : 12000
+      )
+      if (res?.ok) {
+        setEddReport(res)
+        const acc = res.metrics?.accuracy != null ? `${Math.round(res.metrics.accuracy * 100)}%` : '-'
+        onToast(
+          `EDD ${mode === 'live' ? '实机评测' : mode === 'events' ? '工单审计' : '离线回归'}完成：${res.metrics?.decided ?? 0}/${res.metrics?.total ?? 0}（准确率 ${acc}）`
+        )
+      } else {
+        onToast(`EDD 评测失败：${res?.error || '未知错误'}`)
+      }
+    } catch (err: any) {
+      onToast(`EDD 评测异常：${err?.message || err}`)
+    } finally {
+      setEddLoading(null)
+    }
+  }
+
+  const applyCalibratedThresholds = async () => {
+    if (applyingThresh || !eddReport?.calibration) return
+    const nextThresholds: Record<string, { pass: number; fail: number }> = {}
+    for (const gate of ['guard', 'supervision', 'grounding', 'memoryGate']) {
+      const c = eddReport.calibration?.[gate]
+      if (c && Number.isFinite(c.recommendedPass) && Number.isFinite(c.recommendedFail) && c.recommendedFail < c.recommendedPass) {
+        nextThresholds[gate] = { pass: Number(c.recommendedPass), fail: Number(c.recommendedFail) }
+      }
+    }
+    if (Object.keys(nextThresholds).length === 0) {
+      onToast('当前报告无可应用的有效校准阈值')
+      return
+    }
+    setApplyingThresh(true)
+    try {
+      await onSavePolicy({ decisionHarness: { thresholds: nextThresholds } })
+      onToast(`已将 ${Object.keys(nextThresholds).length} 道护栏校准阈值写入策略`)
+    } finally {
+      setApplyingThresh(false)
+    }
+  }
+
+  const toggleCliMatrix = async () => {
+    const next = !cliOpen
+    setCliOpen(next)
+    if (next && !cliMatrix && !cliLoading) {
+      setCliLoading(true)
+      try {
+        const res = await callWorker('supervisor.cliCapabilities', {}, 8000)
+        if (res?.ok && res.matrix) setCliMatrix(res.matrix)
+        else onToast(`加载 CLI 能力矩阵失败：${res?.error || '未知错误'}`)
+      } catch (err: any) {
+        onToast(`加载 CLI 能力矩阵失败：${err?.message || err}`)
+      } finally {
+        setCliLoading(false)
+      }
     }
   }
 
@@ -900,6 +971,160 @@ function RolesPanel({
           })}
         </div>
       )}
+
+      <div className="fd-rail-divider" />
+
+      <div className="fd-rail-section-head">
+        <span className="fd-rail-section-title">EDD 评测与校准</span>
+        <div className="fd-row-gap">
+          <button
+            type="button"
+            className="fd-btn-ghost fd-btn-xs"
+            disabled={Boolean(eddLoading)}
+            title="运行 20 条黄金样本零 LLM 离线回归"
+            onClick={() => runEddEval('offline')}
+          >
+            {eddLoading === 'offline' ? '回归中…' : '离线回归'}
+          </button>
+          <button
+            type="button"
+            className="fd-btn-ghost fd-btn-xs"
+            disabled={Boolean(eddLoading)}
+            title="直连本机 SystemOne 模型实跑 20 条黄金评测"
+            onClick={() => runEddEval('live')}
+          >
+            {eddLoading === 'live' ? '实测中…' : '实机评测'}
+          </button>
+          <button
+            type="button"
+            className="fd-btn-ghost fd-btn-xs"
+            disabled={Boolean(eddLoading)}
+            title="审计当前工单 events.jsonl 中的真实 judge.* 样本"
+            onClick={() => runEddEval('events')}
+          >
+            {eddLoading === 'events' ? '审计中…' : '工单审计'}
+          </button>
+        </div>
+      </div>
+
+      {eddReport ? (
+        <div className="fd-edd-card">
+          <div className="fd-edd-kpis">
+            <div className="fd-edd-kpi">
+              <span className="fd-subtle-meta">已判/总计</span>
+              <strong className="mono tnum">
+                {eddReport.metrics?.decided ?? 0}/{eddReport.metrics?.total ?? 0}
+              </strong>
+            </div>
+            <div className="fd-edd-kpi">
+              <span className="fd-subtle-meta">准确率</span>
+              <strong className="mono tnum">
+                {eddReport.metrics?.accuracy != null ? `${Math.round(eddReport.metrics.accuracy * 100)}%` : '-'}
+              </strong>
+            </div>
+            <div className="fd-edd-kpi">
+              <span className="fd-subtle-meta">FPR / FNR</span>
+              <strong className="mono tnum">
+                {eddReport.metrics?.falsePositiveRate != null ? `${Math.round(eddReport.metrics.falsePositiveRate * 100)}%` : '-'} /{' '}
+                {eddReport.metrics?.falseNegativeRate != null ? `${Math.round(eddReport.metrics.falseNegativeRate * 100)}%` : '-'}
+              </strong>
+            </div>
+            <div className="fd-edd-kpi">
+              <span className="fd-subtle-meta">P50 / P95</span>
+              <strong className="mono tnum">
+                {eddReport.metrics?.p50LatencyMs ?? 0}/{eddReport.metrics?.p95LatencyMs ?? 0}ms
+              </strong>
+            </div>
+          </div>
+
+          <div className="fd-edd-gates">
+            {(['guard', 'supervision', 'grounding', 'memoryGate'] as const).map((g) => {
+              const labels: Record<string, string> = {
+                guard: '执行防护',
+                supervision: '语义监督',
+                grounding: '汇报核实',
+                memoryGate: '记忆准入'
+              }
+              const cal = eddReport.calibration?.[g]
+              const gm = eddReport.metrics?.byGate?.[g]
+              const readiness = cal?.readiness || 'NEEDS_MORE_SAMPLES'
+              const tone =
+                readiness === 'READY' ? 'tone-ok' : readiness === 'NEEDS_TUNING' ? 'tone-warn' : 'tone-neutral'
+              const readyText =
+                readiness === 'READY' ? '可升拦截' : readiness === 'NEEDS_TUNING' ? '待调优' : '样本不足'
+              return (
+                <div key={g} className="fd-edd-row" title={cal?.reason || ''}>
+                  <span className="fd-edd-gate-name">{labels[g]}</span>
+                  <span className="fd-subtle-meta mono tnum">
+                    {gm?.accuracy != null ? `${Math.round(gm.accuracy * 100)}%` : '-'}
+                  </span>
+                  <span className="fd-subtle-meta mono tnum">
+                    {cal?.recommendedPass ?? '-'} / {cal?.recommendedFail ?? '-'}
+                  </span>
+                  <span className={`fd-status-pill ${tone}`}>{readyText}</span>
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="fd-edd-foot">
+            <span className="fd-subtle-meta">
+              模式：{eddReport.mode === 'live' ? '实机 SystemOne' : eddReport.mode === 'events' ? '真实工单事件' : '离线黄金集'}
+            </span>
+            <button
+              type="button"
+              className="fd-btn-ghost fd-btn-xs"
+              disabled={applyingThresh}
+              title="将本次校准推荐阈值写入 routing-policy.json"
+              onClick={applyCalibratedThresholds}
+            >
+              {applyingThresh ? '写入中…' : '应用校准阈值'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="fd-rail-empty">
+          点击「离线回归」「实机评测」或「工单审计」，查看四门护栏准确率、P50/P95 延迟与 `shadow → enforce` 校准就绪度。
+        </div>
+      )}
+
+      <div className="fd-rail-divider" />
+
+      <div className="fd-rail-section-head">
+        <span className="fd-rail-section-title">多厂 CLI 能力与斜杠矩阵</span>
+        <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={toggleCliMatrix}>
+          <Terminal size={11} />
+          <span>{cliOpen ? '收起矩阵' : '查看矩阵'}</span>
+        </button>
+      </div>
+
+      {cliOpen && (
+        <div className="fd-cli-matrix">
+          {cliLoading ? (
+            <div className="fd-rail-empty">正在读取多厂 CLI 能力矩阵…</div>
+          ) : !cliMatrix?.vendors?.length ? (
+            <div className="fd-rail-empty">暂无可用 CLI 能力数据。</div>
+          ) : (
+            cliMatrix.vendors.slice(0, 10).map((v: any) => {
+              const nativeCount = Array.isArray(v.nativeSlashCommands) ? v.nativeSlashCommands.length : 0
+              const emuCount = Array.isArray(v.promptEmulatedSlashCommands) ? v.promptEmulatedSlashCommands.length : 0
+              return (
+                <div key={v.agentId} className="fd-cli-row">
+                  <div className="fd-cli-row-head">
+                    <span className="mono">{v.agentId}</span>
+                    <div className="fd-row-gap">
+                      {!v.supportsHeadless && <span className="fd-chip-meta tone-warn">非静默</span>}
+                      {v.supportsSubagents && <span className="fd-chip-meta tone-accent">子代理</span>}
+                      {nativeCount > 0 && <span className="fd-chip-meta tone-ok">原生 {nativeCount}</span>}
+                      {emuCount > 0 && <span className="fd-chip-meta">转译 {emuCount}</span>}
+                    </div>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -996,6 +1221,7 @@ export function RightRail(props: RightRailProps) {
             onDistillExperience={props.onDistillExperience}
             onPromoteRule={props.onPromoteRule}
             onRejectRule={props.onRejectRule}
+            onToast={props.onToast}
           />
         </Tabs.Content>
         <Tabs.Content value="fleet" className="fd-rail-content">
