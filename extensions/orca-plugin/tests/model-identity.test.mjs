@@ -5,7 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 import zlib from 'node:zlib'
 
-import { parseSaWorkerMetadata } from '../worker/freehand-runtime.mjs'
+import { parseSaWorkerMetadata, rewriteSaWorkerCommand } from '../worker/freehand-runtime.mjs'
 import { resolveEffectiveModelLabel, resolveWorkerExecutionProfile } from '../worker/headless-runner.mjs'
 import {
   parseAcpConfigOptionsRuntimeModel,
@@ -44,6 +44,10 @@ test('worker profiles accept Orca composite model IDs without leaking tuple synt
     provider: 'deepseek-account',
     isDefault: false
   })
+  assert.equal(
+    rewriteSaWorkerCommand(`sa-worker --model ${model} 'check model flags -m x'`, { model }),
+    `sa-worker --model '["deepseek-account","deepseek-flash"]' 'check model flags -m x'`
+  )
 })
 
 test('ACP config_option_update uses currentValue, never catalog/default entries', () => {

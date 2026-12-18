@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import { buildGroundingExecutionFacts, resolveChatSlashPreflight } from '../worker/chat-routing-helpers.mjs'
 import { evaluateDispatchGuard } from '../worker/decision-harness.mjs'
+import { rewriteSaWorkerCommand } from '../worker/freehand-runtime.mjs'
 import { loadRoutingPolicy, saveRoutingPolicy } from '../worker/super-agent.mjs'
 import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
 
@@ -160,8 +161,8 @@ test('v8.4 calibrated thresholds persist through routing-policy and govern evalu
   }
 })
 
-test('v8.4.2 buildGroundingExecutionFacts preserves async _wakeupFact and head+tail excerpts up to 1400 chars', () => {
-  const longBody = `${'HEAD_FACT '.repeat(120)}${'MIDDLE '.repeat(120)}${'TAIL_EXIT_0 '.repeat(60)}`
+test('v8.4.2 buildGroundingExecutionFacts preserves async _wakeupFact and head+tail excerpts up to 2600 chars', () => {
+  const longBody = `${'HEAD_FACT '.repeat(220)}${'MIDDLE '.repeat(220)}${'TAIL_EXIT_0 '.repeat(110)}`
   const facts = buildGroundingExecutionFacts({
     _wakeupFact: { title: 'async worker', status: 'done', exitCode: 0, outputTail: 'wakeup summary' },
     delegations: [{ title: 'sed digest', status: 'done', exitCode: 0, output: longBody }]
@@ -170,5 +171,28 @@ test('v8.4.2 buildGroundingExecutionFacts preserves async _wakeupFact and head+t
   assert.equal(facts[0].title, 'async worker')
   assert.match(facts[1].outputTail, /^HEAD_FACT /)
   assert.match(facts[1].outputTail, /TAIL_EXIT_0 $/)
-  assert.ok(facts[1].outputTail.length <= 1410)
+  assert.ok(facts[1].outputTail.length <= 2610)
+})
+
+test('v8.5 rewriteSaWorkerCommand preserves "$SA_SCRATCH_DIR/..." expansion while safely quoting composite models and blocking cmd-subst', () => {
+  const withScratch = rewriteSaWorkerCommand(
+    'sa-worker --role research --output-file "$SA_SCRATCH_DIR/perf-audit.md" "audit"',
+    { agentId: 'glm-53', mode: 'plan' }
+  )
+  assert.match(withScratch, /--output-file "\$SA_SCRATCH_DIR\/perf-audit\.md"/)
+  assert.doesNotMatch(withScratch, /'"\$SA_SCRATCH_DIR/)
+
+  const unquotedEnv = rewriteSaWorkerCommand(
+    'sa-worker --role research --output-file $SA_SCRATCH_DIR/api-doc.md "doc"',
+    { agentId: 'glm-53' }
+  )
+  assert.match(unquotedEnv, /--output-file "\$SA_SCRATCH_DIR\/api-doc\.md"/)
+
+  const compositeModel = rewriteSaWorkerCommand('sa-worker --role research "check"', {
+    model: '["deepseek-account","deepseek-flash"]'
+  })
+  assert.match(compositeModel, /--model '\["deepseek-account","deepseek-flash"\]'/)
+
+  const cmdSubst = rewriteSaWorkerCommand('sa-worker --output-file "$(rm -rf /)" "bad"', { agentId: 'glm-53' })
+  assert.match(cmdSubst, /--output-file '"\$\(rm -rf \/\)"'/)
 })

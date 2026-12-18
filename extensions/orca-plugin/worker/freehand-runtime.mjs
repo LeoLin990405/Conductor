@@ -980,7 +980,25 @@ export function rewriteSaWorkerCommand(command, overrides = {}) {
 
   const kept = flags.filter(([k]) => !dropKeys.has(k))
   const finalFlags = [...kept, ...additions]
-    .map(([k, v]) => (v === null ? k : `${k} ${v}`))
+    .map(([k, v]) => {
+      if (v === null) return k
+      const safe = String(v).trim()
+      const alreadySingleQuoted = /^'[^']*'$/.test(safe)
+      const alreadySafeDoubleQuoted = /^"[^"`\\]*(?:\\.[^"`\\]*)*"$/.test(safe) && !/\$\(/.test(safe)
+      const safeEnvPath =
+        /^\$(?:SA_(?:SCRATCH_DIR|MEMORY_FILE|ROSTER_JSON)|\{SA_(?:SCRATCH_DIR|MEMORY_FILE|ROSTER_JSON)\})(?:\/[a-zA-Z0-9._-]+)*$/.test(
+          safe
+        )
+      const quoted =
+        alreadySingleQuoted || alreadySafeDoubleQuoted
+          ? safe
+          : safeEnvPath
+            ? `"${safe}"`
+            : /^[a-zA-Z0-9._:/-]+$/.test(safe)
+              ? safe
+              : `'${safe.replace(/'/g, `'\\''`)}'`
+      return `${k} ${quoted}`
+    })
     .join(' ')
   const tail = raw.slice(tailStart).trim()
   return ['sa-worker', finalFlags, tail].filter(Boolean).join(' ')

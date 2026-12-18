@@ -825,8 +825,8 @@ export function createSupervisorChatManager({
             ? p.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
             : [],
           outputTail:
-            readableExcerpt.length > 1400
-              ? `${readableExcerpt.slice(0, 900)}\n...\n${readableExcerpt.slice(-480)}`
+            readableExcerpt.length > 2600
+              ? `${readableExcerpt.slice(0, 1700)}\n...\n${readableExcerpt.slice(-880)}`
               : readableExcerpt
         },
         brainId: brain.id,

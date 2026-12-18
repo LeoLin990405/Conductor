@@ -956,7 +956,7 @@ export function buildGroundingExecutionFacts(assistantMsg, extractReadableFn = (
     if (!d || d.status === 'working') continue
     const readable = extractReadableFn(String(d.output || ''))
     const excerpt =
-      readable.length > 1400 ? `${readable.slice(0, 900)}\n...\n${readable.slice(-480)}` : readable
+      readable.length > 2600 ? `${readable.slice(0, 1700)}\n...\n${readable.slice(-880)}` : readable
     out.push({
       title: d.title || d.agentLabel || '步骤',
       status: d.status || 'done',
