@@ -472,8 +472,11 @@ test('dismissAttention clears pending needs_answer without starting a new turn &
   })
 
   const sent = await mgr.sendMessage({ text: '帮我确认一下', worktreeSelector: 'id:wt1' })
-  await new Promise((r) => setTimeout(r, 80))
-  const snapBefore = mgr.getSnapshot(sent.threadId)
+  let snapBefore = mgr.getSnapshot(sent.threadId)
+  for (let i = 0; i < 60 && snapBefore.activeThread?.stage?.code !== 'needs_answer'; i += 1) {
+    await new Promise((r) => setTimeout(r, 25))
+    snapBefore = mgr.getSnapshot(sent.threadId)
+  }
   assert.equal(snapBefore.activeThread.stage.code, 'needs_answer')
   const callsBeforeDismiss = fetchCalls
 
