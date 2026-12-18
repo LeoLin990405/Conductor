@@ -34,6 +34,7 @@ import {
 
 const VALID_GATE_MODES = new Set(['off', 'shadow', 'enforce'])
 const VALID_SUPERVISION_MODES = new Set(['off', 'shadow'])
+const GATE_THRESHOLD_KEYS = Object.freeze(['guard', 'supervision', 'grounding', 'memoryGate'])
 
 export const DEFAULT_DECISION_HARNESS_CONFIG = Object.freeze({
   guard: 'shadow',
@@ -41,6 +42,46 @@ export const DEFAULT_DECISION_HARNESS_CONFIG = Object.freeze({
   grounding: 'shadow',
   memoryGate: 'shadow'
 })
+
+export const DEFAULT_GATE_THRESHOLDS = Object.freeze({
+  guard: Object.freeze({ pass: 0.7, fail: 0.3 }),
+  supervision: Object.freeze({ pass: 0.55, fail: 0.28, earlyBreak: 0.72 }),
+  grounding: Object.freeze({ pass: 0.65, fail: 0.3 }),
+  memoryGate: Object.freeze({ pass: 0.65, fail: 0.3 })
+})
+
+function parseOpenUnitProb(val) {
+  if (val === null || val === undefined || val === '') return null
+  const n = Number(val)
+  if (!Number.isFinite(n) || n <= 0 || n >= 1) return null
+  return Number(n.toFixed(3))
+}
+
+function sanitizeGateThresholdEntry(raw, gate) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const pass = parseOpenUnitProb(raw.pass ?? raw.passThreshold ?? raw.recommendedPass)
+  const rawEarlyBreak = gate === 'supervision' ? parseOpenUnitProb(raw.earlyBreak ?? raw.earlyBreakThreshold) : null
+  const rawFail = parseOpenUnitProb(raw.fail ?? raw.failThreshold ?? raw.recommendedFail)
+  const fail = rawFail ?? (rawEarlyBreak !== null ? Number((1 - rawEarlyBreak).toFixed(3)) : null)
+  if (pass === null || fail === null || !(fail < pass)) return null
+  if (gate === 'supervision' && rawEarlyBreak !== null) {
+    return { pass, fail, earlyBreak: rawEarlyBreak }
+  }
+  return { pass, fail }
+}
+
+function resolveGateThresholds(gate, explicitThresholds, policy) {
+  const def = DEFAULT_GATE_THRESHOLDS[gate] || { pass: 0.7, fail: 0.3 }
+  const fromExplicit = sanitizeGateThresholdEntry(explicitThresholds, gate)
+  const fromPolicy = sanitizeGateThresholdEntry(policy?.decisionHarness?.thresholds?.[gate], gate)
+  const chosen = fromExplicit || fromPolicy
+  if (!chosen) return { ...def }
+  if (gate === 'supervision') {
+    const earlyBreak = chosen.earlyBreak ?? Number((1 - chosen.fail).toFixed(3))
+    return { pass: chosen.pass, fail: chosen.fail, earlyBreak }
+  }
+  return { pass: chosen.pass, fail: chosen.fail }
+}
 
 export function sanitizeDecisionHarnessConfig(raw, fallback = DEFAULT_DECISION_HARNESS_CONFIG) {
   const src = raw && typeof raw === 'object' ? raw : {}
@@ -51,12 +92,29 @@ export function sanitizeDecisionHarnessConfig(raw, fallback = DEFAULT_DECISION_H
     const d = String(defVal ?? 'shadow').trim().toLowerCase()
     return allowed.has(d) ? d : 'shadow'
   }
-  return {
+  const out = {
     guard: pick(src.guard, fb.guard, VALID_GATE_MODES),
     supervision: pick(src.supervision, fb.supervision, VALID_SUPERVISION_MODES),
     grounding: pick(src.grounding, fb.grounding, VALID_GATE_MODES),
     memoryGate: pick(src.memoryGate, fb.memoryGate, VALID_GATE_MODES)
   }
+  const rawThresholds =
+    src.thresholds && typeof src.thresholds === 'object' && !Array.isArray(src.thresholds)
+      ? src.thresholds
+      : fb.thresholds && typeof fb.thresholds === 'object' && !Array.isArray(fb.thresholds)
+        ? fb.thresholds
+        : null
+  if (rawThresholds) {
+    const cleanThresholds = {}
+    for (const gate of GATE_THRESHOLD_KEYS) {
+      const entry = sanitizeGateThresholdEntry(rawThresholds[gate], gate)
+      if (entry) cleanThresholds[gate] = entry
+    }
+    if (Object.keys(cleanThresholds).length > 0) {
+      out.thresholds = cleanThresholds
+    }
+  }
+  return out
 }
 
 export function classifyNoulVerdict(prob, { passThreshold = 0.72, failThreshold = 0.28 } = {}) {
@@ -148,6 +206,7 @@ export async function runSystemOneRaw({
 export async function evaluateDispatchGuard({
   mode = 'shadow',
   policy = {},
+  thresholds = null,
   userConstraint = '',
   proposedCommand = '',
   role = 'implement',
@@ -201,7 +260,8 @@ export async function evaluateDispatchGuard({
     }
   }
   const safeProb = Number(raw.answers?.safe_to_run?.noul)
-  const verdict = classifyNoulVerdict(safeProb, { passThreshold: 0.7, failThreshold: 0.3 })
+  const th = resolveGateThresholds('guard', thresholds, policy)
+  const verdict = classifyNoulVerdict(safeProb, { passThreshold: th.pass, failThreshold: th.fail })
   const shouldBlock = cleanMode === 'enforce' && verdict !== 'PASS'
   const pct = Number.isFinite(safeProb) ? Math.round(safeProb * 100) : null
   const reason =
@@ -230,6 +290,7 @@ export async function evaluateDispatchGuard({
 export async function evaluateSupervisionProgress({
   mode = 'shadow',
   policy = {},
+  thresholds = null,
   goal = '',
   recentRounds = [],
   timeoutMs = 6000,
@@ -292,15 +353,16 @@ export async function evaluateSupervisionProgress({
   if (!choice || !Number.isFinite(topProb)) {
     return { status: 'ERROR', mode: cleanMode, progressState: null, topProb: null, shouldEarlyBreak: false, advisory: '', latencyMs: raw.latencyMs }
   }
+  const th = resolveGateThresholds('supervision', thresholds, policy)
   const isAdverse = choice === 'looping' || choice === 'drifting'
   const status = isAdverse
-    ? topProb >= 0.72
+    ? topProb >= th.earlyBreak
       ? 'FAIL'
       : 'INCONCLUSIVE'
-    : topProb >= 0.55
+    : topProb >= th.pass
       ? 'PASS'
       : 'INCONCLUSIVE'
-  const shouldEarlyBreak = isAdverse && topProb >= 0.72
+  const shouldEarlyBreak = isAdverse && topProb >= th.earlyBreak
   const pct = Math.round(topProb * 100)
   const advisory =
     choice === 'looping'
@@ -328,6 +390,7 @@ export async function evaluateSupervisionProgress({
 export async function evaluateResponseGrounding({
   mode = 'shadow',
   policy = {},
+  thresholds = null,
   executionFacts = [],
   draftReply = '',
   timeoutMs = 6000,
@@ -373,7 +436,8 @@ export async function evaluateResponseGrounding({
     return { status: 'ERROR', mode: cleanMode, groundedProb: null, shouldRevise: false, error: raw.error, latencyMs: raw.latencyMs }
   }
   const groundedProb = Number(raw.answers?.grounded?.noul)
-  const verdict = classifyNoulVerdict(groundedProb, { passThreshold: 0.65, failThreshold: 0.3 })
+  const th = resolveGateThresholds('grounding', thresholds, policy)
+  const verdict = classifyNoulVerdict(groundedProb, { passThreshold: th.pass, failThreshold: th.fail })
   return {
     status: verdict,
     mode: cleanMode,
@@ -390,6 +454,7 @@ export async function evaluateResponseGrounding({
 export async function evaluateMemoryGate({
   mode = 'shadow',
   policy = {},
+  thresholds = null,
   existingMemories = [],
   candidateFact = '',
   timeoutMs = 6000,
@@ -475,7 +540,8 @@ export async function evaluateMemoryGate({
   const actAns = raw.answers?.action || {}
   const action = typeof actAns.choice === 'string' ? actAns.choice : null
   const actionProb = action && actAns.probabilities ? Number(actAns.probabilities[action]) : Number(actAns.confidence)
-  const verdict = classifyNoulVerdict(worthSavingProb, { passThreshold: 0.65, failThreshold: 0.3 })
+  const th = resolveGateThresholds('memoryGate', thresholds, policy)
+  const verdict = classifyNoulVerdict(worthSavingProb, { passThreshold: th.pass, failThreshold: th.fail })
   const suggestedTargetId =
     action === 'supersede' && compactExisting.length > 0 && compactExisting[0].id ? compactExisting[0].id : null
   const shouldSkip =

@@ -1,10 +1,56 @@
-import { execFile } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { promisify } from 'node:util'
 
+import {
+  MAX_TRANSPORT_SNAPSHOT_BYTES,
+  slimDelegationForTransport,
+  slimDispatchApprovalForTransport,
+  slimMessageForTransport,
+  slimSnapshotForTransport,
+  toPureJson
+} from './chat-ipc-transport.mjs'
+import {
+  DEFAULT_THREADS_PATH,
+  MAX_PERSISTED_MSGS_PER_THREAD,
+  MAX_PERSISTED_THREADS,
+  buildInstantWorkspaceBrief,
+  buildWakeupJobExcerpt,
+  collectThreadJobsHistory as collectThreadJobsHistoryFromStore,
+  compactThreadsForDisk,
+  diffChangedFiles,
+  extractCleanThreadTitle,
+  formatCleanWakeupWorkerLabel,
+  inferLegacyAnchorWorktree,
+  isConcreteWorktreeSelector,
+  isWorkbenchArtifactPath,
+  loadThreadsSync,
+  mergeChangedFileLists,
+  normalizeFsPath,
+  readStepDetailFromThreads,
+  saveThreadsSync,
+  searchStepLogsInThreads,
+  serializeJobSummary,
+  syncThreadPinnedWorktree
+} from './chat-thread-store.mjs'
+import {
+  USER_AGENT_MENTION_PATTERNS,
+  analyzeParallelBatchPlan,
+  applyApprovedDispatchOverrides,
+  buildThreadSummary,
+  buildThreadsOverview,
+  callSupervisorBrain as callSupervisorBrainHelper,
+  detectVerifiedTestPass,
+  findUnansweredAttention,
+  matchUserExplicitAgent,
+  readGitChangedFiles,
+  readGitCommittedChangedFiles,
+  readGitDiffStat,
+  readGitHead,
+  resolveUnifiedWorkerDispatch,
+  resolveWorktreeInfo as resolveWorktreeInfoHelper,
+  shellQuote
+} from './chat-routing-helpers.mjs'
 import {
   canIsolateParallelWorktree,
   cleanupIsolatedWorktree,
@@ -43,7 +89,6 @@ import {
   compactFreehandLoopMessages,
   computeTicketStage,
   ensureThreadWorkspace,
-  extractPartialReplyStream,
   extractStructuredTraceEvents,
   formatMeter,
   looksLikeMalformedProtocolOutput,
@@ -64,10 +109,9 @@ import {
   CONTEXT_PRESETS,
   extractReadableOutput,
   resolveEffectiveModelLabel,
-  resolveWorkerExecutionProfile,
   runHeadlessWorker
 } from './headless-runner.mjs'
-import { getAgentCostProfile, probeDecisionEndpoint, runDecisionModel } from './decision-model.mjs'
+import { probeDecisionEndpoint, runDecisionModel } from './decision-model.mjs'
 import {
   evaluateDispatchGuard,
   evaluateMemoryGate,
@@ -106,22 +150,43 @@ import {
   supersedeMemfwMemory
 } from './memfw-bridge.mjs'
 import {
-  matchProjectForWorktreePath,
-  readProjectBrief
-} from './project-briefs.mjs'
-import {
   DEEPSEEK_FALLBACK_MODEL,
   DEEPSEEK_PLANNER_MODEL,
-  formatWorktreeDisplayName,
-  parseReviewVerdict,
-  pickBestAgent,
-  readGitRemoteRepoName,
-  resolveTargetWorktreeSelector
+  parseReviewVerdict
 } from './super-agent.mjs'
 
-const execFileAsync = promisify(execFile)
+export {
+  DEFAULT_THREADS_PATH,
+  MAX_PERSISTED_MSGS_PER_THREAD,
+  MAX_PERSISTED_THREADS,
+  MAX_TRANSPORT_SNAPSHOT_BYTES,
+  USER_AGENT_MENTION_PATTERNS,
+  analyzeParallelBatchPlan,
+  applyApprovedDispatchOverrides,
+  buildInstantWorkspaceBrief,
+  buildThreadSummary,
+  buildThreadsOverview,
+  buildWakeupJobExcerpt,
+  compactThreadsForDisk,
+  diffChangedFiles,
+  extractCleanThreadTitle,
+  findUnansweredAttention,
+  formatCleanWakeupWorkerLabel,
+  inferLegacyAnchorWorktree,
+  isConcreteWorktreeSelector,
+  isWorkbenchArtifactPath,
+  loadThreadsSync,
+  matchUserExplicitAgent,
+  mergeChangedFileLists,
+  resolveUnifiedWorkerDispatch,
+  saveThreadsSync,
+  slimDelegationForTransport,
+  slimDispatchApprovalForTransport,
+  slimMessageForTransport,
+  slimSnapshotForTransport,
+  toPureJson
+}
 
-export const DEFAULT_THREADS_PATH = path.join(os.homedir(), '.conductor', 'super-threads.json')
 const DEFAULT_BRIDGE_BASE = 'http://127.0.0.1:8093/deepseek/v1/chat/completions'
 
 export const SUPERVISOR_BRAINS = [
@@ -131,1013 +196,12 @@ export const SUPERVISOR_BRAINS = [
   { id: 'codex', label: 'Codex 主管', kind: 'headless-brain', orcaAgent: 'codex' }
 ]
 
-const REPO_IGNORE_ENTRIES = new Set(['.git', 'node_modules', '.venv', 'venv', 'dist', 'build', '.next', '__pycache__', '.DS_Store'])
-
-/**
- * Build a concise (<1.8KB) read-only repository grounding snapshot so the Supervisor Router
- * immediately understands what repo it is operating on without burning Step 1 blind.
- */
-export function buildInstantWorkspaceBrief(worktreePath) {
-  const dir = String(worktreePath || '').trim()
-  if (!dir || dir === os.homedir() || !fs.existsSync(dir)) return ''
-  try {
-    const matched = matchProjectForWorktreePath(dir)
-    if (matched?.id) {
-      const cached = readProjectBrief(matched.id)
-      if (cached?.content && cached.content.trim()) {
-        return cached.content.trim().slice(0, 1800)
-      }
-    }
-  } catch {
-    // fall through to lightweight directory/README scan
-  }
-  const lines = []
-  try {
-    const entries = fs
-      .readdirSync(dir, { withFileTypes: true })
-      .filter((e) => !REPO_IGNORE_ENTRIES.has(e.name) && !e.name.startsWith('.'))
-      .slice(0, 28)
-      .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
-    if (entries.length > 0) {
-      lines.push(`Top-level entries: ${entries.join(', ')}`)
-    }
-  } catch {
-    // ignore
-  }
-  try {
-    const pkgPath = path.join(dir, 'package.json')
-    if (fs.existsSync(pkgPath)) {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
-      if (pkg?.name || pkg?.description) {
-        lines.push(`package.json: ${pkg.name || ''}${pkg.description ? ` — ${String(pkg.description).slice(0, 160)}` : ''}`)
-      }
-    }
-  } catch {
-    // ignore
-  }
-  for (const name of ['README.md', 'README.zh-CN.md', 'README']) {
-    const rp = path.join(dir, name)
-    if (fs.existsSync(rp)) {
-      try {
-        const head = fs
-          .readFileSync(rp, 'utf8')
-          .split(/\r?\n/)
-          .slice(0, 24)
-          .join('\n')
-          .trim()
-        if (head) {
-          lines.push(`${name} excerpt:\n${head.slice(0, 900)}`)
-        }
-      } catch {
-        // ignore
-      }
-      break
-    }
-  }
-  return lines.join('\n').slice(0, 1800)
-}
-
-export function isConcreteWorktreeSelector(sel) {
-  const clean = String(sel || '').trim()
-  return Boolean(clean && clean !== 'active' && clean !== 'current')
-}
-
-function normalizeFsPath(p) {
-  return String(p || '').trim().replace(/\/+$/, '')
-}
-
-export function inferLegacyAnchorWorktree(thread) {
-  const msgs = Array.isArray(thread?.messages) ? thread.messages : []
-  const homeDir = normalizeFsPath(os.homedir())
-  let fallback = null
-  for (const m of msgs) {
-    if (m?.role !== 'assistant') continue
-    const p = normalizeFsPath(m.worktreePath)
-    if (!p) continue
-    const candidate = { path: p, name: String(m.worktreeName || '').trim() }
-    if (!fallback) fallback = candidate
-    if (p !== homeDir && p !== '/tmp' && p !== '/private/tmp') {
-      return candidate
-    }
-  }
-  return fallback
-}
-
-function loadThreadsSync(storePath) {
-  try {
-    if (fs.existsSync(storePath)) {
-      const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'))
-      if (Array.isArray(parsed)) {
-        // Recover any thread left stuck in working/delegating after a crash/restart
-        for (const th of parsed) {
-          th.engine = 'freehand'
-          try {
-            th.targetHost = validateFleetHostId(th.targetHost || getLocalHostId(), { allowAuto: true })
-          } catch {
-            th.targetHost = getLocalHostId()
-          }
-          // Pin legacy unpinned threads back to their original turn-1 repository so focus changes never drift them
-          if (!isConcreteWorktreeSelector(th.worktreeSelector)) {
-            const anchor = inferLegacyAnchorWorktree(th)
-            if (anchor?.path) {
-              th.worktreeSelector = `path:${anchor.path}`
-              th.worktreePath = anchor.path
-              if (anchor.name) th.worktreeName = anchor.name
-            }
-          } else if (String(th.worktreeSelector).startsWith('path:') && !th.worktreePath) {
-            th.worktreePath = normalizeFsPath(String(th.worktreeSelector).slice(5))
-          }
-          for (const msg of th?.messages || []) {
-            if (msg.role === 'assistant' && ['thinking', 'delegating', 'synthesizing'].includes(msg.status)) {
-              msg.status = 'error'
-              msg.error = msg.error || '插件重启，上轮后台执行已中断（可点「重试本轮」继续）'
-            }
-            if (
-              msg.role === 'assistant' &&
-              (msg.status === 'awaiting_dispatch' || (msg.dispatchApproval && !msg.dispatchApproval.resolvedAt))
-            ) {
-              if (msg.dispatchApproval && !msg.dispatchApproval.resolvedAt) {
-                msg.dispatchApproval.resolvedAt = Date.now()
-                msg.dispatchApproval.decision = msg.dispatchApproval.decision || 'expired'
-                msg.dispatchApproval.status = 'expired'
-              }
-              if (msg.status === 'awaiting_dispatch') {
-                msg.status = 'error'
-                msg.error = msg.error || '插件重启，待确认的派发方案已失效（可点「重试本轮」重新规划）'
-                msg.finishedAt = msg.finishedAt || Date.now()
-              }
-            }
-            for (const d of msg?.delegations || []) {
-              if (d.status === 'working' || d.status === 'pending') {
-                d.status = 'cancelled'
-                d.error = d.error || '插件重启中断'
-              }
-            }
-          }
-        }
-        return parsed
-      }
-    }
-  } catch {
-    // ignore corrupt file
-  }
-  return []
-}
-
-export function compactThreadsForDisk(threads) {
-  return threads.slice(0, 30).map((t) => {
-    if (!t || !Array.isArray(t.messages)) return t
-    return {
-      ...t,
-      messages: t.messages.map((m) => {
-        if (!m || typeof m !== 'object') return m
-        const isSettled = !['thinking', 'delegating', 'synthesizing'].includes(String(m.status || ''))
-        let nextMsg = m
-        // Slim recalledMemories on settled messages (drops large bodies/raw payloads that bloat super-threads.json ~40%)
-        if (isSettled && Array.isArray(m.recalledMemories) && m.recalledMemories.length > 0) {
-          const slimMemories = m.recalledMemories.slice(0, 6).map((rm) => {
-            if (!rm || typeof rm !== 'object') return rm
-            const rawSnippet = String(rm.snippet || rm.excerpt || rm.summary || rm.body || rm.content || '').trim()
-            return {
-              ...(rm.id ? { id: rm.id } : {}),
-              ...(rm.title ? { title: String(rm.title).slice(0, 120) } : {}),
-              ...(rm.type ? { type: rm.type } : {}),
-              ...(rm.scope ? { scope: rm.scope } : {}),
-              ...(rm.score !== undefined ? { score: rm.score } : {}),
-              ...(rawSnippet ? { snippet: rawSnippet.slice(0, 140) } : {})
-            }
-          })
-          nextMsg = { ...nextMsg, recalledMemories: slimMemories }
-        }
-        if (Array.isArray(m.delegations) && m.delegations.length > 0) {
-          const nextDelegations = m.delegations.map((d) => {
-            if (!d || d.status === 'working') return d
-            let nextD = d
-            // When full log is already persisted on disk, keep a crisp 1200-char inline preview in super-threads.json
-            if (d.logPath && typeof d.output === 'string' && d.output.length > 1200) {
-              nextD = { ...nextD, output: d.output.slice(0, 1200) }
-            }
-            if (Array.isArray(nextD.traceEvents) && nextD.traceEvents.length > 30) {
-              nextD = { ...nextD, traceEvents: nextD.traceEvents.slice(-30) }
-            }
-            return nextD
-          })
-          nextMsg = { ...nextMsg, delegations: nextDelegations }
-        }
-        return nextMsg
-      })
-    }
+function callSupervisorBrain(opts = {}) {
+  return callSupervisorBrainHelper({
+    deepseekUrl: DEFAULT_BRIDGE_BASE,
+    ...opts,
+    brains: SUPERVISOR_BRAINS
   })
-}
-
-const SCRATCH_ONLY_READONLY_RE =
-  /(?:只读|不改仓库|不修改仓库|禁止修改仓库|不得修改[^\n]{0,12}仓库|不改[^\n]{0,10}代码|不碰[^\n]{0,10}仓库|仅写[^\n]{0,16}scratch|只写[^\n]{0,16}scratch|落盘到[^\n]{0,20}(?:scratch|\$SA_SCRATCH_DIR))/i
-const REPO_WRITE_INTENT_RE = /(?:修改[^\n]{0,10}源码|改动[^\n]{0,10}代码|git\s+commit|提交代码|实现[^\n]{0,14}并跑测试)/i
-const SCRATCH_FILE_TARGET_RE =
-  /(?:\$SA_SCRATCH_DIR|\$\{SA_SCRATCH_DIR\}|\/\.conductor\/threads\/[^/\s"']+\/scratch|\bscratch)\/([a-zA-Z0-9._-]+\.(?:md|markdown|txt|json|ya?ml|patch|diff|py|js|mjs|ts|tsx|sh))/gi
-
-/**
- * Analyze a parallel dispatch batch to:
- *   1. Identify true repo-modifying `build` workers (skipping wasteful git worktree clones for
- *      scratch-only writers that explicitly declare the repo read-only).
- *   2. Detect same-scratch-file write collisions across concurrent workers (e.g. two parallel
- *      workers targeting `$SA_SCRATCH_DIR/step4-plan.md`) so colliding writers are serialized in
- *      order while disjoint workers remain fully parallel.
- */
-export function analyzeParallelBatchPlan(batchEntries = []) {
-  const repoBuildEntries = []
-  const scratchOnlyEntries = []
-  const writersByScratchFile = new Map()
-
-  for (const entry of batchEntries || []) {
-    if (!entry?.meta?.isWorker) continue
-    const cmd = String(entry?.act?.command || '')
-    const sp = parseSaWorkerCommandSpec(cmd)
-    if (!sp) continue
-    const isReadOnlyRole = ['research', 'review'].includes(sp.role) || sp.mode === 'plan'
-
-    // Extract explicit scratch file targets (`--output-file` or scratch/<file> references in command)
-    const targetFiles = new Set()
-    if (sp.outputFile) {
-      const base = path.basename(String(sp.outputFile).trim())
-      if (base && !base.startsWith('.')) targetFiles.add(base.toLowerCase())
-    }
-    let m
-    SCRATCH_FILE_TARGET_RE.lastIndex = 0
-    while ((m = SCRATCH_FILE_TARGET_RE.exec(cmd)) !== null) {
-      if (m[1]) targetFiles.add(m[1].toLowerCase())
-    }
-
-    const isScratchOnlyWriter =
-      !isReadOnlyRole &&
-      targetFiles.size > 0 &&
-      SCRATCH_ONLY_READONLY_RE.test(cmd) &&
-      !REPO_WRITE_INTENT_RE.test(cmd)
-
-    if (!isReadOnlyRole) {
-      if (isScratchOnlyWriter) {
-        scratchOnlyEntries.push(entry)
-      } else {
-        repoBuildEntries.push(entry)
-      }
-    }
-
-    // Track scratch writers (either build mode or explicit --output-file) for same-file collision detection
-    const isScratchWriter = (!isReadOnlyRole || Boolean(sp.outputFile)) && targetFiles.size > 0
-    if (isScratchWriter) {
-      for (const fname of targetFiles) {
-        if (!writersByScratchFile.has(fname)) writersByScratchFile.set(fname, [])
-        writersByScratchFile.get(fname).push(entry)
-      }
-    }
-  }
-
-  const conflictingFiles = new Map()
-  for (const [fname, list] of writersByScratchFile.entries()) {
-    if (list.length >= 2) {
-      conflictingFiles.set(fname, list)
-    }
-  }
-
-  return {
-    repoBuildEntries,
-    scratchOnlyEntries,
-    conflictingFiles
-  }
-}
-
-export function formatCleanWakeupWorkerLabel(agentLabel, agentId, modelUsed) {
-  const cleanAgent = String(agentLabel || agentId || 'worker').trim()
-  const cleanModel = formatModelIdentity(modelUsed)
-    .replace(/[·•\s]*默认$/u, '')
-    .trim()
-  if (!cleanModel) return cleanAgent
-  if (cleanAgent.toLowerCase() === cleanModel.toLowerCase()) return cleanAgent
-  return `${cleanAgent} · ${cleanModel}`
-}
-
-export function buildWakeupJobExcerpt(pill, maxChars = 360) {
-  const raw = extractReadableOutput(String(pill?.output || pill?.progressTail || pill?.error || '')).trim()
-  if (!raw) return ''
-  const lines = raw
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('[sa-worker]') && !l.startsWith('{"type":'))
-    .slice(0, 5)
-  const joined = lines.join('\n').trim()
-  if (!joined) return ''
-  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined
-}
-
-function saveThreadsSync(threads, storePath) {
-  fs.mkdirSync(path.dirname(storePath), { recursive: true })
-  const compact = compactThreadsForDisk(threads)
-  const tmp = `${storePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
-  fs.writeFileSync(tmp, `${JSON.stringify(compact)}\n`, { encoding: 'utf8', mode: 0o600 })
-  fs.chmodSync(tmp, 0o600)
-  fs.renameSync(tmp, storePath)
-}
-
-async function readGitDiffStat(cwd) {
-  if (!cwd || !fs.existsSync(cwd)) return ''
-  try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, 'diff', '--stat'], { timeout: 4000 })
-    return String(stdout || '').trim().slice(0, 1200)
-  } catch {
-    return ''
-  }
-}
-
-export function isWorkbenchArtifactPath(filePath) {
-  const clean = String(filePath || '').trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/')
-  if (!clean) return true
-  if (clean === '.orca' || clean.startsWith('.orca/') || clean.includes('/.orca/')) return true
-  if (/\.(?:superagent|memhub)$/i.test(clean)) return true
-  return false
-}
-
-export function diffChangedFiles(beforeList = [], afterList = []) {
-  const beforeByPath = new Map()
-  for (const item of beforeList || []) {
-    if (item?.path) beforeByPath.set(item.path, item)
-  }
-  const delta = []
-  for (const item of afterList || []) {
-    if (!item?.path || isWorkbenchArtifactPath(item.path)) continue
-    const prev = beforeByPath.get(item.path)
-    const statusChanged = !prev || prev.status !== item.status
-    const mtimeAdvanced =
-      prev && typeof item.mtimeMs === 'number' && typeof prev.mtimeMs === 'number' && item.mtimeMs > prev.mtimeMs + 1
-    if (statusChanged || mtimeAdvanced) {
-      delta.push({ status: item.status || 'M', path: item.path })
-    }
-  }
-  return delta
-}
-
-async function readGitHead(cwd) {
-  if (!cwd || !fs.existsSync(cwd)) return null
-  try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { timeout: 2500 })
-    const sha = String(stdout || '').trim()
-    return /^[0-9a-f]{7,40}$/i.test(sha) ? sha : null
-  } catch {
-    return null
-  }
-}
-
-async function readGitCommittedChangedFiles(cwd, beforeHead) {
-  if (!cwd || !beforeHead || !fs.existsSync(cwd)) return []
-  try {
-    const afterHead = await readGitHead(cwd)
-    if (!afterHead || afterHead === beforeHead) return []
-    const { stdout } = await execFileAsync('git', ['-C', cwd, 'diff', '--name-status', `${beforeHead}..${afterHead}`], {
-      timeout: 3500
-    })
-    const rows = []
-    for (const line of String(stdout || '').split(/\r?\n/)) {
-      const parts = line.trim().split('\t')
-      if (parts.length < 2) continue
-      const status = (parts[0] || 'M').slice(0, 2).trim() || 'M'
-      const rel = (parts.at(-1) || '').trim()
-      if (!rel || isWorkbenchArtifactPath(rel)) continue
-      rows.push({ status, path: rel })
-      if (rows.length >= 60) break
-    }
-    return rows
-  } catch {
-    return []
-  }
-}
-
-export function mergeChangedFileLists(uncommitted = [], committed = []) {
-  const byPath = new Map()
-  for (const item of committed || []) {
-    if (item?.path && !isWorkbenchArtifactPath(item.path)) {
-      byPath.set(item.path, { status: item.status || 'M', path: item.path })
-    }
-  }
-  for (const item of uncommitted || []) {
-    if (item?.path && !isWorkbenchArtifactPath(item.path)) {
-      byPath.set(item.path, { status: item.status || 'M', path: item.path })
-    }
-  }
-  return Array.from(byPath.values()).slice(0, 60)
-}
-
-async function readGitChangedFiles(cwd) {
-  if (!cwd || !fs.existsSync(cwd)) return []
-  try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, 'status', '--porcelain'], { timeout: 3500 })
-    const rows = []
-    for (const l of String(stdout || '').split(/\r?\n/)) {
-      if (l.length < 4) continue
-      const status = l.slice(0, 2).trim() || 'M'
-      let rel = l.slice(3).trim()
-      if (rel.includes(' -> ')) rel = rel.split(' -> ').at(-1).trim()
-      rel = rel.replace(/^"(.*)"$/, '$1')
-      if (!rel || isWorkbenchArtifactPath(rel)) continue
-      let mtimeMs = null
-      try {
-        mtimeMs = fs.statSync(path.join(cwd, rel)).mtimeMs
-      } catch {
-        mtimeMs = null
-      }
-      rows.push({ status, path: rel, mtimeMs })
-      if (rows.length >= 60) break
-    }
-    return rows
-  } catch {
-    return []
-  }
-}
-
-function shellQuote(str) {
-  return `'${String(str || '').replace(/'/g, "'\\''")}'`
-}
-
-function detectVerifiedTestPass(output) {
-  const txt = String(output || '')
-  if (!txt) return false
-  if (/ℹ\s+pass\s+[1-9]\d*[\s\S]{0,160}ℹ\s+fail\s+0\b/.test(txt)) return true
-  if (/\b[1-9]\d*\s+passed\b/i.test(txt) && !/\b[1-9]\d*\s+failed\b/i.test(txt) && !/\bFAIL\b/.test(txt)) {
-    return true
-  }
-  if (/^ok\s+\S+\s+\d+(?:\.\d+)?s/m.test(txt) && !/^FAIL\b/m.test(txt)) return true
-  return false
-}
-
-const USER_AGENT_MENTION_PATTERNS = Object.freeze({
-  claude: /\bclaude\b|anthropic/i,
-  codex: /\bcodex\b|\bopenai\b|\bgpt[-\s]?[56]/i,
-  grok: /\bgrok\b|\bxai\b/i,
-  'glm-53': /\bglm\b|\bzcode\b|智谱/i,
-  'kimi-k31': /\bkimi\b|月之暗面|moonshot/i,
-  'step-5': /\bstep[-\s]?5\b|\bstepfun\b|阶跃/i,
-  'doubao-21': /\bdoubao\b|\bomp\b|豆包/i,
-  'minimax-m3': /\bminimax\b/i,
-  'mimo-code': /\bmimo\b|小米/i,
-  'qwen-code': /\bqwen\b|千问|通义/i,
-  dsh: /\bdeepseek\b|\bdsh\b/i,
-  cursor: /\bcursor\b/i,
-  'manus-research': /\bmanus\b/i,
-  antigravity: /\bantigravity\b|\bagy\b|\bgemini\b/i
-})
-
-/**
- * Return the roster agent ONLY when the Brain passed `--agent <x>` AND the user
- * genuinely mentioned that agent/vendor in `userText`. Prevents the Supervisor Brain
- * from silently hijacking FuguNano × Decision Model routing with unprompted guesses.
- */
-export function matchUserExplicitAgent(userText, specAgent, roster = []) {
-  const raw = String(specAgent || '').trim().toLowerCase()
-  if (!raw || raw === 'auto') return null
-  const agent =
-    (roster || []).find(
-      (a) =>
-        a &&
-        a.available &&
-        !a.depleted &&
-        (String(a.id || '').toLowerCase() === raw ||
-          String(a.orcaAgent || '').toLowerCase() === raw ||
-          String(a.vendor || '').toLowerCase() === raw)
-    ) || null
-  if (!agent) return null
-  const u = String(userText || '')
-  if (!u) return null
-  const pat = USER_AGENT_MENTION_PATTERNS[agent.id]
-  if (pat && pat.test(u)) return agent
-  if (u.toLowerCase().includes(agent.id.toLowerCase())) return agent
-  if (agent.orcaAgent && u.toLowerCase().includes(String(agent.orcaAgent).toLowerCase())) return agent
-  return null
-}
-
-/**
- * Single Unified Routing Authority (v5.6.0):
- * Shared by BOTH the Pre-Dispatch Confirmation Card and Direct / Smart Auto-Pass execution,
- * eliminating split-brain between Decision Model, FuguNano, Supervisor Brain, and `bin/sa-worker`.
- *
- * Strict priority:
- *   1. User explicitly named agent in prompt
- *   2. Pinned `roleBindings[role]`
- *   3. Locked cross-vendor paired Reviewer (for `review` following `implement`)
- *   4. FuguNano Scoped `Trusted` rule (project -> global) [except `shadow` mode]
- *   5. Decision Model (Nemotron 3.5 / Local Bandit + posterior + memfw) [in `prefill` mode]
- *   6. Legacy `pickBestAgent` CodexBar fallback
- */
-export function resolveUnifiedWorkerDispatch({
-  spec,
-  userText = '',
-  roster = [],
-  livePolicy = {},
-  learnedRec = null,
-  decision = null,
-  learningMode = 'prefill',
-  pairedReviewer = null,
-  excludeVendors = []
-} = {}) {
-  const excludedSet = new Set(
-    [...(excludeVendors || []), spec?.excludeVendor]
-      .map((v) => String(v || '').trim().toLowerCase())
-      .filter(Boolean)
-  )
-  const isEligible = (a) => {
-    if (!a || !a.available || a.depleted) return false
-    if (a.cloudOnly && spec?.role !== 'research') return false
-    if (excludedSet.has(String(a.vendor || '').trim().toLowerCase())) return false
-    return true
-  }
-  const byId = new Map((roster || []).map((a) => [a.id, a]))
-
-  let agent = null
-  let authority = 'codexbar-fallback'
-  let suggestedModel = null
-  let suggestedEffort = null
-  let suggestedContext = null
-
-  // 1. User explicitly named agent in prompt
-  const userNamed = matchUserExplicitAgent(userText, spec?.agent, roster)
-  if (userNamed && isEligible(userNamed)) {
-    agent = userNamed
-    authority = 'user-explicit'
-  }
-
-  // 2. Manual role binding
-  if (!agent) {
-    const pinnedId = livePolicy?.roleBindings?.[spec?.role]
-    if (pinnedId && pinnedId !== 'auto') {
-      const pinned = byId.get(pinnedId)
-      if (isEligible(pinned)) {
-        agent = pinned
-        authority = 'role-binding'
-      }
-    }
-  }
-
-  // 3. Locked cross-vendor paired Reviewer from current turn's implement step
-  if (!agent && spec?.role === 'review' && pairedReviewer?.agentId) {
-    const locked = byId.get(pairedReviewer.agentId)
-    if (isEligible(locked)) {
-      agent = locked
-      authority = 'paired-reviewer'
-      suggestedModel = pairedReviewer.model || null
-      suggestedEffort = pairedReviewer.effort && pairedReviewer.effort !== 'auto' ? pairedReviewer.effort : null
-    }
-  }
-
-  // 4. FuguNano Scoped Trusted rule (project -> global)
-  if (!agent && learningMode !== 'shadow' && learnedRec?.status === 'trusted' && learnedRec.agentId) {
-    const trusted = byId.get(learnedRec.agentId)
-    if (isEligible(trusted)) {
-      agent = trusted
-      authority = 'fugu-trusted'
-      suggestedModel = learnedRec.model || null
-      suggestedEffort = learnedRec.effort && learnedRec.effort !== 'auto' ? learnedRec.effort : null
-      suggestedContext = learnedRec.context && learnedRec.context !== 'auto' ? learnedRec.context : null
-    }
-  }
-
-  // 5. Decision Model (Nemotron 3.5 / Local Bandit + verifier posterior + memfw)
-  if (!agent && learningMode !== 'shadow' && learningMode !== 'auto_trusted') {
-    if (decision?.chosen?.agentId) {
-      const decAgent = byId.get(decision.chosen.agentId)
-      if (isEligible(decAgent)) {
-        agent = decAgent
-        authority = decision.engine || 'local-bandit'
-        suggestedModel = decision.chosen.model || null
-        suggestedEffort = decision.chosen.effort && decision.chosen.effort !== 'auto' ? decision.chosen.effort : null
-        suggestedContext = decision.chosen.context && decision.chosen.context !== 'auto' ? decision.chosen.context : null
-      }
-    } else if (learnedRec?.agentId) {
-      const postAgent = byId.get(learnedRec.agentId)
-      if (isEligible(postAgent)) {
-        agent = postAgent
-        authority = learnedRec.source || 'fugu-posterior'
-        suggestedModel = learnedRec.model || null
-        suggestedEffort = learnedRec.effort && learnedRec.effort !== 'auto' ? learnedRec.effort : null
-        suggestedContext = learnedRec.context && learnedRec.context !== 'auto' ? learnedRec.context : null
-      }
-    }
-  }
-
-  // 6. CodexBar fallback (also used as clean control baseline in `shadow` mode)
-  if (!agent) {
-    agent = pickBestAgent(roster, {
-      role: spec?.role || 'implement',
-      excludeVendors: Array.from(excludedSet),
-      policy: livePolicy
-    })
-    authority = 'codexbar-fallback'
-  }
-
-  const requestedAgentLower = String(spec?.agent || '').trim().toLowerCase()
-  const resolvedAgentMatchesSpec =
-    !requestedAgentLower ||
-    requestedAgentLower === 'auto' ||
-    String(agent?.id || '').toLowerCase() === requestedAgentLower ||
-    String(agent?.orcaAgent || '').toLowerCase() === requestedAgentLower ||
-    String(agent?.vendor || '').toLowerCase() === requestedAgentLower
-  // Never leak a foreign vendor's --model (e.g. Brain's --model opus) onto a rerouted economy agent,
-  // and honor cost-aware model tier down-shifts (e.g. sonnet for medium tasks) unless user explicitly named it.
-  const effectiveModelInput =
-    authority === 'user-explicit'
-      ? spec?.model || suggestedModel
-      : !resolvedAgentMatchesSpec
-        ? suggestedModel
-        : suggestedModel || spec?.model
-
-  const profile = resolveWorkerExecutionProfile({
-    agent,
-    role: spec?.role || 'implement',
-    mode: spec?.mode,
-    effort: spec?.effort || suggestedEffort,
-    tier: spec?.tier,
-    model: effectiveModelInput,
-    context: spec?.context || suggestedContext,
-    roleProfile: livePolicy?.roleProfiles?.[spec?.role] || null
-  })
-
-  return { agent, authority, profile, costProfile: getAgentCostProfile(agent?.id) }
-}
-
-async function readOpenAiSseStream(resp, onChunk) {
-  const reader = resp.body.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buf = ''
-  let contentAccum = ''
-  let reasoningAccum = ''
-  let toolName = ''
-  let toolArgsAccum = ''
-
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buf += decoder.decode(value, { stream: true })
-    const lines = buf.split(/\r?\n/)
-    buf = lines.pop() || ''
-    for (const rawLine of lines) {
-      const line = rawLine.trim()
-      if (!line.startsWith('data:')) continue
-      const payload = line.slice(5).trim()
-      if (!payload || payload === '[DONE]') continue
-      try {
-        const obj = JSON.parse(payload)
-        const delta = obj?.choices?.[0]?.delta || {}
-        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-          reasoningAccum += delta.reasoning_content
-          onChunk?.({ contentAccum, reasoningAccum })
-        }
-        if (typeof delta.content === 'string' && delta.content) {
-          contentAccum += delta.content
-          onChunk?.({ contentAccum, reasoningAccum })
-        }
-        if (Array.isArray(delta.tool_calls) && delta.tool_calls[0]) {
-          const tc = delta.tool_calls[0]
-          if (tc.function?.name) toolName += tc.function.name
-          if (tc.function?.arguments) toolArgsAccum += tc.function.arguments
-        }
-      } catch {
-        // ignore partial/keepalive frames
-      }
-    }
-  }
-  return { content: contentAccum.trim(), toolName: toolName.trim(), toolArgs: toolArgsAccum.trim() }
-}
-
-/**
- * Call the configured Supervisor Brain (default DeepSeek-1214 via local 8093 bridge,
- * supporting real SSE token streaming with seamless JSON fallback).
- */
-async function callSupervisorBrain({
-  brainId = 'deepseek-flash',
-  systemPrompt,
-  messages,
-  cwd,
-  fetchImpl = globalThis.fetch,
-  headlessRunner = runHeadlessWorker,
-  deepseekUrl = DEFAULT_BRIDGE_BASE,
-  timeoutMs = 60_000,
-  signal = null,
-  onStreamDelta = null
-}) {
-  const brain = SUPERVISOR_BRAINS.find((b) => b.id === brainId) || SUPERVISOR_BRAINS[0]
-
-  if (brain.kind === 'headless-brain') {
-    const flatPrompt = [
-      systemPrompt,
-      '',
-      ...messages.map((m) => `${m.role === 'user' ? '用户' : '主管'}: ${m.content}`)
-    ].join('\n\n')
-    const res = await headlessRunner({
-      agent: { id: brain.id, label: brain.label, orcaAgent: brain.orcaAgent },
-      prompt: flatPrompt,
-      cwd,
-      timeoutMs: Math.max(timeoutMs, 90_000),
-      signal
-    })
-    if (res?.ok && res.output) return res.output
-    throw new Error(res?.error || `${brain.label} 无响应`)
-  }
-
-  // DeepSeek HTTP path (with automatic flash -> v4-pro fallback)
-  const models =
-    brain.model === DEEPSEEK_PLANNER_MODEL
-      ? [DEEPSEEK_PLANNER_MODEL, DEEPSEEK_FALLBACK_MODEL]
-      : [brain.model, DEEPSEEK_PLANNER_MODEL]
-
-  // Strip internal underscore metadata keys before sending messages over HTTP
-  const wireMessages = messages.map((m) => ({ role: m.role, content: m.content }))
-  const wantStream = typeof onStreamDelta === 'function'
-
-  let lastErr = null
-  for (const model of models) {
-    try {
-      const resp = await fetchImpl(deepseekUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          temperature: 0.2,
-          stream: wantStream,
-          messages: [{ role: 'system', content: systemPrompt }, ...wireMessages]
-        }),
-        signal: signal || (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined)
-      })
-      if (!resp?.ok) {
-        lastErr = new Error(`HTTP ${resp?.status || 0}`)
-        continue
-      }
-
-      const ct = String(resp.headers?.get?.('content-type') || '').toLowerCase()
-      if (wantStream && ct.includes('text/event-stream') && typeof resp.body?.getReader === 'function') {
-        let lastEmitAt = 0
-        const streamed = await readOpenAiSseStream(resp, ({ contentAccum, reasoningAccum }) => {
-          const now = Date.now()
-          if (now - lastEmitAt < 65) return
-          lastEmitAt = now
-          const extracted = extractPartialReplyStream(contentAccum)
-          const reasoningTail = reasoningAccum
-            ? reasoningAccum
-                .trim()
-                .split(/\r?\n/)
-                .map((l) => l.trim())
-                .filter(Boolean)
-                .at(-1)
-                ?.slice(0, 96) || ''
-            : ''
-          onStreamDelta({
-            phase: extracted.phase,
-            content: extracted.content,
-            reasoningTail,
-            chars: contentAccum.length + reasoningAccum.length
-          })
-        })
-        if (streamed.content) return streamed.content
-        if (streamed.toolName === 'bash' && streamed.toolArgs) {
-          try {
-            const parsedArgs = JSON.parse(streamed.toolArgs)
-            if (parsedArgs?.command) return JSON.stringify({ action: 'bash', ...parsedArgs })
-          } catch {
-            // ignore
-          }
-        }
-        lastErr = new Error('empty streamed completion')
-        continue
-      }
-
-      const data = await resp.json()
-      const msg = data?.choices?.[0]?.message
-      const content = String(msg?.content || '').trim()
-      if (content) return content
-      const tc = Array.isArray(msg?.tool_calls) ? msg.tool_calls[0] : null
-      if (tc?.function?.name === 'bash' && tc?.function?.arguments) {
-        try {
-          const parsedArgs =
-            typeof tc.function.arguments === 'string' ? JSON.parse(tc.function.arguments) : tc.function.arguments
-          if (parsedArgs?.command) {
-            return JSON.stringify({ action: 'bash', ...parsedArgs })
-          }
-        } catch {
-          // ignore malformed tool_calls
-        }
-      }
-      lastErr = new Error('empty completion')
-    } catch (err) {
-      lastErr = err
-      if (signal?.aborted) throw err
-    }
-  }
-  throw lastErr || new Error('Supervisor brain unavailable')
-}
-
-/**
- * Compact wire-safe serializer for Orca IPC transport:
- * Orca Host caps `panels.post` pushes at 256 KiB and RPC responses at 1 MiB.
- * Keeping every snapshot <= 180 KiB (typically 35–75 KiB) eliminates silent push drops
- * and 1 MiB RPC disconnects while preserving 100% of full logs on disk via `readStepDetail`.
- */
-export const MAX_TRANSPORT_SNAPSHOT_BYTES = 180 * 1024
-
-function slimDelegationForTransport(d, { isRecentMsg = false } = {}) {
-  if (!d || typeof d !== 'object') return d
-  const isWorking = d.status === 'working'
-  const rawCmd = String(d.command || '')
-  const rawOut = String(d.output || '')
-  const traceCount = Array.isArray(d.traceEvents) ? d.traceEvents.length : Number(d.traceCount || 0)
-  const changedFileCount = Array.isArray(d.changedFiles) ? d.changedFiles.length : Number(d.changedFileCount || 0)
-  const out = {
-    key: d.key,
-    title: d.title,
-    role: d.role,
-    agentId: d.agentId,
-    status: d.status,
-    elapsedMs: Number(d.elapsedMs || 0),
-    traceCount,
-    changedFileCount,
-    hasFullDetail: Boolean(rawCmd || rawOut || d.logPath || d.digestPath || traceCount > 0 || changedFileCount > 0)
-  }
-  if (d.agentLabel && d.agentLabel !== d.agentId) out.agentLabel = d.agentLabel
-  if (d.vendor) out.vendor = d.vendor
-  if (d.jobId) out.jobId = d.jobId
-  if (d.async) out.async = true
-  if (d.startedAt) out.startedAt = d.startedAt
-  if (d.finishedAt) out.finishedAt = d.finishedAt
-  if (d.execMode) out.execMode = d.execMode
-  if (d.effort) out.effort = d.effort
-  if (d.modelUsed) out.modelUsed = d.modelUsed
-  if (d.modelProvider) out.modelProvider = d.modelProvider
-  if (d.modelSource) out.modelSource = d.modelSource
-  if (d.contextPreset && d.contextPreset !== 'auto') out.contextPreset = d.contextPreset
-  if (d.reviewVerdict) out.reviewVerdict = d.reviewVerdict
-  if (d.failoverNote) out.failoverNote = String(d.failoverNote).slice(0, 180)
-  if (d.error) out.error = String(d.error).slice(0, 260)
-  if (d.exitCode !== undefined && d.exitCode !== null) out.exitCode = d.exitCode
-  if (d.isolatedBranch) out.isolatedBranch = d.isolatedBranch
-  if (d.mergeConflictBranch) out.mergeConflictBranch = d.mergeConflictBranch
-  if (rawOut.length > 0) out.outputLength = rawOut.length
-
-  // Live working pills need streaming tail, watchdog timers & recent traces; settled pills load full details on-demand via `readStepDetail`
-  if (isWorking) {
-    if (d.progressTail) out.progressTail = String(d.progressTail).slice(-240)
-    if (Array.isArray(d.traceEvents) && d.traceEvents.length > 0) out.traceEvents = d.traceEvents.slice(-12)
-    if (d.timeoutSec != null) out.timeoutSec = d.timeoutSec
-    if (d.maxSec != null) out.maxSec = d.maxSec
-    if (d.idleSec != null) out.idleSec = d.idleSec
-    if (d.extendedSec) out.extendedSec = Number(d.extendedSec)
-    if (d.activityState) out.activityState = d.activityState
-    if (d.idleMs) out.idleMs = Number(d.idleMs)
-    if (d.procCount && Number(d.procCount) > 1) out.procCount = Number(d.procCount)
-  } else if (isRecentMsg && rawOut.length > 0 && !d.logPath) {
-    out.output = rawOut.length > 320 ? `${rawOut.slice(0, 320)}…` : rawOut
-  }
-  return out
-}
-
-function slimDispatchApprovalForTransport(ap) {
-  if (!ap || typeof ap !== 'object') return ap
-  const settled = Boolean(ap.resolvedAt || ap.decision || (ap.status && ap.status !== 'pending'))
-  if (!settled) return ap
-  return {
-    id: ap.id,
-    status: ap.status || ap.decision || 'resolved',
-    decision: ap.decision || null,
-    ...(ap.guardTriggered ? { guardTriggered: true } : {}),
-    resolvedAt: ap.resolvedAt || null,
-    items: (ap.items || []).map((it) => ({
-      index: it.index,
-      isWorker: Boolean(it.isWorker),
-      label: it.label,
-      role: it.role,
-      agentId: it.chosen?.agentId || it.agentId,
-      model: it.chosen?.model ?? it.model,
-      mode: it.chosen?.mode || it.mode,
-      effort: it.chosen?.effort || it.effort,
-      context: it.chosen?.context || it.context,
-      ...(it.guardVerdict ? { guardVerdict: it.guardVerdict } : {})
-    }))
-  }
-}
-
-function slimMessageForTransport(m, { isRecentMsg = false, contentCap = 6000 } = {}) {
-  if (!m || typeof m !== 'object') return m
-  const rawContent = String(m.content || '')
-  const recalled =
-    Array.isArray(m.recalledMemories) && m.recalledMemories.length > 0
-      ? m.recalledMemories.slice(0, 4).map((r) => ({
-          id: r?.id || '',
-          title: String(r?.title || r?.id || '').slice(0, 96),
-          layer: r?.layer || 'current',
-          ...(isRecentMsg && r?.excerpt ? { excerpt: String(r.excerpt).slice(0, 140) } : {})
-        }))
-      : undefined
-  const out = {
-    id: m.id,
-    role: m.role,
-    content: rawContent.length > contentCap ? `${rawContent.slice(0, contentCap)}\n…[已截断，完整内容见本地记录]` : rawContent,
-    createdAt: m.createdAt
-  }
-  if (m.status) out.status = m.status
-  if (m.engine) out.engine = m.engine
-  if (m.brainId) out.brainId = m.brainId
-  if (m.brainLabel) out.brainLabel = m.brainLabel
-  if (m.targetHost) out.targetHost = m.targetHost
-  if (m.worktreePath) out.worktreePath = m.worktreePath
-  if (m.worktreeName) out.worktreeName = m.worktreeName
-  if (m.role === 'assistant') {
-    out.intro = m.intro ? String(m.intro).slice(0, 240) : ''
-    out.delegations = Array.isArray(m.delegations)
-      ? m.delegations.map((d) => slimDelegationForTransport(d, { isRecentMsg }))
-      : []
-  } else if (Array.isArray(m.delegations) && m.delegations.length > 0) {
-    out.delegations = m.delegations.map((d) => slimDelegationForTransport(d, { isRecentMsg }))
-  }
-  if (m.meter) out.meter = m.meter
-  if (m.diffStat) out.diffStat = String(m.diffStat).slice(0, 400)
-  if (m.reviewedAt) out.reviewedAt = m.reviewedAt
-  if (m.error) out.error = String(m.error).slice(0, 320)
-  if (m.finishedAt) out.finishedAt = m.finishedAt
-  if (recalled) out.recalledMemories = recalled
-  if (m.savedToMemfw) out.savedToMemfw = m.savedToMemfw
-  if (m.attention) out.attention = m.attention
-  if (m.dispatchApproval) out.dispatchApproval = slimDispatchApprovalForTransport(m.dispatchApproval)
-  if (m.groundingCheck) out.groundingCheck = m.groundingCheck
-  if (m.resumeCount) out.resumeCount = m.resumeCount
-  if (m.isAsyncWakeup) out.isAsyncWakeup = true
-  if (m.wakeupJobId) out.wakeupJobId = m.wakeupJobId
-  if (m.wakeupJobTitle) out.wakeupJobTitle = m.wakeupJobTitle
-  if (m.wakeupJobStatus) out.wakeupJobStatus = m.wakeupJobStatus
-  if (m.wakeupWorkerLabel) out.wakeupWorkerLabel = m.wakeupWorkerLabel
-  if (m.wakeupElapsedSec !== undefined) out.wakeupElapsedSec = m.wakeupElapsedSec
-  return out
-}
-
-export function slimSnapshotForTransport(snap, { maxBytes = MAX_TRANSPORT_SNAPSHOT_BYTES } = {}) {
-  if (!snap || typeof snap !== 'object') return snap
-  const clone = { ...snap }
-  if (clone.activeThread && Array.isArray(clone.activeThread.messages)) {
-    const allMsgs = clone.activeThread.messages
-    const MAX_WIRE_MSGS = 48
-    const omitted = Math.max(0, allMsgs.length - MAX_WIRE_MSGS)
-    const kept = omitted > 0 ? allMsgs.slice(-MAX_WIRE_MSGS) : allMsgs
-    clone.activeThread = {
-      ...clone.activeThread,
-      omittedMessageCount: omitted,
-      messages: kept.map((m, i) => slimMessageForTransport(m, { isRecentMsg: i >= kept.length - 3 }))
-    }
-  }
-  if (clone.overview && Array.isArray(clone.overview.activeWorkers)) {
-    clone.overview = {
-      ...clone.overview,
-      activeWorkers: clone.overview.activeWorkers.slice(0, 20).map((w) => ({
-        ...w,
-        progressTail: String(w.progressTail || '').slice(-160)
-      }))
-    }
-  }
-  if (clone.experience && Array.isArray(clone.experience.recent)) {
-    clone.experience = {
-      ...clone.experience,
-      recent: clone.experience.recent.slice(-15)
-    }
-  }
-
-  const toPureJson = (obj) => JSON.parse(JSON.stringify(obj))
-  const measure = (obj) => Buffer.byteLength(JSON.stringify(obj), 'utf8')
-  if (measure(clone) <= maxBytes) return toPureJson(clone)
-
-  // Progressive safety-net trim if a huge thread still exceeds budget
-  if (clone.activeThread && Array.isArray(clone.activeThread.messages)) {
-    const msgs = clone.activeThread.messages
-    for (let i = 0; i < Math.max(0, msgs.length - 4); i += 1) {
-      const m = msgs[i]
-      if (m.content && m.content.length > 600) m.content = `${m.content.slice(0, 600)}…`
-      if (Array.isArray(m.delegations)) {
-        for (const d of m.delegations) {
-          d.output = ''
-          d.progressTail = ''
-          d.command = String(d.command || '').slice(0, 120)
-          d.traceEvents = []
-        }
-      }
-      if (m.recalledMemories) m.recalledMemories = []
-    }
-    if (measure(clone) <= maxBytes) return toPureJson(clone)
-
-    // Last resort: keep latest 14 messages + always preserve any unanswered attention
-    const keepCount = Math.min(14, msgs.length)
-    const dropped = msgs.length - keepCount
-    clone.activeThread = {
-      ...clone.activeThread,
-      omittedMessageCount: Number(clone.activeThread.omittedMessageCount || 0) + dropped,
-      messages: msgs.slice(-keepCount)
-    }
-    if (measure(clone) <= maxBytes) return toPureJson(clone)
-  }
-
-  if (clone.experience && Array.isArray(clone.experience.recent)) {
-    clone.experience = { ...clone.experience, recent: [] }
-  }
-  return toPureJson(clone)
 }
 
 export function createSupervisorChatManager({
@@ -1261,17 +325,6 @@ export function createSupervisorChatManager({
     return out
   }
 
-  function findUnansweredAttention(th) {
-    if (!th || !Array.isArray(th.messages)) return null
-    for (let i = th.messages.length - 1; i >= 0; i -= 1) {
-      const m = th.messages[i]
-      if (m?.role === 'assistant' && m.attention && !m.attention.answeredAt) {
-        return { msgId: m.id, attention: m.attention, createdAt: m.createdAt }
-      }
-    }
-    return null
-  }
-
   function isThreadAsyncEnabled(th) {
     if (th && typeof th.asyncWorkers === 'boolean') return th.asyncWorkers
     return Boolean(asyncWorkers)
@@ -1313,106 +366,8 @@ export function createSupervisorChatManager({
     return out
   }
 
-  function serializeJobSummary(job) {
-    const p = job.pill || {}
-    return {
-      jobId: job.id,
-      threadId: job.threadId,
-      turnId: job.turnId,
-      pillKey: job.pillKey,
-      title: p.title || '后台任务',
-      role: p.role || 'worker',
-      agentId: p.agentId || 'sa-worker',
-      agentLabel: p.agentLabel || p.agentId || 'sa-worker',
-      vendor: p.vendor || '',
-      modelUsed: p.modelUsed || job.act?._resolvedModel || null,
-      modelProvider: p.modelProvider || null,
-      modelSource: p.modelSource || null,
-      execMode: p.execMode || null,
-      effort: p.effort || null,
-      status: job.status,
-      startedAt: job.startedAt,
-      finishedAt: job.finishedAt || null,
-      elapsedMs: job.finishedAt ? Math.max(0, job.finishedAt - job.startedAt) : Date.now() - job.startedAt,
-      maxSec: p.maxSec || null,
-      idleSec: p.idleSec || null,
-      idleMs: Number(p.idleMs || 0),
-      activityState: p.activityState || 'active',
-      procCount: Number(p.procCount || 1),
-      progressTail: String(p.progressTail || '').slice(-220),
-      changedFileCount: Array.isArray(p.changedFiles) ? p.changedFiles.length : 0,
-      traceCount: Array.isArray(p.traceEvents) ? p.traceEvents.length : 0,
-      error: p.error ? String(p.error).slice(0, 180) : null,
-      logPath: p.logPath || null,
-      digestPath: p.digestPath || null,
-      outputFilePath: p.outputFilePath || null,
-      worktreeName: job.worktreeInfo?.displayName || ''
-    }
-  }
-
   function collectThreadJobsHistory(th, limit = 24) {
-    if (!th || !Array.isArray(th.messages)) return []
-    const runningByKey = new Map()
-    for (const j of getRunningJobsForThread(th.id)) {
-      runningByKey.set(`${j.turnId}:${j.pillKey}`, serializeJobSummary(j))
-    }
-    const items = []
-    for (let i = th.messages.length - 1; i >= 0 && items.length < limit; i -= 1) {
-      const m = th.messages[i]
-      if (m?.role !== 'assistant' || !Array.isArray(m.delegations)) continue
-      for (let k = m.delegations.length - 1; k >= 0 && items.length < limit; k -= 1) {
-        const d = m.delegations[k]
-        if (!d || (d.role !== 'worker' && d.role !== 'fleet')) continue
-        const rk = `${m.id}:${d.key}`
-        if (runningByKey.has(rk)) {
-          items.push(runningByKey.get(rk))
-          runningByKey.delete(rk)
-          continue
-        }
-        const isLive = d.status === 'working'
-        const jobEntry = {
-          jobId: d.jobId || `step_${m.id}_${d.key}`,
-          threadId: th.id,
-          turnId: m.id,
-          pillKey: d.key,
-          title: d.title || '后台任务',
-          role: d.role || 'worker',
-          agentId: d.agentId || 'sa-worker',
-          agentLabel: d.agentLabel || d.agentId || 'sa-worker',
-          vendor: d.vendor || '',
-          status: isLive ? 'running' : d.status || 'done',
-          startedAt: d.startedAt || m.createdAt || null,
-          elapsedMs: Number(d.elapsedMs || 0),
-          changedFileCount: Array.isArray(d.changedFiles) ? d.changedFiles.length : 0,
-          traceCount: Array.isArray(d.traceEvents) ? d.traceEvents.length : 0
-        }
-        if (d.modelUsed) jobEntry.modelUsed = d.modelUsed
-        if (d.modelProvider) jobEntry.modelProvider = d.modelProvider
-        if (d.modelSource) jobEntry.modelSource = d.modelSource
-        if (d.execMode) jobEntry.execMode = d.execMode
-        if (d.effort) jobEntry.effort = d.effort
-        if (d.finishedAt) jobEntry.finishedAt = d.finishedAt
-        if (d.error) jobEntry.error = String(d.error).slice(0, 180)
-        if (isLive) {
-          if (d.maxSec) jobEntry.maxSec = d.maxSec
-          if (d.idleSec) jobEntry.idleSec = d.idleSec
-          if (d.idleMs) jobEntry.idleMs = Number(d.idleMs)
-          if (d.activityState) jobEntry.activityState = d.activityState
-          if (d.procCount && Number(d.procCount) > 1) jobEntry.procCount = Number(d.procCount)
-          if (d.progressTail) jobEntry.progressTail = String(d.progressTail).slice(-180)
-        }
-        items.push(jobEntry)
-      }
-    }
-    for (const rem of runningByKey.values()) items.unshift(rem)
-    // Put running jobs first, then newest settled jobs
-    items.sort((a, b) => {
-      const ar = a.status === 'running' ? 0 : 1
-      const br = b.status === 'running' ? 0 : 1
-      if (ar !== br) return ar - br
-      return Number(b.startedAt || 0) - Number(a.startedAt || 0)
-    })
-    return items.slice(0, limit)
+    return collectThreadJobsHistoryFromStore(th, th?.id ? getRunningJobsForThread(th.id) : [], limit)
   }
 
   function recordThreadEvent(threadId, ev) {
@@ -2048,221 +1003,12 @@ export function createSupervisorChatManager({
     }
   }
 
-  function readStepDetail({ threadId = null, msgId = null, pillKey = null, jobId = null } = {}) {
-    const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0] || null
-    if (!th) return { ok: false, error: '未找到对应对话线程' }
-    let foundMsg = null
-    let foundPill = null
-    for (let i = (th.messages || []).length - 1; i >= 0; i -= 1) {
-      const m = th.messages[i]
-      if (msgId && m.id !== msgId) continue
-      for (const d of m.delegations || []) {
-        if ((jobId && d.jobId === jobId) || (pillKey && d.key === pillKey && (!msgId || m.id === msgId))) {
-          foundMsg = m
-          foundPill = d
-          break
-        }
-      }
-      if (foundPill) break
-    }
-    if (!foundPill) return { ok: false, error: '未找到该步骤记录' }
-
-    let fullOutput = String(foundPill.output || '')
-    const MAX_LOG_READ = 120 * 1024
-    if (foundPill.logPath && fs.existsSync(foundPill.logPath)) {
-      try {
-        const diskTxt = fs.readFileSync(foundPill.logPath, 'utf8')
-        if (diskTxt && diskTxt.length > fullOutput.length) {
-          fullOutput =
-            diskTxt.length > MAX_LOG_READ
-              ? `...[前部已截断 ${diskTxt.length - MAX_LOG_READ} 字符，完整日志见 ${foundPill.logPath}]...\n\n${diskTxt.slice(-MAX_LOG_READ)}`
-              : diskTxt
-        }
-      } catch {
-        // fallback to in-memory output
-      }
-    }
-    let digestContent = ''
-    if (foundPill.digestPath && fs.existsSync(foundPill.digestPath)) {
-      try {
-        digestContent = fs.readFileSync(foundPill.digestPath, 'utf8').slice(0, 12000)
-      } catch {
-        // ignore
-      }
-    }
-    return {
-      ok: true,
-      threadId: th.id,
-      msgId: foundMsg.id,
-      pillKey: foundPill.key,
-      jobId: foundPill.jobId || null,
-      title: foundPill.title || '',
-      agentId: foundPill.agentId || '',
-      agentLabel: foundPill.agentLabel || '',
-      modelUsed: foundPill.modelUsed || null,
-      modelProvider: foundPill.modelProvider || null,
-      modelSource: foundPill.modelSource || null,
-      status: foundPill.status,
-      command: String(foundPill.command || ''),
-      output: fullOutput,
-      digestContent,
-      progressTail: String(foundPill.progressTail || ''),
-      traceEvents: Array.isArray(foundPill.traceEvents) ? foundPill.traceEvents : [],
-      changedFiles: Array.isArray(foundPill.changedFiles) ? foundPill.changedFiles : [],
-      logPath: foundPill.logPath || null,
-      digestPath: foundPill.digestPath || null,
-      outputFilePath: foundPill.outputFilePath || null,
-      failoverNote: foundPill.failoverNote || null,
-      error: foundPill.error || null
-    }
+  function readStepDetail(opts = {}) {
+    return readStepDetailFromThreads(threads, opts)
   }
 
-  /**
-   * Worker-side full-text search across delegation outputs, trace events, commands,
-   * and on-disk scratch logs (`logPath` / `outputFilePath`), keeping IPC payloads tiny
-   * even when snapshot payloads are slimmed.
-   */
-  function searchStepLogs({ query = '', threadId = null, scope = 'thread', limit = 30 } = {}) {
-    const qRaw = String(query || '').trim()
-    if (!qRaw) return { ok: true, query: '', matches: [], scannedSteps: 0, truncated: false }
-    const qLower = qRaw.toLowerCase()
-    const maxMatches = Math.max(1, Math.min(80, Number(limit) || 30))
-    const MAX_FILE_SCAN_BYTES = 512 * 1024
-    const MAX_STEPS_SCANNED = 160
-    const targetThreads =
-      scope === 'all'
-        ? threads.slice(0, 20)
-        : [(threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]].filter(Boolean)
-
-    const matches = []
-    let scannedSteps = 0
-    let truncated = false
-
-    const makeSnippet = (text, idx) => {
-      const start = Math.max(0, idx - 60)
-      const end = Math.min(text.length, idx + qRaw.length + 120)
-      const chunk = text.slice(start, end).replace(/\s+/g, ' ').trim()
-      return `${start > 0 ? '…' : ''}${chunk}${end < text.length ? '…' : ''}`
-    }
-
-    const scanTextForMatch = (text, source) => {
-      if (!text) return null
-      const lower = text.toLowerCase()
-      const hitIdx = lower.indexOf(qLower)
-      if (hitIdx < 0) return null
-      const before = text.slice(0, hitIdx)
-      const lineNo = before.split('\n').length
-      return { source, lineNo, snippet: makeSnippet(text, hitIdx) }
-    }
-
-    outer: for (const th of targetThreads) {
-      const msgs = Array.isArray(th.messages) ? th.messages : []
-      for (let mi = msgs.length - 1; mi >= 0; mi -= 1) {
-        const m = msgs[mi]
-        if (m?.role !== 'assistant' || !Array.isArray(m.delegations)) continue
-        for (let di = m.delegations.length - 1; di >= 0; di -= 1) {
-          const d = m.delegations[di]
-          if (!d) continue
-          scannedSteps += 1
-          if (scannedSteps > MAX_STEPS_SCANNED) {
-            truncated = true
-            break outer
-          }
-
-          let hit = null
-          // 1. Check metadata/title/error/command
-          const metaHit =
-            scanTextForMatch(String(d.error || ''), 'error') ||
-            scanTextForMatch(String(d.title || ''), 'title') ||
-            scanTextForMatch(String(d.command || ''), 'command')
-          if (metaHit) hit = metaHit
-
-          // 2. Check structured trace events
-          if (!hit && Array.isArray(d.traceEvents)) {
-            for (let ti = 0; ti < d.traceEvents.length; ti += 1) {
-              const ev = d.traceEvents[ti]
-              const evText = `${ev?.label || ''} ${ev?.detail || ''}`.trim()
-              const h = scanTextForMatch(evText, 'trace')
-              if (h) {
-                hit = { ...h, lineNo: ti + 1 }
-                break
-              }
-            }
-          }
-
-          // 3. Check in-memory output first, then on-disk logPath / outputFilePath
-          if (!hit && d.output) {
-            hit = scanTextForMatch(String(d.output), 'output')
-          }
-          if (!hit && d.logPath && fs.existsSync(d.logPath)) {
-            try {
-              const st = fs.statSync(d.logPath)
-              let diskTxt = ''
-              if (st.size <= MAX_FILE_SCAN_BYTES) {
-                diskTxt = fs.readFileSync(d.logPath, 'utf8')
-              } else {
-                const fd = fs.openSync(d.logPath, 'r')
-                try {
-                  const buf = Buffer.alloc(MAX_FILE_SCAN_BYTES)
-                  const bytesRead = fs.readSync(fd, buf, 0, MAX_FILE_SCAN_BYTES, st.size - MAX_FILE_SCAN_BYTES)
-                  diskTxt = buf.subarray(0, bytesRead).toString('utf8')
-                } finally {
-                  fs.closeSync(fd)
-                }
-              }
-              hit = scanTextForMatch(diskTxt, 'log')
-            } catch {
-              // ignore unreadable scratch file
-            }
-          }
-          if (!hit && d.outputFilePath && fs.existsSync(d.outputFilePath)) {
-            try {
-              const st = fs.statSync(d.outputFilePath)
-              if (st.size <= MAX_FILE_SCAN_BYTES) {
-                hit = scanTextForMatch(fs.readFileSync(d.outputFilePath, 'utf8'), 'artifact')
-              }
-            } catch {
-              // ignore
-            }
-          }
-
-          if (hit) {
-            matches.push({
-              threadId: th.id,
-              threadTitle: th.title || '新协作对话',
-              msgId: m.id,
-              pillKey: d.key,
-              jobId: d.jobId || null,
-              title: d.title || '后台任务',
-              agentId: d.agentId || '',
-              agentLabel: d.agentLabel || d.agentId || '',
-              vendor: d.vendor || '',
-              modelUsed: d.modelUsed || null,
-              modelProvider: d.modelProvider || null,
-              modelSource: d.modelSource || null,
-              status: d.status || 'done',
-              source: hit.source,
-              lineNo: hit.lineNo,
-              snippet: hit.snippet,
-              startedAt: d.startedAt || m.createdAt || 0
-            })
-            if (matches.length >= maxMatches) {
-              truncated = true
-              break outer
-            }
-          }
-        }
-      }
-    }
-
-    return {
-      ok: true,
-      query: qRaw,
-      scope,
-      matches,
-      scannedSteps,
-      truncated
-    }
+  function searchStepLogs(opts = {}) {
+    return searchStepLogsInThreads(threads, opts)
   }
 
   function makeNewThread({
@@ -2337,95 +1083,6 @@ export function createSupervisorChatManager({
     return threads[0]
   }
 
-  function syncThreadPinnedWorktree(thread, saSnap) {
-    if (!thread) return false
-    const worktrees = Array.isArray(saSnap?.worktrees) ? saSnap.worktrees : []
-    const findByPath = (p) => {
-      const norm = normalizeFsPath(p)
-      if (!norm) return null
-      return worktrees.find((w) => normalizeFsPath(w?.path) === norm) || null
-    }
-    let mutated = false
-
-    // 1. Recover legacy threads that were saved with worktreeSelector === 'active'
-    if (!isConcreteWorktreeSelector(thread.worktreeSelector)) {
-      const anchor = inferLegacyAnchorWorktree(thread)
-      if (anchor?.path) {
-        const hit = findByPath(anchor.path)
-        const nextSel = hit?.id ? `id:${hit.id}` : `path:${anchor.path}`
-        const nextPath = hit?.path || anchor.path
-        const nextName = hit?.displayName || anchor.name || ''
-        if (thread.worktreeSelector !== nextSel) {
-          thread.worktreeSelector = nextSel
-          mutated = true
-        }
-        if (thread.worktreePath !== nextPath) {
-          thread.worktreePath = nextPath
-          mutated = true
-        }
-        if (nextName && thread.worktreeName !== nextName) {
-          thread.worktreeName = nextName
-          mutated = true
-        }
-      }
-      return mutated
-    }
-
-    // 2. Canonicalize path:... -> id:... when the worktree is registered in Orca
-    const sel = String(thread.worktreeSelector || '').trim()
-    if (sel.startsWith('path:')) {
-      const p = normalizeFsPath(sel.slice(5))
-      const hit = findByPath(p)
-      if (hit?.id) {
-        const nextSel = `id:${hit.id}`
-        if (thread.worktreeSelector !== nextSel) {
-          thread.worktreeSelector = nextSel
-          mutated = true
-        }
-        if (hit.path && thread.worktreePath !== hit.path) {
-          thread.worktreePath = hit.path
-          mutated = true
-        }
-        if (hit.displayName && thread.worktreeName !== hit.displayName) {
-          thread.worktreeName = hit.displayName
-          mutated = true
-        }
-      } else if (p && thread.worktreePath !== p) {
-        thread.worktreePath = p
-        mutated = true
-      }
-      return mutated
-    }
-
-    // 3. Keep id:... in sync with its path; self-heal if Orca reassigned workspace UUIDs
-    if (sel.startsWith('id:')) {
-      const id = sel.slice(3)
-      const hit = worktrees.find((w) => w.id === id) || null
-      if (hit) {
-        if (hit.path && thread.worktreePath !== hit.path) {
-          thread.worktreePath = hit.path
-          mutated = true
-        }
-        if (hit.displayName && thread.worktreeName !== hit.displayName) {
-          thread.worktreeName = hit.displayName
-          mutated = true
-        }
-      } else if (thread.worktreePath) {
-        const byPath = findByPath(thread.worktreePath)
-        if (byPath?.id) {
-          thread.worktreeSelector = `id:${byPath.id}`
-          if (byPath.displayName) thread.worktreeName = byPath.displayName
-          mutated = true
-        } else if (worktrees.length > 0) {
-          // Worktree temporarily closed in Orca: keep path:... pin rather than losing the repo
-          thread.worktreeSelector = `path:${normalizeFsPath(thread.worktreePath)}`
-          mutated = true
-        }
-      }
-    }
-    return mutated
-  }
-
   function getSnapshot(activeThreadId = null) {
     const saSnap = superAgent?.getSnapshot?.() || {
       roster: [],
@@ -2454,11 +1111,6 @@ export function createSupervisorChatManager({
     const scratchArts = current?.id
       ? listScratchArtifacts(path.join(threadsBaseDir, String(current.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64), 'scratch'), { maxFiles: 12 })
       : []
-    const nowMs = Date.now()
-    const cutoff24h = nowMs - 24 * 60 * 60 * 1000
-    const last24h = { turns: 0, workerCalls: 0, fleetCalls: 0, questionsAsked: 0 }
-    const activeWorkers = []
-
     const runningJobsByThread = new Map()
     let runningJobsTotal = 0
     for (const j of activeJobs.values()) {
@@ -2467,88 +1119,22 @@ export function createSupervisorChatManager({
       runningJobsByThread.set(j.threadId, (runningJobsByThread.get(j.threadId) || 0) + 1)
     }
 
-    const threadSummaries = threads.slice(0, 25).map((t) => {
-      const running = activeAborts.has(t.id)
-      const runningJobCount = runningJobsByThread.get(t.id) || 0
-      const stage = computeTicketStage(t, { isRunning: running, runningJobCount })
-      const msgs = Array.isArray(t.messages) ? t.messages : []
-      const lastAsst = [...msgs].reverse().find((m) => m?.role === 'assistant') || null
-      const recentAgents = []
-      const seenAgents = new Set()
-      for (const m of msgs) {
-        if (m?.role !== 'assistant') continue
-        const ts = Number(m.createdAt || 0)
-        if (ts >= cutoff24h) {
-          last24h.turns += 1
-          if (m.attention) last24h.questionsAsked += 1
-          last24h.workerCalls += Number(m.meter?.workerCalls || 0)
-          last24h.fleetCalls += Number(m.meter?.fleetCalls || 0)
-        }
-        for (const d of m.delegations || []) {
-          if (d?.role === 'worker' || d?.role === 'fleet') {
-            const key = d.agentId || d.agentLabel
-            if (key && !seenAgents.has(key)) {
-              seenAgents.add(key)
-              recentAgents.push({ id: d.agentId, label: d.agentLabel || d.agentId, vendor: d.vendor || '' })
-            }
-          }
-          if (d?.status === 'working') {
-            activeWorkers.push({
-              threadId: t.id,
-              threadTitle: t.title || '新协作对话',
-              msgId: m.id,
-              jobId: d.jobId || null,
-              worktreeName: m.worktreeName || '',
-              targetHost: m.targetHost || t.targetHost || getLocalHostId(),
-              pillKey: d.key,
-              title: d.title,
-              agentId: d.agentId,
-              agentLabel: d.agentLabel || d.agentId,
-              vendor: d.vendor || '',
-              execMode: d.execMode || null,
-              effort: d.effort || null,
-              modelUsed: d.modelUsed || null,
-              modelProvider: d.modelProvider || null,
-              modelSource: d.modelSource || null,
-              startedAt: d.startedAt || m.createdAt || nowMs,
-              timeoutSec: d.timeoutSec || null,
-              maxSec: d.maxSec || null,
-              idleSec: d.idleSec || null,
-              idleMs: Number(d.idleMs || 0),
-              activityState: d.activityState || 'active',
-              progressTail: d.progressTail || ''
-            })
-          }
-        }
-      }
-      const pendingAtt = findUnansweredAttention(t)
-      return {
-        id: t.id,
-        title: t.title,
-        worktreeSelector: t.worktreeSelector,
-        worktreeName: t.worktreeName || lastAsst?.worktreeName || '',
-        worktreePath: t.worktreePath || lastAsst?.worktreePath || null,
-        brainId: t.brainId,
-        targetHost: t.targetHost || getLocalHostId(),
-        engine: 'freehand',
-        updatedAt: t.updatedAt,
-        messageCount: msgs.length,
-        running,
-        runningJobCount,
-        lastStatus: lastAsst?.status || null,
-        stage,
-        attention: pendingAtt?.attention || null,
-        hasDiff: Boolean(lastAsst?.diffStat),
-        recentAgents: recentAgents.slice(-4)
-      }
+    const {
+      threadSummaries,
+      last24h,
+      activeWorkers,
+      attentionCount,
+      needsAnswerCount,
+      needsReviewCount,
+      blockedCount,
+      workingCount,
+      idleCount
+    } = buildThreadsOverview(threads, {
+      activeAborts,
+      runningJobsByThread,
+      nowMs: Date.now(),
+      localHostId: getLocalHostId()
     })
-
-    const attentionCount = threadSummaries.filter((t) => t.stage?.group === 'person').length
-    const needsAnswerCount = threadSummaries.filter((t) => t.stage?.code === 'needs_answer').length
-    const needsReviewCount = threadSummaries.filter((t) => t.stage?.code === 'needs_review').length
-    const blockedCount = threadSummaries.filter((t) => t.stage?.code === 'blocked').length
-    const workingCount = threadSummaries.filter((t) => t.stage?.group === 'working').length
-    const idleCount = threadSummaries.filter((t) => t.stage?.group === 'idle').length
     const activeStage = current
       ? computeTicketStage(current, {
           isRunning: activeAborts.has(current.id),
@@ -2619,56 +1205,11 @@ export function createSupervisorChatManager({
   }
 
   function resolveWorktreeInfo(selector, goal, saSnap, { fallbackPath = null, fallbackName = null } = {}) {
-    const worktrees = saSnap.worktrees || []
-    const focusedWorkspace = typeof getFocusedWorkspace === 'function' ? getFocusedWorkspace() : null
-    const resolvedSel = resolveTargetWorktreeSelector({
-      selector: selector || 'active',
-      goal,
-      worktrees,
-      focusedWorkspace
+    return resolveWorktreeInfoHelper(selector, goal, saSnap, {
+      fallbackPath,
+      fallbackName,
+      focusedWorkspace: typeof getFocusedWorkspace === 'function' ? getFocusedWorkspace() : null
     })
-    const makeDirectWt = (rawPath) => {
-      const p = normalizeFsPath(rawPath)
-      if (!p) return null
-      const remoteInfo = readGitRemoteRepoName(p)
-      const remoteRepoName = remoteInfo?.repoName || null
-      return {
-        id: null,
-        path: p,
-        folderName: path.basename(p),
-        remoteRepoName,
-        displayName: formatWorktreeDisplayName({ path: p, remoteRepoName }) || fallbackName || path.basename(p)
-      }
-    }
-    let wtObj = null
-    let effectiveSel = resolvedSel || selector || 'active'
-    if (resolvedSel?.startsWith('id:')) {
-      wtObj = worktrees.find((w) => w.id === resolvedSel.slice(3)) || null
-      if (!wtObj && fallbackPath) {
-        const cleanFallback = normalizeFsPath(fallbackPath)
-        wtObj = worktrees.find((w) => normalizeFsPath(w.path) === cleanFallback) || makeDirectWt(cleanFallback)
-        if (wtObj) {
-          effectiveSel = wtObj.id ? `id:${wtObj.id}` : `path:${wtObj.path}`
-        }
-      }
-    } else if (resolvedSel?.startsWith('path:')) {
-      const p = normalizeFsPath(resolvedSel.slice(5))
-      wtObj = worktrees.find((w) => normalizeFsPath(w.path) === p) || makeDirectWt(p)
-      if (wtObj?.id) {
-        effectiveSel = `id:${wtObj.id}`
-      }
-    }
-    const wtPath = wtObj?.path || null
-    const folderName = wtObj?.folderName || (wtPath ? path.basename(wtPath) : '')
-    const remoteRepoName = wtObj?.remoteRepoName || (wtPath ? readGitRemoteRepoName(wtPath)?.repoName || null : null)
-    return {
-      selector: effectiveSel,
-      id: wtObj?.id || null,
-      path: wtPath,
-      folderName,
-      remoteRepoName,
-      displayName: wtObj?.displayName || (wtPath ? formatWorktreeDisplayName({ path: wtPath, remoteRepoName }) : fallbackName || '默认工作区')
-    }
   }
 
   async function runOfflineSaWorkerFallback(
@@ -4589,7 +3130,7 @@ export function createSupervisorChatManager({
     thread.engine = 'freehand'
     if (thread.messages.length === 0) {
       const cleanTitle = typeof title === 'string' ? title.trim() : ''
-      thread.title = cleanTitle ? cleanTitle.slice(0, 64) : clean.slice(0, 32)
+      thread.title = cleanTitle ? cleanTitle.slice(0, 64) : extractCleanThreadTitle(clean, { maxChars: 32 })
     }
 
     // Resolve any pending Attention card or stale DispatchApproval on this thread when the user replies
@@ -5317,80 +3858,26 @@ export function createSupervisorChatManager({
     }
     pendingDispatches.delete(threadId)
 
-    const overridesByIdx = new Map()
-    for (const ov of Array.isArray(items) ? items : []) {
-      if (ov && Number.isInteger(Number(ov.index))) {
-        overridesByIdx.set(Number(ov.index), ov)
-      }
-    }
-
-    const roleBindingPatch = {}
-    const roleProfilePatch = {}
-    const approvedBashActions = pending.bashActions.map((act, idx) => {
-      const baseItem = pending.approvalItems[idx]
-      const ov = overridesByIdx.get(idx)
-      if (!baseItem?.isWorker) return act
-      const chosen = {
-        agentId: ov?.agentId !== undefined ? String(ov.agentId || 'auto').trim() : baseItem.agentId,
-        model: ov?.model !== undefined ? String(ov.model || '').trim() : baseItem.model,
-        mode: ov?.mode !== undefined ? String(ov.mode || 'auto').trim() : baseItem.mode,
-        effort: ov?.effort !== undefined ? String(ov.effort || 'auto').trim() : baseItem.effort,
-        context: ov?.context !== undefined ? String(ov.context || 'auto').trim() : baseItem.context
-      }
-      const userOverrode = Boolean(
-        chosen.agentId !== baseItem.agentId ||
-          chosen.model !== baseItem.model ||
-          chosen.mode !== baseItem.mode ||
-          chosen.effort !== baseItem.effort ||
-          chosen.context !== baseItem.context
-      )
-      baseItem.chosen = chosen
-      baseItem.userOverrode = userOverrode
-      if (rememberRole && baseItem.role && ['architect', 'implement', 'review', 'research', 'debug'].includes(baseItem.role)) {
-        if (chosen.agentId) roleBindingPatch[baseItem.role] = chosen.agentId
-        roleProfilePatch[baseItem.role] = {
-          mode: chosen.mode || 'auto',
-          effort: chosen.effort || 'auto',
-          model: chosen.model || '',
-          context: chosen.context || 'auto'
-        }
-      }
-      const rewritten = rewriteSaWorkerCommand(act.command, chosen)
-      // Re-lock cross-vendor paired Reviewer for the user's final confirmed implementer
-      if (['implement', 'architect', 'debug'].includes(baseItem.role)) {
-        const liveSnap = superAgent?.getSnapshot?.() || { roster: [], policy: {} }
-        const chosenRosterAgent = (liveSnap.roster || []).find((a) => a.id === chosen.agentId) || null
-        if (chosenRosterAgent?.vendor) {
-          pending.assistantMsg._lastImplementVendor = chosenRosterAgent.vendor
-        }
-        const refreshedTeam = assembleFuguTeam({
-          role: baseItem.role,
-          implementerAgent: chosenRosterAgent,
-          roster: liveSnap.roster || [],
-          policy: liveSnap.policy || {},
-          repo: pending.worktreeInfo?.remoteRepoName || pending.worktreeInfo?.folderName || '',
-          ledgerPath: experiencePath,
-          playbookPath
-        })
-        if (refreshedTeam?.crossVendorSatisfied && refreshedTeam.reviewer) {
-          pending.assistantMsg._pairedReviewer = refreshedTeam.reviewer
-        }
-      }
-      return {
-        ...act,
-        command: rewritten,
-        _userOverrode: userOverrode,
-        _features: baseItem.features || act._features || null,
-        _decisionScore: baseItem.decision
-          ? {
-              engine: baseItem.decision.engine,
-              confidence: baseItem.decision.confidence,
-              chosenAgentId: baseItem.decision.probabilities?.[0]?.agentId || ''
-            }
-          : act._decisionScore || null,
-        _shadowPick: baseItem.shadowPick || null
-      }
+    const liveSnap = superAgent?.getSnapshot?.() || { roster: [], policy: {} }
+    const {
+      approvedBashActions,
+      roleBindingPatch,
+      roleProfilePatch,
+      lastImplementVendor,
+      pairedReviewer
+    } = applyApprovedDispatchOverrides({
+      bashActions: pending.bashActions,
+      approvalItems: pending.approvalItems,
+      items,
+      rememberRole,
+      roster: liveSnap.roster || [],
+      policy: liveSnap.policy || {},
+      worktreeInfo: pending.worktreeInfo,
+      experiencePath,
+      playbookPath
     })
+    if (lastImplementVendor) pending.assistantMsg._lastImplementVendor = lastImplementVendor
+    if (pairedReviewer) pending.assistantMsg._pairedReviewer = pairedReviewer
 
     if (
       rememberRole &&

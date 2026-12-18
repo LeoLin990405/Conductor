@@ -16,7 +16,9 @@
     "install:conductor": "orca plugin install extensions/orca-plugin --json",
     "install:toolkit": "orca plugin install extensions/orca-toolkit --json",
     "install:codexbar": "orca plugin install extensions/orca-codexbar-status --json",
-    "install:views": "orca plugin install extensions/orca-workspace-views --json"
+    "install:views": "orca plugin install extensions/orca-workspace-views --json",
+    "eval:edd": "node extensions/orca-plugin/scripts/run-edd-eval.mjs --offline",
+    "eval:edd:live": "node extensions/orca-plugin/scripts/run-edd-eval.mjs --live"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

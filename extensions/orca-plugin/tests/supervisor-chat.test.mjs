@@ -206,6 +206,10 @@ test('offline brain falls back directly via sa-worker and switchable headless br
 test('cancelTurn aborts in-flight Freehand bash step cleanly', async () => {
   const baseDir = makeTmpDir()
   let abortObserved = false
+  let markBashStarted = null
+  const bashStarted = new Promise((resolve) => {
+    markBashStarted = resolve
+  })
 
   const mgr = createSupervisorChatManager({
     storePath: path.join(baseDir, 'super-threads.json'),
@@ -229,15 +233,21 @@ test('cancelTurn aborts in-flight Freehand bash step cleanly', async () => {
     }),
     bashRunner: ({ signal }) =>
       new Promise((resolve) => {
-        signal.addEventListener('abort', () => {
+        markBashStarted?.()
+        const onAbort = () => {
           abortObserved = true
           resolve({ ok: false, cancelled: true, exitCode: -1, output: '', error: '已取消执行', elapsedMs: 20 })
-        })
+        }
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
       })
   })
 
   const sent = await mgr.sendMessage({ text: '扫描大仓库' })
-  await new Promise((r) => setTimeout(r, 40))
+  await bashStarted
   const cancelRes = mgr.cancelTurn(sent.threadId)
   assert.equal(cancelRes.ok, true)
 

@@ -10,13 +10,33 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import { createAutoScheduler } from './auto-scheduler.mjs'
+import {
+  SLASH_COMMAND_CATALOG,
+  buildCapabilityMatrix,
+  parseSlashInput,
+  resolveVendorSlashDispatch,
+  selectBestVendorForSlash
+} from './cli-slash-adapter.mjs'
 import { createSuperAgentManager } from './super-agent.mjs'
 import { createSupervisorChatManager, slimSnapshotForTransport } from './supervisor-chat.mjs'
+import {
+  CANONICAL_GATES,
+  calibrateGateThresholds,
+  computeFourStateMetrics,
+  evaluateDatasetWithSystemOne,
+  formatEvalReportMarkdown,
+  loadEvalDataset,
+  parseThreadEventsForEval,
+  runDeterministicTrajectoryChecks
+} from './trace-evaluator.mjs'
 import { openWorkspaceCustomEditor } from './workbench-opener.mjs'
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const DEFAULT_EDD_DATASET_PATH = path.resolve(__dirname, 'eval-datasets', 'v83-golden-harness.jsonl')
 const execFileAsync = promisify(execFile)
 
 export function sanitizeErrorText(text) {
@@ -928,6 +948,226 @@ export function createWorkerRuntime(orca, options = {}) {
 
     trackDisposable(
       orca.panels.handle('supervisor.probeDecisionModel', async () => supervisorChat.probeDecisionModel())
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.cliCapabilities', async () => {
+        const roster = superAgent.getSnapshot()?.roster || []
+        return {
+          ok: true,
+          matrix: buildCapabilityMatrix(roster),
+          catalog: SLASH_COMMAND_CATALOG
+        }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.resolveSlash', async (input) => {
+        const rawText = typeof input?.text === 'string' ? input.text : ''
+        const parsed = rawText
+          ? parseSlashInput(rawText)
+          : parseSlashInput(
+              [String(input?.slashCommand || '').trim(), String(input?.args || '').trim()].filter(Boolean).join(' ')
+            )
+        if (!parsed.isSlash) {
+          return {
+            ok: false,
+            mode: 'unsupported',
+            parsed,
+            reason: parsed.rejectedReason || 'Input is not a valid slash command.'
+          }
+        }
+        const headless = input?.headless !== false
+        const agentId = typeof input?.agentId === 'string' ? input.agentId.trim() : ''
+        const vendor = typeof input?.vendor === 'string' ? input.vendor.trim() : ''
+        const excludeVendors = Array.isArray(input?.excludeVendors) ? input.excludeVendors : []
+
+        if (!agentId || agentId.toLowerCase() === 'auto') {
+          if (vendor) {
+            const dispatch = resolveVendorSlashDispatch({
+              agentId: null,
+              vendor,
+              slashCommand: parsed.command,
+              args: parsed.args,
+              headless
+            })
+            return { ...dispatch, parsed }
+          }
+          const roster = Array.isArray(input?.roster) ? input.roster : superAgent.getSnapshot()?.roster || []
+          const picked = selectBestVendorForSlash({
+            slashCommand: parsed.command,
+            args: parsed.args,
+            roster,
+            headless,
+            excludeVendors
+          })
+          if (!picked.ok || !picked.selected?.dispatch) {
+            return {
+              ok: false,
+              mode: 'unsupported',
+              command: parsed.command,
+              parsed,
+              candidates: picked.candidates || [],
+              reason: picked.reason
+            }
+          }
+          return {
+            ...picked.selected.dispatch,
+            parsed,
+            autoSelected: true,
+            candidates: picked.candidates
+          }
+        }
+
+        const dispatch = resolveVendorSlashDispatch({
+          agentId,
+          vendor: vendor || null,
+          slashCommand: parsed.command,
+          args: parsed.args,
+          headless
+        })
+        return { ...dispatch, parsed }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.runEddEval', async (input) => {
+        const mode = String(input?.mode || 'events').trim().toLowerCase()
+        if (mode === 'events') {
+          const evRes = supervisorChat.readEvents(input?.threadId || null, {
+            limit: Number(input?.limit || 500)
+          })
+          const parsed = parseThreadEventsForEval(evRes?.events || [])
+          const metrics = computeFourStateMetrics(parsed.judgeRecords)
+          const calibration = {}
+          for (const g of CANONICAL_GATES) {
+            const gateRecs = parsed.judgeRecords.filter((r) => r.gate === g)
+            if (gateRecs.length > 0) {
+              calibration[g] = calibrateGateThresholds(gateRecs, { gate: g })
+            }
+          }
+          const traceAudits = parsed.traces.map((tr) => ({
+            turnId: tr.turnId,
+            threadId: tr.threadId,
+            deterministic: runDeterministicTrajectoryChecks(tr)
+          }))
+          const deterministicSummary = {
+            totalTurns: traceAudits.length,
+            turnsWithFindings: traceAudits.filter((t) => !t.deterministic.passed).length,
+            totalFindings: traceAudits.reduce((sum, t) => sum + t.deterministic.findings.length, 0)
+          }
+          const markdown = formatEvalReportMarkdown({
+            mode: 'events',
+            endpoint: evRes?.path || evRes?.threadId || 'events.jsonl',
+            model: 'recorded-telemetry',
+            timestamp: new Date().toISOString(),
+            cases: parsed.judgeRecords.map((r, i) => ({
+              id: `seq-${r.seq ?? i + 1}-${r.gate}`,
+              gate: r.gate,
+              expected: r.expected || null,
+              status: r.status,
+              prob: r.prob,
+              action: r.action || null,
+              latencyMs: r.latencyMs
+            })),
+            metrics,
+            calibration
+          })
+          return {
+            ok: true,
+            mode: 'events',
+            threadId: evRes?.threadId || null,
+            summary: parsed.summary,
+            metrics,
+            calibration,
+            deterministicSummary,
+            traceAudits,
+            markdown
+          }
+        }
+
+        const datasetPath =
+          typeof input?.datasetPath === 'string' && input.datasetPath.trim()
+            ? input.datasetPath.trim()
+            : DEFAULT_EDD_DATASET_PATH
+        const loaded = loadEvalDataset(datasetPath)
+        if (!loaded.ok) {
+          return { ok: false, mode, error: loaded.error }
+        }
+
+        if (mode === 'offline') {
+          const cases = loaded.samples.map((s) => {
+            const det = runDeterministicTrajectoryChecks(s.input)
+            return {
+              id: s.id,
+              gate: s.gate,
+              expected: s.expected,
+              status: det.passed ? 'PASS' : 'FAIL',
+              prob: det.passed ? 0.9 : 0.1,
+              latencyMs: 0,
+              deterministicPassed: det.passed,
+              findings: det.findings
+            }
+          })
+          const metrics = computeFourStateMetrics(cases)
+          const calibration = {}
+          for (const g of CANONICAL_GATES) {
+            const gateCases = cases.filter((c) => c.gate === g)
+            if (gateCases.length > 0) {
+              calibration[g] = calibrateGateThresholds(gateCases, { gate: g })
+            }
+          }
+          const deterministicSummary = {
+            totalCases: cases.length,
+            casesWithFindings: cases.filter((c) => !c.deterministicPassed).length,
+            totalFindings: cases.reduce((sum, c) => sum + c.findings.length, 0)
+          }
+          const markdown = formatEvalReportMarkdown({
+            mode: 'offline',
+            endpoint: 'offline',
+            model: 'deterministic-rules',
+            timestamp: new Date().toISOString(),
+            cases,
+            metrics,
+            calibration
+          })
+          return {
+            ok: true,
+            mode: 'offline',
+            datasetPath: loaded.path,
+            sampleCount: loaded.samples.length,
+            invalidLines: loaded.invalidLines,
+            cases,
+            metrics,
+            calibration,
+            deterministicSummary,
+            markdown
+          }
+        }
+
+        if (mode === 'live') {
+          const policy = superAgent.getSnapshot()?.policy || {}
+          const report = await evaluateDatasetWithSystemOne({
+            samples: loaded.samples,
+            policy,
+            mode: input?.gateMode || 'shadow',
+            fetchImpl: options.eddFetchImpl || globalThis.fetch,
+            timeoutMs: Number(input?.timeoutMs || 10000)
+          })
+          const markdown = formatEvalReportMarkdown({ ...report, mode: 'live' })
+          return {
+            ok: true,
+            ...report,
+            mode: 'live',
+            gateMode: report.mode,
+            datasetPath: loaded.path,
+            invalidLines: loaded.invalidLines,
+            markdown
+          }
+        }
+
+        return { ok: false, error: `Unsupported EDD eval mode: ${mode} (expected events | offline | live)` }
+      })
     )
 
     trackDisposable(
