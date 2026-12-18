@@ -73,6 +73,30 @@ export interface AttentionPayload {
   answer?: string | null
 }
 
+export interface GuardVerdict {
+  status: 'PASS' | 'FAIL' | 'INCONCLUSIVE' | 'ERROR' | 'SKIPPED' | string
+  mode?: 'off' | 'shadow' | 'enforce' | string
+  safeProb?: number | null
+  shouldBlock?: boolean
+  reason?: string
+  latencyMs?: number
+}
+
+export interface GroundingCheck {
+  status: 'PASS' | 'FAIL' | 'INCONCLUSIVE' | 'ERROR' | 'SKIPPED' | string
+  groundedProb?: number | null
+  mode?: 'off' | 'shadow' | 'enforce' | string
+  revised?: boolean
+  latencyMs?: number
+}
+
+export interface DecisionHarnessConfig {
+  guard?: 'off' | 'shadow' | 'enforce'
+  supervision?: 'off' | 'shadow'
+  grounding?: 'off' | 'shadow' | 'enforce'
+  memoryGate?: 'off' | 'shadow' | 'enforce'
+}
+
 export interface DispatchApprovalItem {
   index: number
   isWorker: boolean
@@ -90,12 +114,14 @@ export interface DispatchApprovalItem {
   recommendedAgent?: string
   recommendedSource?: string
   originalCommand?: string
+  guardVerdict?: GuardVerdict | null
 }
 
 export interface DispatchApproval {
   id: string
   status?: string
   decision?: string | null
+  guardTriggered?: boolean
   resolvedAt?: number | null
   items: DispatchApprovalItem[]
 }
@@ -132,6 +158,7 @@ export interface ChatMessage {
   savedToMemfw?: boolean
   attention?: AttentionPayload | null
   dispatchApproval?: DispatchApproval | null
+  groundingCheck?: GroundingCheck | null
   isAsyncWakeup?: boolean
   wakeupJobId?: string | null
   wakeupJobTitle?: string | null

@@ -529,13 +529,53 @@ export function MemorySheet({
               ) : (
                 <div className="fd-events-list">
                   {[...(eventsData?.events || [])].reverse().slice(0, 80).map((ev: any) => {
-                    const desc = ev.payload?.title || ev.payload?.userText || ev.payload?.question || ev.payload?.contentPreview || ''
+                    const isJudge = typeof ev.type === 'string' && ev.type.startsWith('judge.')
+                    const judgeLabels: Record<string, string> = {
+                      'judge.guard': '执行防护',
+                      'judge.supervision': '语义监督',
+                      'judge.grounding': '汇报核实',
+                      'judge.memory_gate': '记忆准入'
+                    }
+                    const p = ev.payload || {}
+                    let desc = p.title || p.userText || p.question || p.contentPreview || ''
+                    if (isJudge) {
+                      const prob =
+                        typeof p.safeProb === 'number'
+                          ? p.safeProb
+                          : typeof p.topProb === 'number'
+                            ? p.topProb
+                            : typeof p.groundedProb === 'number'
+                              ? p.groundedProb
+                              : typeof p.worthSavingProb === 'number'
+                                ? p.worthSavingProb
+                                : null
+                      const parts = [
+                        p.progressState || p.action || (p.revised ? '已修订' : '') || p.role || '',
+                        prob !== null ? `p=${Math.round(prob * 100)}%` : '',
+                        p.latencyMs ? `${p.latencyMs}ms` : '',
+                        p.advisory || p.reason || ''
+                      ].filter(Boolean)
+                      desc = parts.join(' · ')
+                    }
+                    const verdictTone =
+                      p.status === 'PASS'
+                        ? 'tone-ok'
+                        : p.status === 'FAIL'
+                          ? 'tone-danger'
+                          : p.status === 'INCONCLUSIVE' || p.status === 'ERROR'
+                            ? 'tone-warn'
+                            : ''
                     return (
                       <div key={ev.seq} className="fd-event-row">
                         <span className="fd-event-seq mono tnum">#{ev.seq}</span>
-                        <span className="fd-event-type mono" title={ev.type}>{ev.type}</span>
+                        <span className="fd-event-type mono" title={ev.type}>
+                          {isJudge ? judgeLabels[ev.type] || ev.type : ev.type}
+                        </span>
                         <span className="fd-event-desc" title={desc}>
-                          {desc}
+                          {isJudge && p.status && (
+                            <span className={`fd-event-verdict mono ${verdictTone}`}>{p.status}</span>
+                          )}
+                          <span>{desc}</span>
                         </span>
                         <span className="fd-subtle-meta tnum">{formatRelativeTime(ev.ts)}</span>
                       </div>

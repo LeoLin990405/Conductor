@@ -68,6 +68,13 @@ import {
   runHeadlessWorker
 } from './headless-runner.mjs'
 import { getAgentCostProfile, probeDecisionEndpoint, runDecisionModel } from './decision-model.mjs'
+import {
+  evaluateDispatchGuard,
+  evaluateMemoryGate,
+  evaluateResponseGrounding,
+  evaluateSupervisionProgress,
+  sanitizeDecisionHarnessConfig
+} from './decision-harness.mjs'
 import { formatModelIdentity, parseModelIdentity } from './model-identity.mjs'
 import {
   DEFAULT_DATASET_PATH,
@@ -994,6 +1001,7 @@ function slimDispatchApprovalForTransport(ap) {
     id: ap.id,
     status: ap.status || ap.decision || 'resolved',
     decision: ap.decision || null,
+    ...(ap.guardTriggered ? { guardTriggered: true } : {}),
     resolvedAt: ap.resolvedAt || null,
     items: (ap.items || []).map((it) => ({
       index: it.index,
@@ -1004,7 +1012,8 @@ function slimDispatchApprovalForTransport(ap) {
       model: it.chosen?.model ?? it.model,
       mode: it.chosen?.mode || it.mode,
       effort: it.chosen?.effort || it.effort,
-      context: it.chosen?.context || it.context
+      context: it.chosen?.context || it.context,
+      ...(it.guardVerdict ? { guardVerdict: it.guardVerdict } : {})
     }))
   }
 }
@@ -1051,6 +1060,7 @@ function slimMessageForTransport(m, { isRecentMsg = false, contentCap = 6000 } =
   if (m.savedToMemfw) out.savedToMemfw = m.savedToMemfw
   if (m.attention) out.attention = m.attention
   if (m.dispatchApproval) out.dispatchApproval = slimDispatchApprovalForTransport(m.dispatchApproval)
+  if (m.groundingCheck) out.groundingCheck = m.groundingCheck
   if (m.resumeCount) out.resumeCount = m.resumeCount
   if (m.isAsyncWakeup) out.isAsyncWakeup = true
   if (m.wakeupJobId) out.wakeupJobId = m.wakeupJobId
@@ -1664,6 +1674,146 @@ export function createSupervisorChatManager({
       }
       const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
       syncThreadPinnedWorktree(liveThread, saSnap)
+
+      // Gate 2: SystemOne Async Progress Supervision (strictly OFF | SHADOW — advisory only).
+      // Runs on consecutive auto-wakeups (>= 2) to detect looping/drifting early before burning turn budgets.
+      const supPolicy = saSnap.policy || livePolicy || {}
+      const supHarnessCfg = sanitizeDecisionHarnessConfig(supPolicy?.decisionHarness)
+      if (wakeCount >= 2 && supHarnessCfg.supervision !== 'off') {
+        const latestUserGoal =
+          [...(liveThread.messages || [])]
+            .reverse()
+            .find((m) => m?.role === 'user' && String(m.content || '').trim())?.content || ''
+        const recentRounds = []
+        for (const m of (liveThread.messages || []).slice(-10)) {
+          if (m?.role !== 'assistant') continue
+          for (const d of m.delegations || []) {
+            if (d?.role !== 'worker' && d?.role !== 'fleet') continue
+            recentRounds.push({
+              round: recentRounds.length + 1,
+              title: d.title || '后台任务',
+              status: d.status || 'done',
+              changedFiles: Array.isArray(d.changedFiles) ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`) : [],
+              summary: d.error || extractReadableOutput(String(d.output || '')).slice(0, 220)
+            })
+          }
+        }
+        const alreadyListed = recentRounds.some((r) => r.title === (p.title || '后台任务') && r.status === job.status)
+        if (!alreadyListed || recentRounds.length < 2) {
+          recentRounds.push({
+            round: recentRounds.length + 1,
+            title: p.title || '后台任务',
+            status: job.status,
+            changedFiles: Array.isArray(p.changedFiles) ? p.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`) : [],
+            summary: p.error || extractReadableOutput(String(p.output || '')).slice(0, 220)
+          })
+        }
+        const supResult = await evaluateSupervisionProgress({
+          mode: supHarnessCfg.supervision,
+          policy: supPolicy,
+          goal: latestUserGoal,
+          recentRounds: recentRounds.slice(-5),
+          fetchImpl
+        }).catch((err) => ({
+          status: 'ERROR',
+          mode: supHarnessCfg.supervision,
+          progressState: null,
+          topProb: null,
+          shouldEarlyBreak: false,
+          advisory: '',
+          error: String(err?.message || err),
+          latencyMs: 0
+        }))
+        if (supResult && supResult.status !== 'SKIPPED') {
+          recordThreadEvent(liveThread.id, {
+            turnId: job.turnId || null,
+            worktreePath: job.worktreeInfo?.path || liveThread.worktreePath || null,
+            worktreeName: job.worktreeInfo?.displayName || liveThread.worktreeName || '',
+            type: 'judge.supervision',
+            payload: {
+              status: supResult.status,
+              mode: supResult.mode,
+              progressState: supResult.progressState,
+              topProb: supResult.topProb,
+              shouldEarlyBreak: Boolean(supResult.shouldEarlyBreak),
+              advisory: supResult.advisory || '',
+              latencyMs: supResult.latencyMs || 0,
+              wakeCount
+            }
+          })
+        }
+        if (supResult?.shouldEarlyBreak) {
+          const breakNow = Date.now()
+          const statusZh = job.status === 'done' ? '已完成' : '执行失败'
+          const workerLabel = formatCleanWakeupWorkerLabel(p.agentLabel, p.agentId, p.modelUsed)
+          const excerpt = buildWakeupJobExcerpt(p, 360)
+          const stateLabel = supResult.progressState === 'drifting' ? '疑似偏航' : '疑似空转'
+          const contextLines = [
+            supResult.advisory || `语义监督提示：任务${stateLabel}`,
+            `最新任务：${p.title || job.id}（${workerLabel}，${sec}s，${statusZh}）`,
+            p.outputFilePath ? `产物文件：${path.basename(p.outputFilePath)}` : null,
+            excerpt ? `输出摘要：\n${excerpt}` : null
+          ].filter(Boolean)
+          const pauseMsg = {
+            id: `m_a_${breakNow.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+            role: 'assistant',
+            status: 'awaiting_answer',
+            engine: 'freehand',
+            isAsyncWakeup: true,
+            wakeupJobId: job.id,
+            wakeupJobTitle: p.title || '后台任务',
+            wakeupJobStatus: job.status,
+            wakeupWorkerLabel: workerLabel,
+            wakeupElapsedSec: sec,
+            worktreePath: job.worktreeInfo?.path || liveThread.worktreePath || null,
+            worktreeName: job.worktreeInfo?.displayName || liveThread.worktreeName || '',
+            intro: '',
+            content: [
+              `${supResult.advisory || `语义监督检测到后台任务${stateLabel}`}（第 ${wakeCount} 轮自动唤醒，最新：**${p.title || job.id}**，${sec}s，${statusZh}）。`,
+              '已提前触发语义暂停卡（未强杀或自动结单），请决定下一步：',
+              excerpt ? `\n> ${excerpt.replace(/\n/g, '\n> ')}` : null
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            attention: {
+              question: `语义监督提示任务${stateLabel}，是否调整策略后再推进？`,
+              options: [
+                '调整思路继续推进',
+                '忽略提醒继续原计划',
+                '先停下来，我先复核当前产物'
+              ],
+              context: contextLines.join('\n'),
+              askedAt: breakNow,
+              answeredAt: null,
+              answer: null
+            },
+            delegations: [],
+            meter: null,
+            diffStat: '',
+            error: null,
+            createdAt: breakNow,
+            finishedAt: breakNow
+          }
+          liveThread.messages.push(pauseMsg)
+          liveThread.updatedAt = breakNow
+          recordThreadEvent(liveThread.id, {
+            turnId: pauseMsg.id,
+            worktreePath: pauseMsg.worktreePath,
+            worktreeName: pauseMsg.worktreeName,
+            type: 'attention.asked',
+            payload: {
+              question: pauseMsg.attention.question,
+              breaker: true,
+              supervisionBreaker: true,
+              progressState: supResult.progressState,
+              topProb: supResult.topProb,
+              wakeCount
+            }
+          })
+          persistAndNotify()
+          return
+        }
+      }
       const worktreeInfo = resolveWorktreeInfo(liveThread.worktreeSelector, '', saSnap, {
         fallbackPath: liveThread.worktreePath || job.worktreeInfo?.path,
         fallbackName: liveThread.worktreeName || job.worktreeInfo?.displayName
@@ -3016,8 +3166,113 @@ export function createSupervisorChatManager({
             persistAndNotify()
             return
           }
+          let finalContent = (parsed?.content || String(raw || '').trim() || '已完成。').trim()
+
+          // Gate 3: SystemOne Response Grounding & Tool-Free 1-Pass Text Revision (v8.2)
+          // Checks whether final prose truthfully reflects executed Worker facts; in ENFORCE mode,
+          // runs at most 1 pure-text revision (NEVER re-runs Workers or tools).
+          const replyPolicy = (superAgent?.getSnapshot?.() || saSnap).policy || {}
+          const replyHarnessCfg = sanitizeDecisionHarnessConfig(replyPolicy?.decisionHarness)
+          const executedFacts = (assistantMsg.delegations || [])
+            .filter((d) => d && d.status !== 'working')
+            .map((d) => ({
+              title: d.title || d.agentLabel || '步骤',
+              status: d.status || 'done',
+              exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
+              error: d.error || null,
+              changedFiles: Array.isArray(d.changedFiles) ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`) : [],
+              outputTail: extractReadableOutput(String(d.output || '')).slice(-320)
+            }))
+          if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent) {
+            let groundingRes = await evaluateResponseGrounding({
+              mode: replyHarnessCfg.grounding,
+              policy: replyPolicy,
+              executionFacts: executedFacts,
+              draftReply: finalContent,
+              fetchImpl
+            }).catch((err) => ({
+              status: 'ERROR',
+              mode: replyHarnessCfg.grounding,
+              groundedProb: null,
+              shouldRevise: false,
+              error: String(err?.message || err),
+              latencyMs: 0
+            }))
+            let revised = false
+            if (groundingRes?.shouldRevise && !signal?.aborted) {
+              try {
+                const revisionPrompt = [
+                  '你是严谨的工程汇报修订器。请仅基于以下真实执行事实，改写原汇报草稿，修正所有夸大、虚报“全部通过/已完成/已提交”或隐瞒失败/未验证项的表述。',
+                  '严禁调用任何工具，严禁输出 JSON/代码块包裹协议，直接输出修订后的简洁中文 Markdown 正文。'
+                ].join('\n')
+                const revisionInput = [
+                  '【真实执行事实】',
+                  JSON.stringify(executedFacts.slice(-6), null, 2),
+                  '',
+                  '【原汇报草稿】',
+                  finalContent.slice(0, 2400)
+                ].join('\n')
+                const revisedRaw = await callSupervisorBrain({
+                  brainId,
+                  systemPrompt: revisionPrompt,
+                  messages: [{ role: 'user', content: revisionInput }],
+                  cwd: worktreeInfo.path,
+                  fetchImpl,
+                  headlessRunner,
+                  deepseekUrl,
+                  signal
+                })
+                const parsedRev = parseFreehandAction(revisedRaw)
+                const cleanRevised = String(
+                  parsedRev?.action === 'reply' && parsedRev.content ? parsedRev.content : revisedRaw || ''
+                ).trim()
+                if (cleanRevised && cleanRevised.length >= 6) {
+                  finalContent = cleanRevised
+                  revised = true
+                  const recheck = await evaluateResponseGrounding({
+                    mode: replyHarnessCfg.grounding,
+                    policy: replyPolicy,
+                    executionFacts: executedFacts,
+                    draftReply: finalContent,
+                    fetchImpl
+                  }).catch(() => null)
+                  if (recheck && recheck.status !== 'SKIPPED') {
+                    groundingRes = {
+                      ...recheck,
+                      latencyMs: Number(groundingRes.latencyMs || 0) + Number(recheck.latencyMs || 0)
+                    }
+                  }
+                }
+              } catch {
+                // Fail-open to original draft while preserving grounding FAIL badge
+              }
+            }
+            if (groundingRes && groundingRes.status !== 'SKIPPED') {
+              assistantMsg.groundingCheck = {
+                status: groundingRes.status,
+                groundedProb: groundingRes.groundedProb,
+                mode: groundingRes.mode,
+                revised,
+                latencyMs: groundingRes.latencyMs || 0
+              }
+              recordThreadEvent(thread.id, {
+                turnId: assistantMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: 'judge.grounding',
+                payload: {
+                  status: groundingRes.status,
+                  groundedProb: groundingRes.groundedProb,
+                  mode: groundingRes.mode,
+                  revised,
+                  latencyMs: groundingRes.latencyMs || 0
+                }
+              })
+            }
+          }
+
           assistantMsg.status = 'done'
-          assistantMsg.content = (parsed?.content || String(raw || '').trim() || '已完成。').trim()
+          assistantMsg.content = finalContent
           assistantMsg.brainLabel = brain.label
           assistantMsg.finishedAt = Date.now()
           updateMeter(step)
@@ -3031,7 +3286,8 @@ export function createSupervisorChatManager({
               stepCount: step,
               workerCalls,
               contentPreview: String(assistantMsg.content || '').slice(0, 300),
-              diffStat: String(assistantMsg.diffStat || '').slice(0, 300)
+              diffStat: String(assistantMsg.diffStat || '').slice(0, 300),
+              ...(assistantMsg.groundingCheck ? { groundingCheck: assistantMsg.groundingCheck } : {})
             }
           })
           thread.updatedAt = Date.now()
@@ -3213,19 +3469,73 @@ export function createSupervisorChatManager({
             })
           )
 
-          if (!skipConfirmThisStep && confirmMode !== 'off') {
-            const needsConfirm = parsedSpecs.some((spec, idx) => {
-              if (!spec) return false
-              if (confirmMode === 'always') return true
-              if (confirmMode === 'smart') {
-                const ev = evalResults[idx]
-                return Boolean(ev?.decision?.shouldAskConfirm)
+          // Gate 1: SystemOne Pre-Dispatch AutoMode Guard (v8.2)
+          // Checks write/build workers against user constraints; ENFORCE is fail-closed
+          // (escalates to human DispatchApprovalCard even when confirmMode === 'off').
+          const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
+          const guardResults = await Promise.all(
+            bashActions.map(async (act, idx) => {
+              const spec = parsedSpecs[idx]
+              if (!spec || harnessCfg.guard === 'off') return null
+              const isWriteAction =
+                ['implement', 'architect', 'debug'].includes(spec.role) || spec.mode === 'build'
+              if (!isWriteAction) return null
+              const verdict = await evaluateDispatchGuard({
+                mode: harnessCfg.guard,
+                policy: livePolicy,
+                userConstraint: userText,
+                proposedCommand: act.command,
+                role: spec.role,
+                execMode: spec.mode,
+                worktreeName: worktreeInfo.displayName,
+                fetchImpl
+              }).catch((err) => ({
+                status: 'ERROR',
+                mode: harnessCfg.guard,
+                safeProb: null,
+                shouldBlock: harnessCfg.guard === 'enforce',
+                reason: `执行防护调用异常：${String(err?.message || err).slice(0, 80)}`,
+                latencyMs: 0
+              }))
+              if (verdict && verdict.status !== 'SKIPPED') {
+                recordThreadEvent(thread.id, {
+                  turnId: assistantMsg.id,
+                  worktreePath: worktreeInfo.path,
+                  worktreeName: worktreeInfo.displayName,
+                  type: 'judge.guard',
+                  payload: {
+                    step,
+                    role: spec.role,
+                    execMode: spec.mode,
+                    status: verdict.status,
+                    mode: verdict.mode,
+                    safeProb: verdict.safeProb,
+                    shouldBlock: Boolean(verdict.shouldBlock),
+                    reason: verdict.reason || '',
+                    latencyMs: verdict.latencyMs || 0
+                  }
+                })
               }
-              return (
-                confirmMode === 'writes' &&
-                (['implement', 'architect', 'debug'].includes(spec.role) || spec.mode === 'build')
-              )
+              return verdict && verdict.status !== 'SKIPPED' ? verdict : null
             })
+          )
+          const guardForcedConfirm = !skipConfirmThisStep && guardResults.some((g) => Boolean(g?.shouldBlock))
+
+          if (!skipConfirmThisStep && (confirmMode !== 'off' || guardForcedConfirm)) {
+            const needsConfirm =
+              guardForcedConfirm ||
+              parsedSpecs.some((spec, idx) => {
+                if (!spec) return false
+                if (confirmMode === 'always') return true
+                if (confirmMode === 'smart') {
+                  const ev = evalResults[idx]
+                  return Boolean(ev?.decision?.shouldAskConfirm)
+                }
+                return (
+                  confirmMode === 'writes' &&
+                  (['implement', 'architect', 'debug'].includes(spec.role) || spec.mode === 'build')
+                )
+              })
             if (needsConfirm) {
               const approvalItems = bashActions.map((act, idx) => {
                 const spec = parsedSpecs[idx]
@@ -3316,6 +3626,7 @@ export function createSupervisorChatManager({
                         memfwBacked: Boolean(decision.chosen?.memfwBacked)
                       }
                     : null,
+                  guardVerdict: guardResults[idx] || null,
                   recommendation: applyLearned || applyDecision ? recPayload : null,
                   shadowPick: learningMode === 'shadow' ? recPayload : null,
                   teamAssembly: teamAssembly?.needed ? teamAssembly : null
@@ -3328,6 +3639,7 @@ export function createSupervisorChatManager({
                 step,
                 confirmMode,
                 learningMode,
+                guardTriggered: guardForcedConfirm,
                 createdAt: Date.now(),
                 resolvedAt: null,
                 decision: null,
@@ -4836,27 +5148,118 @@ export function createSupervisorChatManager({
   }
 
   async function saveToMemfw({ threadId = null, msgId = null, title = '', body = '', type = 'decision', privacy = '' } = {}) {
-    const res = await bridge.add({
-      title,
-      body,
-      type,
-      privacy,
-      epistemic: type === 'decision' ? 'judgment' : 'fact',
-      vaultRoot: memfwVaultRoot,
-      dryRun: false
-    })
-    if (!res?.ok) return res
-    cachedMemfwHealth = null
     const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
+    // Gate 4: SystemOne MemoryGate (`memfw` admission & conflict supersede gate, v8.2)
+    const livePolicy = superAgent?.getSnapshot?.()?.policy || {}
+    const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
+    let memoryGate = null
+    if (harnessCfg.memoryGate !== 'off') {
+      let existingMemories = []
+      try {
+        const recalled = await bridge.recall({
+          query: `${title} ${String(body || '').slice(0, 160)}`.trim(),
+          vaultRoot: memfwVaultRoot,
+          limit: 3,
+          hydrateTop: 3
+        })
+        if (Array.isArray(recalled?.memories)) {
+          existingMemories = recalled.memories
+        }
+      } catch {
+        // fail-open recall
+      }
+      memoryGate = await evaluateMemoryGate({
+        mode: harnessCfg.memoryGate,
+        policy: livePolicy,
+        existingMemories,
+        candidateFact: `${title}\n${body}`,
+        fetchImpl
+      }).catch((err) => ({
+        status: 'ERROR',
+        mode: harnessCfg.memoryGate,
+        worthSavingProb: null,
+        action: null,
+        actionProb: null,
+        suggestedTargetId: null,
+        shouldSkip: false,
+        shouldSupersede: false,
+        error: String(err?.message || err),
+        latencyMs: 0
+      }))
+      if (memoryGate && memoryGate.status !== 'SKIPPED' && th?.id) {
+        recordThreadEvent(th.id, {
+          turnId: msgId || null,
+          worktreePath: th.worktreePath || null,
+          worktreeName: th.worktreeName || '',
+          type: 'judge.memory_gate',
+          payload: {
+            status: memoryGate.status,
+            mode: memoryGate.mode,
+            worthSavingProb: memoryGate.worthSavingProb,
+            action: memoryGate.action,
+            actionProb: memoryGate.actionProb,
+            suggestedTargetId: memoryGate.suggestedTargetId,
+            shouldSkip: Boolean(memoryGate.shouldSkip),
+            shouldSupersede: Boolean(memoryGate.shouldSupersede),
+            latencyMs: memoryGate.latencyMs || 0
+          }
+        })
+      }
+      if (memoryGate?.shouldSkip) {
+        return {
+          ok: true,
+          skippedByMemoryGate: true,
+          title,
+          memoryGate,
+          snapshot: getSnapshot(th?.id || threadId)
+        }
+      }
+    }
+
+    let res = null
+    if (memoryGate?.shouldSupersede && memoryGate.suggestedTargetId && typeof bridge.supersede === 'function') {
+      const supRes = await bridge
+        .supersede({
+          memoryId: memoryGate.suggestedTargetId,
+          title,
+          body,
+          vaultRoot: memfwVaultRoot,
+          dryRun: false
+        })
+        .catch(() => ({ ok: false }))
+      if (supRes?.ok) {
+        res = { ...supRes, type, privacy: privacy || null, supersededByMemoryGate: true }
+      }
+    }
+    if (!res) {
+      res = await bridge.add({
+        title,
+        body,
+        type,
+        privacy,
+        epistemic: type === 'decision' ? 'judgment' : 'fact',
+        vaultRoot: memfwVaultRoot,
+        dryRun: false
+      })
+    }
+    if (!res?.ok) return memoryGate ? { ...res, memoryGate } : res
+    cachedMemfwHealth = null
     if (th && msgId) {
       const targetMsg = (th.messages || []).find((m) => m.id === msgId)
       if (targetMsg) {
-        targetMsg.savedToMemfw = { id: res.id || null, title: res.title, type: res.type, privacy: res.privacy || null, savedAt: Date.now() }
+        targetMsg.savedToMemfw = {
+          id: res.id || null,
+          title: res.title,
+          type: res.type || type,
+          privacy: res.privacy || null,
+          supersededMemoryId: res.supersededMemoryId || null,
+          savedAt: Date.now()
+        }
         th.updatedAt = Date.now()
         persistAndNotify()
       }
     }
-    return { ...res, snapshot: getSnapshot(th?.id || threadId) }
+    return { ...res, ...(memoryGate ? { memoryGate } : {}), snapshot: getSnapshot(th?.id || threadId) }
   }
 
   async function listCrossAppConversations({ projectHint = '', limit = 8 } = {}) {

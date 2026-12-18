@@ -16,6 +16,10 @@ import {
   sanitizeDecisionModel
 } from './decision-model.mjs'
 import {
+  DEFAULT_DECISION_HARNESS_CONFIG,
+  sanitizeDecisionHarnessConfig
+} from './decision-harness.mjs'
+import {
   PROJECT_BRIEFS_DIR,
   PROJECT_HUB_STORE_PATH,
   listProjectsWithBriefs,
@@ -137,6 +141,7 @@ export const DEFAULT_ROUTING_POLICY = {
   decisionEndpoint: '',
   decisionModel: DEFAULT_DECISION_MODEL,
   decisionConfidenceThreshold: DEFAULT_CONFIDENCE_THRESHOLD,
+  decisionHarness: { ...DEFAULT_DECISION_HARNESS_CONFIG },
   roleBindings: { ...DEFAULT_ROLE_BINDINGS },
   roleProfiles: sanitizeRoleProfiles(DEFAULT_ROLE_PROFILES),
   rolePreferences: {
@@ -181,6 +186,7 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
           raw?.decisionConfidenceThreshold,
           DEFAULT_ROUTING_POLICY.decisionConfidenceThreshold
         ),
+        decisionHarness: sanitizeDecisionHarnessConfig(raw?.decisionHarness, DEFAULT_DECISION_HARNESS_CONFIG),
         roleBindings: sanitizeRoleBindings(raw?.roleBindings),
         roleProfiles: sanitizeRoleProfiles(raw?.roleProfiles),
         rolePreferences: {
@@ -194,6 +200,7 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
   }
   return {
     ...DEFAULT_ROUTING_POLICY,
+    decisionHarness: { ...DEFAULT_DECISION_HARNESS_CONFIG },
     roleBindings: { ...DEFAULT_ROLE_BINDINGS },
     roleProfiles: sanitizeRoleProfiles(DEFAULT_ROLE_PROFILES),
     rolePreferences: { ...DEFAULT_ROUTING_POLICY.rolePreferences }
@@ -283,6 +290,13 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
       patch?.decisionConfidenceThreshold !== undefined
         ? sanitizeConfidenceThreshold(patch.decisionConfidenceThreshold, current.decisionConfidenceThreshold)
         : current.decisionConfidenceThreshold,
+    decisionHarness:
+      patch?.decisionHarness && typeof patch.decisionHarness === 'object'
+        ? sanitizeDecisionHarnessConfig(
+            { ...(current.decisionHarness || DEFAULT_DECISION_HARNESS_CONFIG), ...patch.decisionHarness },
+            current.decisionHarness || DEFAULT_DECISION_HARNESS_CONFIG
+          )
+        : sanitizeDecisionHarnessConfig(current.decisionHarness, DEFAULT_DECISION_HARNESS_CONFIG),
     roleBindings:
       patch?.roleBindings && typeof patch.roleBindings === 'object'
         ? sanitizeRoleBindings({ ...current.roleBindings, ...patch.roleBindings })

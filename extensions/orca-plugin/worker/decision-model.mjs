@@ -742,7 +742,13 @@ export async function runDecisionModel({
     const top = fused[0]
     const confidence = Number(Math.max(0.15, Math.min(0.99, top.externalProbability * 0.7 + top.probability * 0.3)).toFixed(3))
     const lowConfidence = confidence < cleanThreshold
-    const modelFlaggedConfirm = typeof parsed.needsConfirmProb === 'number' && parsed.needsConfirmProb >= 0.65
+    const hasExplicitConfirmSignal = typeof parsed.needsConfirmProb === 'number'
+    const modelFlaggedConfirm = hasExplicitConfirmSignal && parsed.needsConfirmProb >= 0.65
+    // AgentScope × JEV separation: when SystemOne returns an explicit `needs_confirm` noul probability,
+    // do NOT false-alarm on low-risk ties between two equivalent economy models (where needs_confirm ~ 0.00).
+    const shouldAskConfirm = hasExplicitConfirmSignal
+      ? Boolean(features?.riskLevel === 'high' || modelFlaggedConfirm || (parsed.needsConfirmProb >= 0.35 && lowConfidence))
+      : Boolean(lowConfidence || features?.riskLevel === 'high')
 
     return {
       engine: cleanBackend === 'local-http' ? `nemotron-local:${sanitizeDecisionModel(model)}` : `nemotron-api:${sanitizeDecisionModel(model)}`,
@@ -751,8 +757,8 @@ export async function runDecisionModel({
       probabilities: fused.slice(0, 5),
       confidence,
       lowConfidence,
-      ...(typeof parsed.needsConfirmProb === 'number' ? { needsConfirmProb: Number(parsed.needsConfirmProb.toFixed(3)) } : {}),
-      shouldAskConfirm: Boolean(lowConfidence || features?.riskLevel === 'high' || modelFlaggedConfirm),
+      ...(hasExplicitConfirmSignal ? { needsConfirmProb: Number(parsed.needsConfirmProb.toFixed(3)) } : {}),
+      shouldAskConfirm,
       reason: parsed.reason || '',
       latencyMs: Date.now() - t0,
       fallbackReason: null

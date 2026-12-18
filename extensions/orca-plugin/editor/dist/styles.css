@@ -1478,6 +1478,8 @@ button, input, textarea, select {
   flex-direction: column;
   gap: 10px;
   padding: 2px 4px;
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
 }
 .fd-strategy-section {
   display: flex;
@@ -1544,6 +1546,121 @@ button, input, textarea, select {
   gap: 8px;
   padding: 7px 6px 2px;
   border-top: 1px solid var(--line-1);
+}
+.fd-harness-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fd-harness-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fd-harness-label {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.fd-harness-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.fd-harness-pill {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--line-1);
+  background: var(--bg-recessed);
+  color: var(--ink-3);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.fd-harness-pill:hover {
+  border-color: var(--line-2);
+  color: var(--ink-1);
+}
+.fd-harness-pill.is-off {
+  border-color: var(--line-2);
+  background: var(--bg-elevated);
+  color: var(--ink-1);
+  font-weight: 600;
+}
+.fd-harness-pill.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.fd-harness-pill.is-enforce {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+}
+.fd-guard-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  font-size: 11.5px;
+  line-height: 1.4;
+  margin: 4px 0 6px;
+}
+.fd-guard-banner.is-block {
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.fd-guard-banner.is-warn {
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.fd-guard-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.08);
+}
+.fd-guard-prob {
+  margin-left: auto;
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+.fd-event-verdict {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  margin-right: 6px;
+  border-radius: 3px;
+  border: 1px solid var(--line-1);
+  background: var(--bg-recessed);
+  color: var(--ink-2);
+  vertical-align: middle;
+}
+.fd-event-verdict.tone-ok {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.fd-event-verdict.tone-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.fd-event-verdict.tone-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 /* ---------- Right Mission Rail ---------- */

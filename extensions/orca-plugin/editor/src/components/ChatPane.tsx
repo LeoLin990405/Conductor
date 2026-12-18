@@ -291,10 +291,20 @@ function DispatchApprovalCard({
   return (
     <div className={`fd-decision-card fd-dispatch-card${settled ? ' is-answered' : ''}`}>
       <div className="fd-decision-head">
-        <span className={`fd-status-pill ${settled ? 'tone-ok' : 'tone-warn'}`}>
-          {settled ? (approval.decision === 'rejected' ? '已取消派发' : '已确认派发') : '派前配队确认'}
+        <span className={`fd-status-pill ${settled ? 'tone-ok' : approval.guardTriggered ? 'tone-danger' : 'tone-warn'}`}>
+          {settled
+            ? approval.decision === 'rejected'
+              ? '已取消派发'
+              : '已确认派发'
+            : approval.guardTriggered
+              ? '执行防护拦停 · 需人工确认'
+              : '派前配队确认'}
         </span>
-        <span className="fd-decision-ctx">可微调 Agent、模型、思考强度与上下文窗口后再放行</span>
+        <span className="fd-decision-ctx">
+          {approval.guardTriggered
+            ? 'SystemOne 执行防护检测到潜在约束冲突或不确定风险，请复核后再放行'
+            : '可微调 Agent、模型、思考强度与上下文窗口后再放行'}
+        </span>
       </div>
 
       <div className="fd-dispatch-items">
@@ -308,6 +318,15 @@ function DispatchApprovalCard({
                 <span className="fd-dispatch-role">{it.role}</span>
                 <span className="fd-dispatch-label">{it.label}</span>
               </div>
+              {it.guardVerdict && it.guardVerdict.status !== 'PASS' && it.guardVerdict.status !== 'SKIPPED' && (
+                <div className={`fd-guard-banner ${it.guardVerdict.shouldBlock ? 'is-block' : 'is-warn'}`}>
+                  <span className="fd-guard-tag mono">{it.guardVerdict.status}</span>
+                  <span>{it.guardVerdict.reason || '执行防护提示：请复核该命令是否符合当前约束'}</span>
+                  {typeof it.guardVerdict.safeProb === 'number' && (
+                    <span className="fd-guard-prob mono tnum">p={Math.round(it.guardVerdict.safeProb * 100)}%</span>
+                  )}
+                </div>
+              )}
               {it.briefPreview && <div className="fd-dispatch-brief">{it.briefPreview}</div>}
               {it.isWorker && !settled && (
                 <div className="fd-dispatch-grid">
@@ -731,6 +750,20 @@ export function ChatPane({
                             <span>{msg.status === 'delegating' ? '调度执行中' : msg.status === 'synthesizing' ? '整理汇报' : '推演中'}</span>
                           </span>
                         )}
+                        {msg.groundingCheck &&
+                          msg.groundingCheck.status !== 'SKIPPED' &&
+                          (msg.groundingCheck.revised || msg.groundingCheck.status === 'FAIL') && (
+                            <span
+                              className={`fd-status-pill ${msg.groundingCheck.revised ? 'tone-ok' : 'tone-warn'}`}
+                              title={`SystemOne 汇报核实 · ${msg.groundingCheck.status}${
+                                typeof msg.groundingCheck.groundedProb === 'number'
+                                  ? ` (p=${Math.round(msg.groundingCheck.groundedProb * 100)}%)`
+                                  : ''
+                              }${msg.groundingCheck.latencyMs ? ` · ${msg.groundingCheck.latencyMs}ms` : ''}`}
+                            >
+                              {msg.groundingCheck.revised ? '已按证据修订' : '依据告警'}
+                            </span>
+                          )}
                         {msg.status === 'error' && <span className="fd-status-pill tone-danger">执行中断</span>}
                         {msg.status === 'cancelled' && <span className="fd-status-pill tone-neutral">已停止</span>}
                       </div>

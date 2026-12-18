@@ -877,6 +877,12 @@ export function createWorkerRuntime(orca, options = {}) {
               ...(input?.decisionModel !== undefined ? { decisionModel: input.decisionModel } : {}),
               ...(input?.decisionConfidenceThreshold !== undefined
                 ? { decisionConfidenceThreshold: input.decisionConfidenceThreshold }
+                : {}),
+              ...(input?.maxConsecutiveAutoWakeups !== undefined
+                ? { maxConsecutiveAutoWakeups: input.maxConsecutiveAutoWakeups }
+                : {}),
+              ...(input?.decisionHarness && typeof input.decisionHarness === 'object'
+                ? { decisionHarness: input.decisionHarness }
                 : {})
             }
         await superAgent.updateRoutingPolicy(patch)

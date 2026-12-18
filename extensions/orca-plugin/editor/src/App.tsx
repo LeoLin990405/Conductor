@@ -587,7 +587,15 @@ export default function App() {
         12000
       )
       if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
-      toast(res?.ok ? '已存入 memfw 长期记忆' : res?.error || '保存失败')
+      toast(
+        res?.skippedByMemoryGate
+          ? 'MemoryGate 判定重复或低价值，已跳过写入'
+          : res?.supersededByMemoryGate
+            ? 'MemoryGate 已自动替换冲突旧记忆'
+            : res?.ok
+              ? '已存入 memfw 长期记忆'
+              : res?.error || '保存失败'
+      )
     } catch (err: any) {
       toast(`存入 memfw 失败：${err?.message || err}`)
     }
@@ -731,6 +739,7 @@ export default function App() {
                   onToggleAsync={(next) => handleSetPrefs({ asyncWorkers: next })}
                   onToggleAutoContinue={(next) => handleSetPrefs({ autoContinueOnWakeup: next })}
                   onChangeMaxAutoWakeups={(nextLimit) => handleSavePolicy({ maxConsecutiveAutoWakeups: nextLimit })}
+                  onChangeDecisionHarness={(patch) => handleSavePolicy({ decisionHarness: patch })}
                 />
               </>
             )}

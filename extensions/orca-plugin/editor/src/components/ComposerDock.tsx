@@ -35,6 +35,19 @@ const WAKEUP_LIMIT_OPTIONS = [
   { value: 0, label: '不限' }
 ] as const
 
+const HARNESS_GATES = [
+  { key: 'guard' as const, label: '执行防护', allowEnforce: true, desc: '改码前核验用户约束（拦截态失败闭环转人工）' },
+  { key: 'supervision' as const, label: '语义监督', allowEnforce: false, desc: '连环唤醒时检测空转/偏航并提前暂停（仅观察）' },
+  { key: 'grounding' as const, label: '汇报核实', allowEnforce: true, desc: '核对最终汇报与执行证据（拦截态单轮纯文本修订）' },
+  { key: 'memoryGate' as const, label: '记忆准入', allowEnforce: true, desc: '写入 memfw 前筛重或自动替换旧记忆' }
+] as const
+
+const GATE_MODE_LABELS: Record<string, string> = {
+  off: '关',
+  shadow: '观察',
+  enforce: '拦截'
+}
+
 interface ComposerDockProps {
   snap: SupervisorSnapshot
   draft: string
@@ -57,6 +70,7 @@ interface ComposerDockProps {
   onToggleAsync: (next: boolean) => void
   onToggleAutoContinue: (next: boolean) => void
   onChangeMaxAutoWakeups: (nextLimit: number) => void
+  onChangeDecisionHarness: (patch: Record<string, string>) => void
 }
 
 export function ComposerDock({
@@ -80,7 +94,8 @@ export function ComposerDock({
   onToggleConfirmMode,
   onToggleAsync,
   onToggleAutoContinue,
-  onChangeMaxAutoWakeups
+  onChangeMaxAutoWakeups,
+  onChangeDecisionHarness
 }: ComposerDockProps) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const [strategyOpen, setStrategyOpen] = useState(false)
@@ -122,6 +137,15 @@ export function ComposerDock({
   const curConfirm = snap.policy?.confirmBeforeDispatch || 'writes'
   const curWakeupLimit =
     snap.policy?.maxConsecutiveAutoWakeups !== undefined ? Number(snap.policy.maxConsecutiveAutoWakeups) : 5
+  const curHarness = {
+    guard: snap.policy?.decisionHarness?.guard || 'shadow',
+    supervision: snap.policy?.decisionHarness?.supervision || 'shadow',
+    grounding: snap.policy?.decisionHarness?.grounding || 'shadow',
+    memoryGate: snap.policy?.decisionHarness?.memoryGate || 'shadow'
+  }
+  const hasSystemOne =
+    String(snap.policy?.decisionBackend || '').toLowerCase() !== 'local-bandit' &&
+    /\/systemone/i.test(String(snap.policy?.decisionEndpoint || ''))
   const pinnedRoles = Object.values(snap.policy?.roleBindings || {}).filter((v) => v && v !== 'auto').length
   const confirmLabel = CONFIRM_LABELS[curConfirm] || '改码确认'
   const strategySummary = `${asyncMode ? '异步' : '同步'} · ${confirmLabel}${asyncMode && !autoContinue ? ' · 仅汇报' : ''}`
@@ -340,6 +364,43 @@ export function ComposerDock({
                       </div>
                       <div className="fd-strategy-hint">
                         {CONFIRM_OPTIONS.find((o) => o.id === curConfirm)?.desc || '控制派发 Worker 前是否弹出确认卡。'}
+                      </div>
+                    </div>
+
+                    <div className="fd-strategy-section">
+                      <div className="fd-strategy-row-head">
+                        <span className="fd-strategy-title">
+                          <Cpu size={11} />
+                          <span>SystemOne 决策护栏</span>
+                        </span>
+                        <span className={`fd-chip-meta ${hasSystemOne ? 'tone-ok' : ''}`}>
+                          {hasSystemOne ? '已就绪' : '需配 SystemOne'}
+                        </span>
+                      </div>
+                      <div className="fd-harness-list">
+                        {HARNESS_GATES.map((g) => {
+                          const curVal = curHarness[g.key] || 'shadow'
+                          const modes = g.allowEnforce ? (['off', 'shadow', 'enforce'] as const) : (['off', 'shadow'] as const)
+                          return (
+                            <div key={g.key} className="fd-harness-row" title={g.desc}>
+                              <span className="fd-harness-label">{g.label}</span>
+                              <div className="fd-harness-seg">
+                                {modes.map((m) => (
+                                  <button
+                                    key={m}
+                                    type="button"
+                                    className={`fd-harness-pill${
+                                      curVal === m ? (m === 'enforce' ? ' is-enforce' : m === 'shadow' ? ' is-active' : ' is-off') : ''
+                                    }`}
+                                    onClick={() => curVal !== m && onChangeDecisionHarness({ [g.key]: m })}
+                                  >
+                                    {GATE_MODE_LABELS[m]}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )
+                        })}
                       </div>
                     </div>
                   </div>
