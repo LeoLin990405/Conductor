@@ -27,9 +27,105 @@ import {
 export const VALID_DECISION_BACKENDS = Object.freeze(['local-bandit', 'nemotron-api', 'local-http'])
 export const DEFAULT_DECISION_BACKEND = 'local-bandit'
 export const DEFAULT_DECISION_MODEL = 'nvidia/nemotron-3.5-decision-8b'
+export const DEFAULT_SYSTEMONE_MODEL = 'nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16'
 export const DEFAULT_LOCAL_DECISION_URL = 'http://127.0.0.1:8094/v1/decide'
+export const DEFAULT_LOCAL_SYSTEMONE_URL = 'http://127.0.0.1:8094/v1/systemone'
 export const DEFAULT_OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 export const DEFAULT_CONFIDENCE_THRESHOLD = 0.72
+
+export function isSystemOneEndpoint(url = '') {
+  return /\/systemone(?:\/?$|\?)/i.test(String(url || '').trim())
+}
+
+/**
+ * Build a strict NVIDIA Nemotron-3.5-Decision-8B System One request payload
+ * (`POST /v1/systemone`) with zero extra top-level keys (`extra="forbid"`).
+ * Evaluates candidate agent routing, effort, context budget, and human-confirm gate
+ * in a single bidirectional forward pass.
+ */
+export function buildSystemOneDecisionRequest({
+  model = DEFAULT_SYSTEMONE_MODEL,
+  role = 'implement',
+  repo = '',
+  features = {},
+  usable = [],
+  memfwHints = [],
+  bandit = null
+} = {}) {
+  const cleanModel = sanitizeDecisionModel(model, DEFAULT_SYSTEMONE_MODEL)
+  const effectiveModel =
+    cleanModel.toLowerCase() === DEFAULT_DECISION_MODEL.toLowerCase() ? DEFAULT_SYSTEMONE_MODEL : cleanModel
+  const posteriorById = new Map((bandit?.probabilities || []).map((p) => [p.agentId, p.probability]))
+  const agentCriteria = {}
+  const candidateSummary = []
+
+  for (const a of (usable || []).slice(0, 26)) {
+    const cost = getAgentCostProfile(a.id)
+    const rem = a.remainingPct !== null && a.remainingPct !== undefined ? `${a.remainingPct}%` : 'unknown'
+    const post = posteriorById.has(a.id) ? `${Math.round(posteriorById.get(a.id) * 100)}%` : 'n/a'
+    const roleMatch = Array.isArray(a.roles) && a.roles.includes(role) ? 'native-role' : 'general'
+    agentCriteria[a.id] = `${a.label || a.id} (${a.vendor || 'vendor'}, ${cost.tier} cost=${cost.unitCost}, quota=${rem}, ${roleMatch}, prior=${post})`
+    candidateSummary.push({
+      id: a.id,
+      vendor: a.vendor || '',
+      costTier: cost.tier,
+      unitCost: cost.unitCost,
+      remainingPct: a.remainingPct ?? null,
+      roles: Array.isArray(a.roles) ? a.roles.slice(0, 5) : []
+    })
+  }
+
+  return {
+    model: effectiveModel,
+    state: {
+      role: String(role || 'implement'),
+      repo: String(repo || ''),
+      features: {
+        taskKind: features?.taskKind || 'general',
+        scopeSize: features?.scopeSize || 'medium',
+        languages: Array.isArray(features?.languages) ? features.languages.slice(0, 4) : [],
+        needsCrossFile: Boolean(features?.needsCrossFile),
+        riskLevel: features?.riskLevel || 'medium'
+      },
+      memfwHints: (memfwHints || []).slice(0, 3).map((h) => String(h?.title || h || '').slice(0, 100)).filter(Boolean),
+      fuguPosterior: Object.fromEntries(
+        (bandit?.probabilities || []).slice(0, 6).map((p) => [p.agentId, Number(p.probability.toFixed(3))])
+      ),
+      candidates: candidateSummary
+    },
+    questions: {
+      agent: {
+        type: 'choice',
+        instructions:
+          'Choose the best specialist coding agent for this role and task, balancing capability, API cost efficiency (prefer economy tier for small/low-risk chores and flagship only for complex/high-risk architecture or debugging), remaining quota margin, and historical verifier posterior.',
+        criteria: agentCriteria
+      },
+      effort: {
+        type: 'choice',
+        instructions: 'Choose the appropriate reasoning effort for this task scope and risk.',
+        criteria: {
+          low: 'Small chores, file moves, docs, or simple localized edits',
+          medium: 'Standard feature implementation, unit tests, bug fixes, or routine review',
+          high: 'Complex architecture design, cross-file refactoring, or hard debugging'
+        }
+      },
+      context: {
+        type: 'choice',
+        instructions: 'Choose the appropriate context window budget for this task.',
+        criteria: {
+          compact: 'Small localized task requiring minimal repository history',
+          standard: 'Normal single-module implementation or review',
+          large: 'Cross-file, multi-module, or architecture-level task needing wide context'
+        }
+      },
+      needs_confirm: {
+        type: 'noul',
+        instructions:
+          'Should a human confirm this worker dispatch before execution due to high risk, destructive changes, or routing ambiguity?'
+      }
+    }
+  }
+}
 
 /**
  * Relative API unit-cost & pricing tier profiles across the 13-agent roster:
@@ -388,8 +484,44 @@ export function scoreWithLocalBandit({
   }
 }
 
-function parseExternalDecisionResponse(data, allowedIds) {
+export function parseExternalDecisionResponse(data, allowedIds) {
   if (!data || typeof data !== 'object') return null
+
+  // Format S: Native NVIDIA Nemotron-3.5-Decision-8B System One response
+  // `{ model, answers: { agent: { type: 'choice', choice, confidence, probabilities }, effort, context, needs_confirm } }`
+  if (data.answers && typeof data.answers === 'object' && !Array.isArray(data.answers)) {
+    const agentAns = data.answers.agent || data.answers.worker || data.answers.route || null
+    const rawProbs = agentAns?.probabilities
+    const out = []
+    if (rawProbs && typeof rawProbs === 'object' && !Array.isArray(rawProbs)) {
+      for (const [id, prob] of Object.entries(rawProbs)) {
+        if (allowedIds.has(id) && Number.isFinite(Number(prob)) && Number(prob) >= 0) {
+          out.push({ agentId: id, probability: Number(prob) })
+        }
+      }
+    } else if (typeof agentAns?.choice === 'string' && allowedIds.has(agentAns.choice)) {
+      const conf = Number.isFinite(Number(agentAns.confidence)) ? Math.max(0.1, Math.min(0.99, Number(agentAns.confidence))) : 0.75
+      out.push({ agentId: agentAns.choice, probability: conf })
+    }
+    if (out.length > 0) {
+      const effortChoice = typeof data.answers.effort?.choice === 'string' ? data.answers.effort.choice : ''
+      const contextChoice = typeof data.answers.context?.choice === 'string' ? data.answers.context.choice : ''
+      const rawNoul = data.answers.needs_confirm?.noul
+      const needsConfirmProb = Number.isFinite(Number(rawNoul)) ? Math.max(0, Math.min(1, Number(rawNoul))) : null
+      const modelConfidence = Number.isFinite(Number(agentAns?.confidence))
+        ? Math.max(0, Math.min(1, Number(agentAns.confidence)))
+        : null
+      return {
+        probabilities: out,
+        effort: effortChoice,
+        context: contextChoice,
+        needsConfirmProb,
+        modelConfidence,
+        protocol: 'systemone',
+        reason: `systemone:${agentAns?.choice || out[0].agentId}`
+      }
+    }
+  }
 
   // Format A: Direct Nemotron / local decision microservice `{ probabilities: { claude: 0.62, ... }, confidence, effort, context }`
   if (data.probabilities && typeof data.probabilities === 'object' && !Array.isArray(data.probabilities)) {
@@ -502,6 +634,7 @@ export async function runDecisionModel({
   const targetUrl =
     sanitizeDecisionEndpoint(endpoint) ||
     (cleanBackend === 'local-http' ? DEFAULT_LOCAL_DECISION_URL : DEFAULT_OPENROUTER_URL)
+  const useSystemOne = isSystemOneEndpoint(targetUrl)
   const apiKey =
     env?.DECISION_MODEL_API_KEY ||
     env?.NVIDIA_API_KEY ||
@@ -515,16 +648,26 @@ export async function runDecisionModel({
     }
   }
 
+  const effectiveTimeoutMs = Math.max(500, Number(timeoutMs) || (useSystemOne ? 10000 : 2500))
   const ac = new AbortController()
-  const timer = setTimeout(() => ac.abort(), Math.max(500, Number(timeoutMs) || 2500))
+  const timer = setTimeout(() => ac.abort(), effectiveTimeoutMs)
   timer.unref?.()
 
   try {
     const headers = { 'Content-Type': 'application/json' }
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`
 
-    const body =
-      cleanBackend === 'local-http'
+    const body = useSystemOne
+      ? buildSystemOneDecisionRequest({
+          model,
+          role,
+          repo,
+          features,
+          usable,
+          memfwHints,
+          bandit
+        })
+      : cleanBackend === 'local-http'
         ? {
             model: sanitizeDecisionModel(model),
             role,
@@ -599,14 +742,17 @@ export async function runDecisionModel({
     const top = fused[0]
     const confidence = Number(Math.max(0.15, Math.min(0.99, top.externalProbability * 0.7 + top.probability * 0.3)).toFixed(3))
     const lowConfidence = confidence < cleanThreshold
+    const modelFlaggedConfirm = typeof parsed.needsConfirmProb === 'number' && parsed.needsConfirmProb >= 0.65
 
     return {
       engine: cleanBackend === 'local-http' ? `nemotron-local:${sanitizeDecisionModel(model)}` : `nemotron-api:${sanitizeDecisionModel(model)}`,
+      protocol: parsed.protocol || (useSystemOne ? 'systemone' : cleanBackend),
       chosen: top,
       probabilities: fused.slice(0, 5),
       confidence,
       lowConfidence,
-      shouldAskConfirm: Boolean(lowConfidence || features?.riskLevel === 'high'),
+      ...(typeof parsed.needsConfirmProb === 'number' ? { needsConfirmProb: Number(parsed.needsConfirmProb.toFixed(3)) } : {}),
+      shouldAskConfirm: Boolean(lowConfidence || features?.riskLevel === 'high' || modelFlaggedConfirm),
       reason: parsed.reason || '',
       latencyMs: Date.now() - t0,
       fallbackReason: null
@@ -642,6 +788,13 @@ export async function probeDecisionEndpoint({
           { id: 'claude', label: 'Claude', vendor: 'anthropic', available: true, depleted: false, remainingPct: 85, roles: ['implement', 'review'] },
           { id: 'codex', label: 'Codex', vendor: 'openai', available: true, depleted: false, remainingPct: 80, roles: ['implement', 'debug'] }
         ]
+  const cleanBackend = sanitizeDecisionBackend(backend)
+  const effectiveProbeTimeout =
+    timeoutMs !== undefined && timeoutMs !== null
+      ? Number(timeoutMs)
+      : isSystemOneEndpoint(endpoint)
+        ? 12000
+        : 3000
   const res = await runDecisionModel({
     backend,
     endpoint,
@@ -652,11 +805,10 @@ export async function probeDecisionEndpoint({
     features: { taskKind: 'backend', scopeSize: 'medium', languages: ['js'], needsCrossFile: false, riskLevel: 'low' },
     roster: sampleRoster,
     entries: [],
-    timeoutMs,
+    timeoutMs: effectiveProbeTimeout,
     fetchImpl,
     env
   })
-  const cleanBackend = sanitizeDecisionBackend(backend)
   const usedRequestedBackend =
     cleanBackend === 'local-bandit' ? true : !res.fallbackReason
   return {

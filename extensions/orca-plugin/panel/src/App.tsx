@@ -569,7 +569,11 @@ export default function App() {
                   <span className="sp-sec-title">
                     <Sparkles size={12} /> FuguNano × 决策模型
                   </span>
-                  <span className="sp-ws-tag mono">{policy.decisionBackend || 'local-bandit'}</span>
+                  <span className="sp-ws-tag mono">
+                    {policy.decisionBackend === 'local-http' && /systemone/i.test(String(policy.decisionEndpoint || ''))
+                      ? 'Nemotron-3.5 (SystemOne)'
+                      : policy.decisionBackend || 'local-bandit'}
+                  </span>
                 </div>
                 <div className="sp-row-meta mono tnum">
                   {exp.sampleCount || 0} Evidence · {exp.trustedCount || 0} Trusted · {exp.candidateCount || 0} 候选
