@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { resolveChatSlashPreflight } from '../worker/chat-routing-helpers.mjs'
+import { buildGroundingExecutionFacts, resolveChatSlashPreflight } from '../worker/chat-routing-helpers.mjs'
 import { evaluateDispatchGuard } from '../worker/decision-harness.mjs'
 import { loadRoutingPolicy, saveRoutingPolicy } from '../worker/super-agent.mjs'
 import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
@@ -158,4 +158,17 @@ test('v8.4 calibrated thresholds persist through routing-policy and govern evalu
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('v8.4.2 buildGroundingExecutionFacts preserves async _wakeupFact and head+tail excerpts up to 1400 chars', () => {
+  const longBody = `${'HEAD_FACT '.repeat(120)}${'MIDDLE '.repeat(120)}${'TAIL_EXIT_0 '.repeat(60)}`
+  const facts = buildGroundingExecutionFacts({
+    _wakeupFact: { title: 'async worker', status: 'done', exitCode: 0, outputTail: 'wakeup summary' },
+    delegations: [{ title: 'sed digest', status: 'done', exitCode: 0, output: longBody }]
+  })
+  assert.equal(facts.length, 2)
+  assert.equal(facts[0].title, 'async worker')
+  assert.match(facts[1].outputTail, /^HEAD_FACT /)
+  assert.match(facts[1].outputTail, /TAIL_EXIT_0 $/)
+  assert.ok(facts[1].outputTail.length <= 1410)
 })

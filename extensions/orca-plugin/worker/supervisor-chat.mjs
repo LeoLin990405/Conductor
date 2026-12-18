@@ -37,6 +37,7 @@ import {
   USER_AGENT_MENTION_PATTERNS,
   analyzeParallelBatchPlan,
   applyApprovedDispatchOverrides,
+  buildGroundingExecutionFacts,
   buildThreadSummary,
   buildThreadsOverview,
   callSupervisorBrain as callSupervisorBrainHelper,
@@ -815,6 +816,19 @@ export function createSupervisorChatManager({
         wakeupJobStatus: job.status,
         wakeupWorkerLabel: formatCleanWakeupWorkerLabel(p.agentLabel, p.agentId, p.modelUsed),
         wakeupElapsedSec: sec,
+        _wakeupFact: {
+          title: p.title || '后台任务',
+          status: job.status || 'done',
+          exitCode: res?.exitCode ?? (job.status === 'done' ? 0 : 1),
+          error: p.error || null,
+          changedFiles: Array.isArray(p.changedFiles)
+            ? p.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
+            : [],
+          outputTail:
+            readableExcerpt.length > 1400
+              ? `${readableExcerpt.slice(0, 900)}\n...\n${readableExcerpt.slice(-480)}`
+              : readableExcerpt
+        },
         brainId: brain.id,
         brainLabel: brain.label,
         targetHost: hostId,
@@ -1721,23 +1735,7 @@ export function createSupervisorChatManager({
           // runs at most 1 pure-text revision (NEVER re-runs Workers or tools).
           const replyPolicy = (superAgent?.getSnapshot?.() || saSnap).policy || {}
           const replyHarnessCfg = sanitizeDecisionHarnessConfig(replyPolicy?.decisionHarness)
-          const executedFacts = (assistantMsg.delegations || [])
-            .filter((d) => d && d.status !== 'working')
-            .map((d) => {
-              const readable = extractReadableOutput(String(d.output || ''))
-              const excerpt =
-                readable.length > 1400
-                  ? `${readable.slice(0, 900)}\n...\n${readable.slice(-480)}`
-                  : readable
-              return {
-                title: d.title || d.agentLabel || '步骤',
-                status: d.status || 'done',
-                exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
-                error: d.error || null,
-                changedFiles: Array.isArray(d.changedFiles) ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`) : [],
-                outputTail: excerpt
-              }
-            })
+          const executedFacts = buildGroundingExecutionFacts(assistantMsg, extractReadableOutput)
           if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent) {
             let groundingRes = await evaluateResponseGrounding({
               mode: replyHarnessCfg.grounding,

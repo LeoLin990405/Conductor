@@ -943,3 +943,30 @@ export function resolveChatSlashPreflight({ text = '', roster = [] } = {}) {
     }
   }
 }
+
+/**
+ * Build compact execution-fact records for SystemOne Gate 3 (`evaluateResponseGrounding`),
+ * combining async wakeup job facts (`_wakeupFact`) with settled turn delegations and
+ * retaining head+tail excerpts (up to 1,400 chars) so long digest summaries are verified accurately.
+ */
+export function buildGroundingExecutionFacts(assistantMsg, extractReadableFn = (s) => String(s || '')) {
+  const out = []
+  if (assistantMsg?._wakeupFact) out.push(assistantMsg._wakeupFact)
+  for (const d of assistantMsg?.delegations || []) {
+    if (!d || d.status === 'working') continue
+    const readable = extractReadableFn(String(d.output || ''))
+    const excerpt =
+      readable.length > 1400 ? `${readable.slice(0, 900)}\n...\n${readable.slice(-480)}` : readable
+    out.push({
+      title: d.title || d.agentLabel || '步骤',
+      status: d.status || 'done',
+      exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
+      error: d.error || null,
+      changedFiles: Array.isArray(d.changedFiles)
+        ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
+        : [],
+      outputTail: excerpt
+    })
+  }
+  return out
+}
