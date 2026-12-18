@@ -352,11 +352,22 @@ export default function App() {
 
   // Computed CLI data
   const cliItems: any[] = cliDiscovery?.items || []
+  const cliRunResultsList = useMemo(() => {
+    const raw = cliRun?.results
+    if (Array.isArray(raw)) return raw
+    if (raw && typeof raw === 'object') {
+      return Object.entries(raw).map(([id, val]: [string, any]) => ({ id, ...(val && typeof val === 'object' ? val : {}) }))
+    }
+    return []
+  }, [cliRun])
+
   const runMap = useMemo(() => {
     const m = new Map<string, any>()
-    for (const r of cliRun?.results || []) m.set(r.id, r)
+    for (const r of cliRunResultsList) {
+      if (r && r.id) m.set(r.id, r)
+    }
     return m
-  }, [cliRun])
+  }, [cliRunResultsList])
 
   const outdatedItems = useMemo(() => cliItems.filter((x) => x.outdated), [cliItems])
   const filteredClis = useMemo(() => {
@@ -394,8 +405,8 @@ export default function App() {
   }, [candData, candQuery])
 
   const cliRunning = Boolean(cliRun?.running)
-  const cliDoneCount = (cliRun?.results || []).filter((r: any) => r.status === 'done' || r.status === 'failed' || r.status === 'skipped').length
-  const cliTotalRun = cliRun?.total || 0
+  const cliDoneCount = cliRunResultsList.filter((r: any) => r.status === 'done' || r.status === 'failed' || r.status === 'skipped').length
+  const cliTotalRun = cliRun?.total || cliRunResultsList.length || 0
 
   const filterLabels: Record<string, string> = {
     all: `全部 (${cliItems.length})`,
