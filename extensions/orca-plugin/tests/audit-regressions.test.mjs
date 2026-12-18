@@ -785,6 +785,7 @@ test('R2 P1-1 & P1-2: extendTurnTimeout works on running async workers and delet
   const tmp = mkTmp('r2-async-')
   const threadsDir = path.join(tmp, 'threads')
   let extendCalls = 0
+  let extenderRegistered = false
   let releaseWorker = null
   const workerGate = new Promise((resolve) => {
     releaseWorker = resolve
@@ -813,6 +814,7 @@ test('R2 P1-1 & P1-2: extendTurnTimeout works on running async workers and delet
             return { ok: true, addedSec: sec, maxSec: 1800 }
           }
         })
+        extenderRegistered = true
         await Promise.race([
           workerGate,
           new Promise((resolve) => {
@@ -844,10 +846,10 @@ test('R2 P1-1 & P1-2: extendTurnTimeout works on running async workers and delet
 
   try {
     const sent = await mgr.sendMessage({ text: 'scan repo in background', newThread: true })
-    // Wait until Brain finishes dispatching reply and async job is running
+    // Wait until Brain finishes dispatching reply, async job is running, and registerExtender has fired
     for (let i = 0; i < 60; i += 1) {
       const s = mgr.getSnapshot(sent.threadId)
-      if ((s.activeJobs || []).length > 0 && s.activeThread.messages.at(-1)?.status === 'done') break
+      if (extenderRegistered && (s.activeJobs || []).length > 0 && s.activeThread.messages.at(-1)?.status === 'done') break
       await new Promise((r) => setTimeout(r, 20))
     }
     assert.equal(mgr.getSnapshot(sent.threadId).activeJobs.length, 1)
