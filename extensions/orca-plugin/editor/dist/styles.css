@@ -1407,9 +1407,9 @@ button, input, textarea, select {
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.fd-chip-select--wt { max-width: 144px; }
-.fd-chip-select--host { max-width: 78px; }
-.fd-chip-select--brain { max-width: 138px; }
+.fd-chip-select--wt { max-width: 152px; }
+.fd-chip-select--host { max-width: 82px; }
+.fd-chip-select--brain { max-width: 174px; }
 .fd-chip-select:disabled { cursor: default; opacity: 1; }
 
 .fd-toggle-chip { cursor: pointer; }
@@ -1423,6 +1423,107 @@ button, input, textarea, select {
   border-color: var(--warn-border);
   background: var(--warn-soft);
   color: var(--warn);
+}
+
+.fd-strategy-trigger {
+  gap: 4px;
+  padding: 0 7px;
+  max-width: 240px;
+}
+.fd-strategy-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fd-strategy-badge {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+}
+.fd-strategy-chev { opacity: 0.72; flex-shrink: 0; }
+
+.fd-strategy-popover {
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px;
+}
+.fd-strategy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 4px;
+}
+.fd-strategy-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fd-strategy-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.fd-strategy-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-1);
+}
+.fd-strategy-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.fd-strategy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.fd-strategy-opt {
+  height: 27px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--line-1);
+  background: var(--bg-recessed);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.fd-strategy-opt:hover { border-color: var(--line-2); color: var(--ink-1); }
+.fd-strategy-opt.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.fd-strategy-opt.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+}
+.fd-strategy-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+.fd-strategy-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 6px 2px;
+  border-top: 1px solid var(--line-1);
 }
 
 /* ---------- Right Mission Rail ---------- */

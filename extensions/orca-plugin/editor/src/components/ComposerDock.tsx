@@ -1,6 +1,8 @@
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import { Popover } from 'radix-ui'
 import {
   ArrowRight,
+  ChevronDown,
   Cpu,
   FolderGit2,
   Lock,
@@ -13,7 +15,12 @@ import {
 } from 'lucide-react'
 import { SupervisorSnapshot } from '../lib/types'
 
-const CONFIRM_CYCLE = ['off', 'smart', 'writes', 'always'] as const
+const CONFIRM_OPTIONS = [
+  { id: 'off', label: '直跑', desc: '免确认直接派发' },
+  { id: 'smart', label: '智能确认', desc: '仅低置信度/高风险时确认' },
+  { id: 'writes', label: '改码确认', desc: '仅写入/改码前确认' },
+  { id: 'always', label: '每次确认', desc: '每次派发前先确认配队' }
+] as const
 const CONFIRM_LABELS: Record<string, string> = {
   off: '直跑',
   smart: '智能确认',
@@ -67,6 +74,7 @@ export function ComposerDock({
   onToggleAutoContinue
 }: ComposerDockProps) {
   const taRef = useRef<HTMLTextAreaElement>(null)
+  const [strategyOpen, setStrategyOpen] = useState(false)
 
   useEffect(() => {
     const el = taRef.current
@@ -104,11 +112,9 @@ export function ComposerDock({
   const brains = snap.brains || [{ id: 'deepseek-flash', label: 'DeepSeek-1214 (快·省)' }]
   const curConfirm = snap.policy?.confirmBeforeDispatch || 'writes'
   const pinnedRoles = Object.values(snap.policy?.roleBindings || {}).filter((v) => v && v !== 'auto').length
-
-  const nextConfirm = () => {
-    const idx = CONFIRM_CYCLE.indexOf(curConfirm as any)
-    return CONFIRM_CYCLE[(idx + 1) % CONFIRM_CYCLE.length]
-  }
+  const confirmLabel = CONFIRM_LABELS[curConfirm] || '改码确认'
+  const strategySummary = `${asyncMode ? '异步' : '同步'} · ${confirmLabel}${asyncMode && !autoContinue ? ' · 仅汇报' : ''}`
+  const strategyWarn = asyncMode && !autoContinue
 
   return (
     <div className="fd-composer-wrap">
@@ -162,7 +168,7 @@ export function ComposerDock({
 
         <div className="fd-composer-bar">
           <div className="fd-composer-controls">
-            <div className={`fd-control-chip${isPinned ? ' is-pinned' : ''}`} title={isPinned ? '本对话已锁定到该仓库工作树，防项目漂移' : '选择目标仓库工作树'}>
+            <div className={`fd-control-chip${isPinned ? ' is-pinned' : ''}`} title={isPinned ? `已锁定到仓库工作树：${fallbackWorktreeLabel}（防项目漂移）` : '选择目标仓库工作树'}>
               {isPinned ? <Lock size={11} /> : <FolderGit2 size={11} />}
               <select
                 className="fd-chip-select fd-chip-select--wt"
@@ -172,13 +178,11 @@ export function ComposerDock({
               >
                 <option value="active">当前工作区</option>
                 {!hasWorktreeOption && worktree && (
-                  <option value={worktree}>
-                    {isPinned ? `锁定: ${fallbackWorktreeLabel}` : fallbackWorktreeLabel}
-                  </option>
+                  <option value={worktree}>{fallbackWorktreeLabel}</option>
                 )}
                 {worktrees.map((w: any) => (
                   <option key={w.id} value={`id:${w.id}`}>
-                    {isPinned ? `锁定: ${w.displayName || w.name}` : w.displayName || w.name}
+                    {w.displayName || w.name}
                   </option>
                 ))}
               </select>
@@ -207,46 +211,124 @@ export function ComposerDock({
               </select>
             </div>
 
-            <button
-              type="button"
-              className={`fd-toggle-chip${pinnedRoles > 0 ? ' is-active' : ''}`}
-              onClick={onOpenRolesRail}
-              title="配置各角色使用的模型、思考强度与上下文"
-            >
-              <SlidersHorizontal size={11} />
-              <span>{pinnedRoles > 0 ? `配队 (${pinnedRoles})` : '配队'}</span>
-            </button>
+            <Popover.Root open={strategyOpen} onOpenChange={setStrategyOpen}>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  className={`fd-toggle-chip fd-strategy-trigger${strategyWarn ? ' is-warn' : asyncMode || curConfirm !== 'off' || pinnedRoles > 0 ? ' is-active' : ''}`}
+                  title="配置执行模式（异步/同步）、自动推进、派前确认与角色配队"
+                >
+                  {asyncMode ? <Zap size={11} /> : <SlidersHorizontal size={11} />}
+                  <span className="fd-strategy-label">{strategySummary}</span>
+                  {pinnedRoles > 0 && <span className="fd-strategy-badge tnum">配队 {pinnedRoles}</span>}
+                  <ChevronDown size={11} className="fd-strategy-chev" />
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content className="fd-popover fd-strategy-popover" side="top" align="start" sideOffset={8}>
+                  <div className="fd-popover-head">
+                    <span>调度与执行策略</span>
+                    <span className="fd-subtle-meta">{asyncMode ? '不锁对话' : '同步等待'}</span>
+                  </div>
 
-            <button
-              type="button"
-              className={`fd-toggle-chip${curConfirm !== 'off' ? ' is-active' : ''}`}
-              onClick={() => onToggleConfirmMode(nextConfirm())}
-              title="点击切换派前确认模式：直跑 / 智能确认 / 改码确认 / 每次确认"
-            >
-              <ShieldCheck size={11} />
-              <span>{CONFIRM_LABELS[curConfirm] || '改码确认'}</span>
-            </button>
+                  <div className="fd-strategy-body">
+                    <div className="fd-strategy-section">
+                      <div className="fd-strategy-row-head">
+                        <span className="fd-strategy-title">
+                          <Zap size={11} />
+                          <span>执行模式</span>
+                        </span>
+                      </div>
+                      <div className="fd-strategy-seg">
+                        <button
+                          type="button"
+                          className={`fd-strategy-opt${asyncMode ? ' is-active' : ''}`}
+                          onClick={() => !asyncMode && onToggleAsync(true)}
+                        >
+                          异步并行
+                        </button>
+                        <button
+                          type="button"
+                          className={`fd-strategy-opt${!asyncMode ? ' is-active' : ''}`}
+                          onClick={() => asyncMode && onToggleAsync(false)}
+                        >
+                          同步直等
+                        </button>
+                      </div>
+                      <div className="fd-strategy-hint">
+                        {asyncMode ? 'Worker 进右侧任务台后台推进，对话随时可继续追问或追加任务。' : '发送后同步等待 Worker 执行完毕再输出回复。'}
+                      </div>
+                    </div>
 
-            <button
-              type="button"
-              className={`fd-toggle-chip${asyncMode ? ' is-active' : ''}`}
-              onClick={() => onToggleAsync(!asyncMode)}
-              title={asyncMode ? '当前异步并行：Worker 进右侧任务台，对话永不锁死' : '当前同步直等：等待 Worker 完成再回答'}
-            >
-              <Zap size={11} />
-              <span>{asyncMode ? '异步并行' : '同步直等'}</span>
-            </button>
+                    {asyncMode && (
+                      <div className="fd-strategy-section">
+                        <div className="fd-strategy-row-head">
+                          <span className="fd-strategy-title">后台完成后</span>
+                        </div>
+                        <div className="fd-strategy-seg">
+                          <button
+                            type="button"
+                            className={`fd-strategy-opt${autoContinue ? ' is-active' : ''}`}
+                            onClick={() => !autoContinue && onToggleAutoContinue(true)}
+                          >
+                            自动推进
+                          </button>
+                          <button
+                            type="button"
+                            className={`fd-strategy-opt${!autoContinue ? ' is-warn' : ''}`}
+                            onClick={() => autoContinue && onToggleAutoContinue(false)}
+                          >
+                            仅汇报等拍板
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
-            {asyncMode && (
-              <button
-                type="button"
-                className={`fd-toggle-chip${!autoContinue ? ' is-warn' : ''}`}
-                onClick={() => onToggleAutoContinue(!autoContinue)}
-                title={autoContinue ? '后台完成后主管自动推进下一步' : '后台完成后仅汇报结果，等你拍板再继续'}
-              >
-                <span>{autoContinue ? '自动推进' : '仅汇报'}</span>
-              </button>
-            )}
+                    <div className="fd-strategy-section">
+                      <div className="fd-strategy-row-head">
+                        <span className="fd-strategy-title">
+                          <ShieldCheck size={11} />
+                          <span>派前确认</span>
+                        </span>
+                      </div>
+                      <div className="fd-strategy-grid">
+                        {CONFIRM_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`fd-strategy-opt${curConfirm === opt.id ? ' is-active' : ''}`}
+                            title={opt.desc}
+                            onClick={() => curConfirm !== opt.id && onToggleConfirmMode(opt.id)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="fd-strategy-hint">
+                        {CONFIRM_OPTIONS.find((o) => o.id === curConfirm)?.desc || '控制派发 Worker 前是否弹出确认卡。'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="fd-strategy-foot">
+                    <span className="fd-subtle-meta">
+                      {pinnedRoles > 0 ? `已固定 ${pinnedRoles} 个角色模型` : '角色配队：自动选厂'}
+                    </span>
+                    <button
+                      type="button"
+                      className="fd-btn-ghost fd-btn-xs"
+                      onClick={() => {
+                        setStrategyOpen(false)
+                        onOpenRolesRail()
+                      }}
+                    >
+                      <SlidersHorizontal size={11} />
+                      <span>配置配队</span>
+                    </button>
+                  </div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
           </div>
 
           <div className="fd-composer-actions">
