@@ -4,8 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { scoreWithLocalBandit } from '../worker/decision-model.mjs'
-import { appendThreadEvent, readThreadEvents, writeStepDigest } from '../worker/event-store.mjs'
+import {
+  classifyFailureKind,
+  pruneInfraPollutedExperience,
+  sanitizeExperienceModel,
+  scoreWithLocalBandit
+} from '../worker/decision/index.mjs'
+import { appendThreadEvent, readThreadEvents, writeStepDigest } from '../worker/orchestrator/chat-store.mjs'
 import {
   computeTicketStage,
   looksLikeMalformedProtocolOutput,
@@ -13,7 +18,7 @@ import {
   parseSaWorkerMetadata,
   resolveAdaptiveTimeoutPolicy,
   validateDispatcherCommand
-} from '../worker/freehand-runtime.mjs'
+} from '../worker/orchestrator/freehand-runtime.mjs'
 import {
   CLI_CAPABILITIES,
   buildHeadlessCommandSpec,
@@ -21,14 +26,13 @@ import {
   extractBestCliError,
   extractReadableOutput,
   parseStructuredCliEvent
-} from '../worker/headless-runner.mjs'
-import { buildQuotaAwareRoster } from '../worker/super-agent.mjs'
-import { classifyFailureKind, pruneInfraPollutedExperience, sanitizeExperienceModel } from '../worker/routing-learner.mjs'
+} from '../worker/runtime/index.mjs'
+import { buildQuotaAwareRoster } from '../worker/orchestrator/super-agent.mjs'
 import {
   MAX_TRANSPORT_SNAPSHOT_BYTES,
   createSupervisorChatManager,
   slimSnapshotForTransport
-} from '../worker/supervisor-chat.mjs'
+} from '../worker/orchestrator/supervisor-chat.mjs'
 
 function makeTmpDir(prefix = 'conductor-r3-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))

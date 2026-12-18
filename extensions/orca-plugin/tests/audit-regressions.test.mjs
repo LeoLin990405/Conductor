@@ -8,29 +8,29 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-import { runHeadlessWorker } from '../worker/headless-runner.mjs'
 import {
   createIsolatedWorktree,
-  mergeAndCleanupIsolatedWorktree
-} from '../worker/worktree-isolator.mjs'
+  mergeAndCleanupIsolatedWorktree,
+  runHeadlessWorker
+} from '../worker/runtime/index.mjs'
 import { pollBlurtAutoItems } from '../worker/auto-scheduler.mjs'
 import { createWorkerRuntime } from '../worker/main.mjs'
-import { createSupervisorChatManager, slimSnapshotForTransport } from '../worker/supervisor-chat.mjs'
+import { createSupervisorChatManager, slimSnapshotForTransport } from '../worker/orchestrator/supervisor-chat.mjs'
 import {
   extractPartialReplyStream,
   parseSaWorkerMetadata,
   runFreehandBash,
   validateDispatcherCommand
-} from '../worker/freehand-runtime.mjs'
-import { runDecisionModel } from '../worker/decision-model.mjs'
-import { matchProjectForWorktreePath } from '../worker/project-briefs.mjs'
+} from '../worker/orchestrator/freehand-runtime.mjs'
 import {
   distillRoutingPlaybookWithLocalQwen,
   recordRoutingExperience,
+  runDecisionModel,
   saveRoutingPlaybook
-} from '../worker/routing-learner.mjs'
-import { formatCodexBarWindows, readQuotaMap } from '../worker/super-agent.mjs'
-import { appendThreadEvent, readThreadEvents } from '../worker/event-store.mjs'
+} from '../worker/decision/index.mjs'
+import { matchProjectForWorktreePath } from '../worker/knowledge/index.mjs'
+import { formatCodexBarWindows, readQuotaMap } from '../worker/orchestrator/super-agent.mjs'
+import { appendThreadEvent, readThreadEvents } from '../worker/orchestrator/chat-store.mjs'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))

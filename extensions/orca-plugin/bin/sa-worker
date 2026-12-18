@@ -16,14 +16,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { resolveAdaptiveTimeoutPolicy } from '../worker/freehand-runtime.mjs'
-import {
-  CONTEXT_PRESETS,
-  expandSlashCommandPrompt,
-  resolveEffectiveModelLabel,
-  resolveWorkerExecutionProfile,
-  runHeadlessWorker
-} from '../worker/headless-runner.mjs'
+import { resolveAdaptiveTimeoutPolicy } from '../worker/orchestrator/freehand-runtime.mjs'
 import {
   CODEXBAR_SNAPSHOT_PATH,
   ROUTING_POLICY_PATH,
@@ -31,7 +24,14 @@ import {
   loadRoutingPolicy,
   pickBestAgent,
   probeLocalQwenReachable
-} from '../worker/super-agent.mjs'
+} from '../worker/orchestrator/super-agent.mjs'
+import {
+  CONTEXT_PRESETS,
+  expandSlashCommandPrompt,
+  resolveEffectiveModelLabel,
+  resolveWorkerExecutionProfile,
+  runHeadlessWorker
+} from '../worker/runtime/index.mjs'
 
 function parseArgs(argv) {
   const opts = {

@@ -5,16 +5,15 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { scoreWithLocalBandit } from '../worker/decision-model.mjs'
-import { parseSaWorkerMetadata } from '../worker/freehand-runtime.mjs'
-import { assembleFuguTeam } from '../worker/routing-learner.mjs'
-import { createSupervisorChatManager, mergeChangedFileLists } from '../worker/supervisor-chat.mjs'
+import { assembleFuguTeam, scoreWithLocalBandit } from '../worker/decision/index.mjs'
+import { parseSaWorkerMetadata } from '../worker/orchestrator/freehand-runtime.mjs'
+import { createSupervisorChatManager, mergeChangedFileLists } from '../worker/orchestrator/supervisor-chat.mjs'
 import {
   canIsolateParallelWorktree,
   computeSubagentBudget,
   createIsolatedWorktree,
   mergeAndCleanupIsolatedWorktree
-} from '../worker/worktree-isolator.mjs'
+} from '../worker/runtime/index.mjs'
 
 function makeTmpDir(prefix = 'conductor-r2-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))

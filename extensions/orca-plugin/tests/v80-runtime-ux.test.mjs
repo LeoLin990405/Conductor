@@ -4,26 +4,26 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { pruneOrphanThreadDirs } from '../worker/event-store.mjs'
+import { pruneOrphanThreadDirs } from '../worker/orchestrator/chat-store.mjs'
 import {
   buildFreehandSystemPrompt,
   classifyBashStep,
   extractSaWorkerSemanticTitle,
   validateDispatcherCommand
-} from '../worker/freehand-runtime.mjs'
-import { buildHeadlessCommandSpec, CLI_CAPABILITIES } from '../worker/headless-runner.mjs'
-import { classifyFailureKind, sanitizeExperienceModel } from '../worker/routing-learner.mjs'
+} from '../worker/orchestrator/freehand-runtime.mjs'
+import { buildHeadlessCommandSpec, CLI_CAPABILITIES } from '../worker/runtime/index.mjs'
+import { classifyFailureKind, sanitizeExperienceModel } from '../worker/decision/index.mjs'
 import {
   loadRoutingPolicy,
   sanitizeMaxConsecutiveAutoWakeups,
   saveRoutingPolicy
-} from '../worker/super-agent.mjs'
+} from '../worker/orchestrator/super-agent.mjs'
 import {
   analyzeParallelBatchPlan,
   buildWakeupJobExcerpt,
   compactThreadsForDisk,
   formatCleanWakeupWorkerLabel
-} from '../worker/supervisor-chat.mjs'
+} from '../worker/orchestrator/supervisor-chat.mjs'
 
 test('P0-1: zcode auto-prefixes zai/ on bare model IDs and dsh does not invent a headless model', () => {
   assert.equal(CLI_CAPABILITIES.zcode.fallbackModels[0], 'zai/glm-5.3')

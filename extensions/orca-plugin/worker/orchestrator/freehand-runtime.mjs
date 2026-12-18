@@ -24,12 +24,18 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 
-import { getBlockedFleetHosts, getFleetHosts, getLocalHostId, isLocalFleetHost } from './fleet-hosts.mjs'
-import { extractProgressTail, stripAnsi } from './headless-runner.mjs'
+import {
+  extractProgressTail,
+  getBlockedFleetHosts,
+  getFleetHosts,
+  getLocalHostId,
+  isLocalFleetHost,
+  stripAnsi
+} from '../runtime/index.mjs'
 import { CODEXBAR_SNAPSHOT_PATH, ROUTING_POLICY_PATH } from './super-agent.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-export const PLUGIN_BIN_DIR = path.resolve(__dirname, '..', 'bin')
+export const PLUGIN_BIN_DIR = path.resolve(__dirname, '..', '..', 'bin')
 export const DEFAULT_THREADS_DIR = path.join(os.homedir(), '.conductor', 'threads')
 
 const DEFAULT_SHELL_PATH = `${PLUGIN_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:${path.join(os.homedir(), '.local', 'bin')}:${path.join(os.homedir(), 'bin')}:/usr/bin:/bin:${process.env.PATH || ''}`

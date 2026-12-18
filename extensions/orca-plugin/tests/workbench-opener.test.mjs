@@ -9,7 +9,7 @@ import {
   ensureLocalGitExclude,
   openWorkspaceCustomEditor,
   resolveWorkbenchTarget
-} from '../worker/workbench-opener.mjs'
+} from '../worker/main.mjs'
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))

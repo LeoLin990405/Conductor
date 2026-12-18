@@ -8,9 +8,9 @@ import {
   parseFreehandActions,
   parseSaWorkerCommandSpec,
   rewriteSaWorkerCommand
-} from '../worker/freehand-runtime.mjs'
-import { buildHeadlessCommandSpec } from '../worker/headless-runner.mjs'
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
+} from '../worker/orchestrator/freehand-runtime.mjs'
+import { buildHeadlessCommandSpec } from '../worker/runtime/index.mjs'
+import { createSupervisorChatManager } from '../worker/orchestrator/supervisor-chat.mjs'
 
 test('parseSaWorkerCommandSpec ignores -m/-r/-a/-x/--mode flags inside quoted prompt text (no model=pytest bug)', () => {
   const cmd =

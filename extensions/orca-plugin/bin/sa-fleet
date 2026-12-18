@@ -24,7 +24,7 @@ import {
   getFleetHosts,
   getLocalHostId,
   validateFleetHostId
-} from '../worker/fleet-hosts.mjs'
+} from '../worker/runtime/index.mjs'
 
 const DEFAULT_PATH = `${path.join(os.homedir(), 'bin')}:${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH || ''}`
 

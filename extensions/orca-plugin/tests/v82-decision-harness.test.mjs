@@ -11,11 +11,11 @@ import {
   evaluateMemoryGate,
   evaluateResponseGrounding,
   evaluateSupervisionProgress,
+  runDecisionModel,
   sanitizeDecisionHarnessConfig
-} from '../worker/decision-harness.mjs'
-import { runDecisionModel } from '../worker/decision-model.mjs'
-import { loadRoutingPolicy, saveRoutingPolicy } from '../worker/super-agent.mjs'
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
+} from '../worker/decision/index.mjs'
+import { loadRoutingPolicy, saveRoutingPolicy } from '../worker/orchestrator/super-agent.mjs'
+import { createSupervisorChatManager } from '../worker/orchestrator/supervisor-chat.mjs'
 
 const ACTIVE_SYS1_POLICY = {
   decisionBackend: 'local-http',

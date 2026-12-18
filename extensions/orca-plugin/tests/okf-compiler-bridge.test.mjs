@@ -12,7 +12,7 @@ import {
   ingestDocumentToMarkdown,
   queryThreeLayerKnowledge,
   stageOkfToMemfwCandidates
-} from '../worker/okf-compiler-bridge.mjs'
+} from '../worker/knowledge/index.mjs'
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))

@@ -15,7 +15,7 @@ import {
   resolveWorkerExecutionProfile,
   runHeadlessWorker,
   stripAnsi
-} from '../worker/headless-runner.mjs'
+} from '../worker/runtime/index.mjs'
 
 function makeMockChild() {
   const child = new EventEmitter()

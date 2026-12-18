@@ -4,11 +4,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { buildGroundingExecutionFacts, resolveChatSlashPreflight } from '../worker/chat-routing-helpers.mjs'
-import { evaluateDispatchGuard } from '../worker/decision-harness.mjs'
-import { rewriteSaWorkerCommand } from '../worker/freehand-runtime.mjs'
-import { loadRoutingPolicy, saveRoutingPolicy } from '../worker/super-agent.mjs'
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
+import { buildGroundingExecutionFacts, resolveChatSlashPreflight } from '../worker/orchestrator/chat-routing-helpers.mjs'
+import { evaluateDispatchGuard } from '../worker/decision/index.mjs'
+import { rewriteSaWorkerCommand } from '../worker/orchestrator/freehand-runtime.mjs'
+import { loadRoutingPolicy, saveRoutingPolicy } from '../worker/orchestrator/super-agent.mjs'
+import { createSupervisorChatManager } from '../worker/orchestrator/supervisor-chat.mjs'
 
 const SAMPLE_ROSTER = [
   { id: 'claude', orcaAgent: 'claude', vendor: 'anthropic', label: 'Claude', available: true, remainingPct: 88 },

@@ -22,7 +22,7 @@ import {
   listMemfwConversations,
   recallHydratedMemories,
   showMemfwMemory
-} from '../worker/memfw-bridge.mjs'
+} from '../worker/knowledge/index.mjs'
 
 function parseFlags(args) {
   const out = { pos: [], n: 4, limit: 8, project: '', title: '', body: '', type: 'decision', privacy: '', vault: process.env.SA_MEMFW_VAULT || DEFAULT_MEMFW_VAULT }

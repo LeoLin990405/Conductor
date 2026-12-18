@@ -8,7 +8,7 @@ import {
   buildQuotaAwareRoster,
   formatCodexBarWindows,
   readQuotaMap
-} from '../worker/super-agent.mjs'
+} from '../worker/orchestrator/super-agent.mjs'
 
 test('readQuotaMap & buildQuotaAwareRoster read extra-only Doubao, CNY balance DeepSeek, Qwen alias, and Antigravity', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-quota-map-'))

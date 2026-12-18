@@ -15,8 +15,8 @@ import {
   readScratchArtifact,
   readThreadEvents,
   upsertMemoryLedgerEntry
-} from '../worker/event-store.mjs'
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
+} from '../worker/orchestrator/chat-store.mjs'
+import { createSupervisorChatManager } from '../worker/orchestrator/supervisor-chat.mjs'
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'conductor-event-store-'))

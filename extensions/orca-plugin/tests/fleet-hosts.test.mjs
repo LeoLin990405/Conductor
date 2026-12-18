@@ -12,9 +12,9 @@ import {
   loadFleetConfig,
   probeFleetHosts,
   validateFleetHostId
-} from '../worker/fleet-hosts.mjs'
-import { buildFreehandSystemPrompt, classifyBashStep } from '../worker/freehand-runtime.mjs'
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
+} from '../worker/runtime/index.mjs'
+import { buildFreehandSystemPrompt, classifyBashStep } from '../worker/orchestrator/freehand-runtime.mjs'
+import { createSupervisorChatManager } from '../worker/orchestrator/supervisor-chat.mjs'
 
 function withTempFleetConfig(fn) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-fleet-cfg-'))

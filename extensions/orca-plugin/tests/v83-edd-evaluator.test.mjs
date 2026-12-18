@@ -7,22 +7,20 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import {
+  DEFAULT_DECISION_HARNESS_CONFIG,
   calibrateGateThresholds,
   computeFourStateMetrics,
   evaluateDatasetWithSystemOne,
-  formatEvalReportMarkdown,
-  loadEvalDataset,
-  parseThreadEventsForEval,
-  runDeterministicTrajectoryChecks
-} from '../worker/trace-evaluator.mjs'
-import {
-  DEFAULT_DECISION_HARNESS_CONFIG,
   evaluateDispatchGuard,
   evaluateMemoryGate,
   evaluateResponseGrounding,
   evaluateSupervisionProgress,
+  formatEvalReportMarkdown,
+  loadEvalDataset,
+  parseThreadEventsForEval,
+  runDeterministicTrajectoryChecks,
   sanitizeDecisionHarnessConfig
-} from '../worker/decision-harness.mjs'
+} from '../worker/decision/index.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const GOLDEN_DATASET_PATH = path.resolve(__dirname, '../worker/eval-datasets/v83-golden-harness.jsonl')

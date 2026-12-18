@@ -9,14 +9,14 @@ import {
   readProjectBrief,
   refreshProjectBrief,
   registerLocalFolderProject
-} from '../worker/project-briefs.mjs'
+} from '../worker/knowledge/index.mjs'
 import {
   buildQuotaAwareRoster,
   createSuperAgentManager,
   ensureRoutingPolicyFile,
   loadRoutingPolicy,
   saveRoutingPolicy
-} from '../worker/super-agent.mjs'
+} from '../worker/orchestrator/super-agent.mjs'
 
 test('registerLocalFolderProject handles non-GitHub plain folders and writes Project Hub', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-folder-'))

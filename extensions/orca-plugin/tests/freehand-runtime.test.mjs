@@ -24,10 +24,10 @@ import {
   statThreadMemoryFile,
   validateDispatcherCommand,
   writeThreadMemoryFile
-} from '../worker/freehand-runtime.mjs'
+} from '../worker/orchestrator/freehand-runtime.mjs'
 import { computeStatusBarPayload } from '../worker/main.mjs'
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
-import { loadRoutingPolicy, pickBestAgent, saveRoutingPolicy } from '../worker/super-agent.mjs'
+import { createSupervisorChatManager } from '../worker/orchestrator/supervisor-chat.mjs'
+import { loadRoutingPolicy, pickBestAgent, saveRoutingPolicy } from '../worker/orchestrator/super-agent.mjs'
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'sa-freehand-test-'))

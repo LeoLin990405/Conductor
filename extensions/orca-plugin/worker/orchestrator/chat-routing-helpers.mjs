@@ -3,28 +3,28 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { assembleFuguTeam, getAgentCostProfile } from '../decision/index.mjs'
+import {
+  SLASH_COMMAND_CATALOG,
+  getLocalHostId,
+  parseSlashInput,
+  resolveVendorSlashDispatch,
+  resolveWorkerExecutionProfile,
+  runHeadlessWorker,
+  selectBestVendorForSlash
+} from '../runtime/index.mjs'
 import {
   diffChangedFiles,
   isWorkbenchArtifactPath,
   mergeChangedFileLists,
   normalizeFsPath
-} from './chat-thread-store.mjs'
-import {
-  SLASH_COMMAND_CATALOG,
-  parseSlashInput,
-  resolveVendorSlashDispatch,
-  selectBestVendorForSlash
-} from './cli-slash-adapter.mjs'
-import { getAgentCostProfile } from './decision-model.mjs'
-import { getLocalHostId } from './fleet-hosts.mjs'
+} from './chat-store.mjs'
 import {
   computeTicketStage,
   extractPartialReplyStream,
   parseSaWorkerCommandSpec,
   rewriteSaWorkerCommand
 } from './freehand-runtime.mjs'
-import { resolveWorkerExecutionProfile, runHeadlessWorker } from './headless-runner.mjs'
-import { assembleFuguTeam } from './routing-learner.mjs'
 import {
   DEEPSEEK_FALLBACK_MODEL,
   DEEPSEEK_PLANNER_MODEL,

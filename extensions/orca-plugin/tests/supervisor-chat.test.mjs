@@ -8,7 +8,7 @@ import {
   createSupervisorChatManager,
   diffChangedFiles,
   isWorkbenchArtifactPath
-} from '../worker/supervisor-chat.mjs'
+} from '../worker/orchestrator/supervisor-chat.mjs'
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'sa-supervisor-test-'))

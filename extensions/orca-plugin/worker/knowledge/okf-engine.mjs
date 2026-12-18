@@ -1,5 +1,5 @@
 /**
- * okf-compiler-bridge.mjs — Conductor v8.7 Three-Layer OKF v0.3 Knowledge Compiler Bridge
+ * okf-engine.mjs — Conductor v8.7 Three-Layer OKF v0.3 Knowledge Compiler Engine
  *
  * Stacks mature local-first third-party open-source tools cleanly behind fail-open adapters:
  *   - `microsoft/markitdown` (MIT)                     — Multi-format doc ingestion (PDF/DOCX/PPTX/XLSX → MD)
@@ -25,8 +25,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { DEFAULT_MEMFW_VAULT, recallHydratedMemories, resolveMemfwBin } from './memfw-bridge.mjs'
-import { DEFAULT_PLAYBOOK_PATH, loadRoutingPlaybook } from './routing-learner.mjs'
+import { DEFAULT_MEMFW_VAULT, recallHydratedMemories, resolveMemfwBin } from './memfw-briefs.mjs'
+import { DEFAULT_PLAYBOOK_PATH, loadRoutingPlaybook } from '../decision/fugunano-learner.mjs'
 
 const execFileAsync = promisify(execFile)
 

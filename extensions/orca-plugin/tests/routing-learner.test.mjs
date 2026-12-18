@@ -7,11 +7,11 @@ import path from 'node:path'
 import {
   buildHeadlessCommandSpec,
   resolveWorkerExecutionProfile
-} from '../worker/headless-runner.mjs'
+} from '../worker/runtime/index.mjs'
 import {
   parseSaWorkerCommandSpec,
   rewriteSaWorkerCommand
-} from '../worker/freehand-runtime.mjs'
+} from '../worker/orchestrator/freehand-runtime.mjs'
 import {
   assembleFuguTeam,
   attachReviewOutcomeToLastImplement,
@@ -27,8 +27,8 @@ import {
   rejectRoutingRule,
   saveRoutingPlaybook,
   summarizeComboStats
-} from '../worker/routing-learner.mjs'
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
+} from '../worker/decision/index.mjs'
+import { createSupervisorChatManager } from '../worker/orchestrator/supervisor-chat.mjs'
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'sa-v520-test-'))

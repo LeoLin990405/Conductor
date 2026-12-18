@@ -11,7 +11,7 @@ import {
   parseExplicitRoleAssignments,
   parseReviewVerdict,
   planSuperAgentMission
-} from '../worker/super-agent.mjs'
+} from '../worker/orchestrator/super-agent.mjs'
 import { createAutoScheduler, isScheduleDue } from '../worker/auto-scheduler.mjs'
 import { computeStatusBarPayload } from '../worker/main.mjs'
 

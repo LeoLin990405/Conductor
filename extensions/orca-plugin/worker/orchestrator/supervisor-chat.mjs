@@ -3,36 +3,63 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import {
-  MAX_TRANSPORT_SNAPSHOT_BYTES,
-  slimDelegationForTransport,
-  slimDispatchApprovalForTransport,
-  slimMessageForTransport,
-  slimSnapshotForTransport,
-  toPureJson
-} from './chat-ipc-transport.mjs'
+  DEFAULT_DATASET_PATH,
+  DEFAULT_EXPERIENCE_PATH,
+  DEFAULT_PLAYBOOK_PATH,
+  assembleFuguTeam,
+  attachReviewOutcomeToLastImplement,
+  classifyFailureKind,
+  distillRoutingPlaybookWithLocalQwen,
+  evaluateContextReadiness,
+  evaluateDispatchGuard,
+  evaluateMemoryGate,
+  evaluateResponseGrounding,
+  evaluateSupervisionProgress,
+  exportDecisionTrainingDataset,
+  extractTaskFeatures,
+  getRoutingExperienceSnapshot,
+  loadRoutingExperience,
+  markRuleMemfwSynced,
+  probeDecisionEndpoint,
+  promoteRoutingRule,
+  recommendForRole,
+  recordRoutingExperience,
+  rejectRoutingRule,
+  runDecisionModel,
+  sanitizeDecisionHarnessConfig
+} from '../decision/index.mjs'
 import {
-  DEFAULT_THREADS_PATH,
-  MAX_PERSISTED_MSGS_PER_THREAD,
-  MAX_PERSISTED_THREADS,
-  buildInstantWorkspaceBrief,
-  buildWakeupJobExcerpt,
-  collectThreadJobsHistory as collectThreadJobsHistoryFromStore,
-  compactThreadsForDisk,
-  diffChangedFiles,
-  extractCleanThreadTitle,
-  formatCleanWakeupWorkerLabel,
-  inferLegacyAnchorWorktree,
-  isConcreteWorktreeSelector,
-  isWorkbenchArtifactPath,
-  loadThreadsSync,
-  mergeChangedFileLists,
-  normalizeFsPath,
-  readStepDetailFromThreads,
-  saveThreadsSync,
-  searchStepLogsInThreads,
-  serializeJobSummary,
-  syncThreadPinnedWorktree
-} from './chat-thread-store.mjs'
+  DEFAULT_MEMFW_VAULT,
+  addMemfwMemory,
+  getMemfwHandoff,
+  getMemfwHealth,
+  getRelatedMemfwMemories,
+  listMemfwConversations,
+  queryThreeLayerKnowledge,
+  recallHydratedMemories,
+  showMemfwMemory,
+  supersedeMemfwMemory
+} from '../knowledge/index.mjs'
+import {
+  CLI_CAPABILITIES,
+  CONTEXT_PRESETS,
+  canIsolateParallelWorktree,
+  cleanupIsolatedWorktree,
+  computeSubagentBudget,
+  createIsolatedWorktree,
+  extractReadableOutput,
+  formatModelIdentity,
+  getBlockedFleetHosts,
+  getFleetHosts,
+  getLocalHostId,
+  isLocalFleetHost,
+  mergeAndCleanupIsolatedWorktree,
+  parseModelIdentity,
+  probeFleetHosts,
+  resolveEffectiveModelLabel,
+  runHeadlessWorker,
+  validateFleetHostId
+} from '../runtime/index.mjs'
 import {
   USER_AGENT_MENTION_PATTERNS,
   analyzeParallelBatchPlan,
@@ -54,34 +81,46 @@ import {
   shellQuote
 } from './chat-routing-helpers.mjs'
 import {
-  canIsolateParallelWorktree,
-  cleanupIsolatedWorktree,
-  computeSubagentBudget,
-  createIsolatedWorktree,
-  mergeAndCleanupIsolatedWorktree
-} from './worktree-isolator.mjs'
-import {
+  DEFAULT_THREADS_PATH,
+  MAX_PERSISTED_MSGS_PER_THREAD,
+  MAX_PERSISTED_THREADS,
+  MAX_TRANSPORT_SNAPSHOT_BYTES,
   appendBrainTrace,
   appendThreadEvent,
   backfillThreadEventsIfNeeded,
   buildEventCheckpointContext,
+  buildInstantWorkspaceBrief,
+  buildWakeupJobExcerpt,
+  collectThreadJobsHistory as collectThreadJobsHistoryFromStore,
+  compactThreadsForDisk,
   deleteScratchArtifact,
+  diffChangedFiles,
+  extractCleanThreadTitle,
+  formatCleanWakeupWorkerLabel,
+  inferLegacyAnchorWorktree,
   inspectScratchDirectory,
+  isConcreteWorktreeSelector,
+  isWorkbenchArtifactPath,
   listScratchArtifacts,
+  loadThreadsSync,
+  mergeChangedFileLists,
+  normalizeFsPath,
   pruneOrphanThreadDirs,
   readScratchArtifact,
+  readStepDetailFromThreads,
   readThreadEvents,
+  saveThreadsSync,
+  searchStepLogsInThreads,
+  serializeJobSummary,
+  slimDelegationForTransport,
+  slimDispatchApprovalForTransport,
+  slimMessageForTransport,
+  slimSnapshotForTransport,
+  syncThreadPinnedWorktree,
+  toPureJson,
   upsertMemoryLedgerEntry,
   writeStepDigest
-} from './event-store.mjs'
-import {
-  getBlockedFleetHosts,
-  getFleetHosts,
-  getLocalHostId,
-  isLocalFleetHost,
-  probeFleetHosts,
-  validateFleetHostId
-} from './fleet-hosts.mjs'
+} from './chat-store.mjs'
 import {
   DEFAULT_FREEHAND_MAX_STEPS,
   DEFAULT_THREADS_DIR,
@@ -106,53 +145,6 @@ import {
   validateDispatcherCommand,
   writeThreadMemoryFile
 } from './freehand-runtime.mjs'
-import {
-  CLI_CAPABILITIES,
-  CONTEXT_PRESETS,
-  extractReadableOutput,
-  resolveEffectiveModelLabel,
-  runHeadlessWorker
-} from './headless-runner.mjs'
-import { probeDecisionEndpoint, runDecisionModel } from './decision-model.mjs'
-import {
-  evaluateContextReadiness,
-  evaluateDispatchGuard,
-  evaluateMemoryGate,
-  evaluateResponseGrounding,
-  evaluateSupervisionProgress,
-  sanitizeDecisionHarnessConfig
-} from './decision-harness.mjs'
-import { queryThreeLayerKnowledge } from './okf-compiler-bridge.mjs'
-import { formatModelIdentity, parseModelIdentity } from './model-identity.mjs'
-import {
-  DEFAULT_DATASET_PATH,
-  DEFAULT_EXPERIENCE_PATH,
-  DEFAULT_PLAYBOOK_PATH,
-  assembleFuguTeam,
-  attachReviewOutcomeToLastImplement,
-  classifyFailureKind,
-  distillRoutingPlaybookWithLocalQwen,
-  exportDecisionTrainingDataset,
-  extractTaskFeatures,
-  getRoutingExperienceSnapshot,
-  loadRoutingExperience,
-  markRuleMemfwSynced,
-  promoteRoutingRule,
-  recommendForRole,
-  recordRoutingExperience,
-  rejectRoutingRule
-} from './routing-learner.mjs'
-import {
-  DEFAULT_MEMFW_VAULT,
-  addMemfwMemory,
-  getMemfwHandoff,
-  getMemfwHealth,
-  getRelatedMemfwMemories,
-  listMemfwConversations,
-  recallHydratedMemories,
-  showMemfwMemory,
-  supersedeMemfwMemory
-} from './memfw-bridge.mjs'
 import {
   DEEPSEEK_FALLBACK_MODEL,
   DEEPSEEK_PLANNER_MODEL,

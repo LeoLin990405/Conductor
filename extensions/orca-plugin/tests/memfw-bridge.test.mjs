@@ -18,9 +18,9 @@ import {
   recallHydratedMemories,
   showMemfwMemory,
   summarizeTitleWithLocalQwen
-} from '../worker/memfw-bridge.mjs'
-import { classifyBashStep, validateDispatcherCommand } from '../worker/freehand-runtime.mjs'
-import { createSupervisorChatManager } from '../worker/supervisor-chat.mjs'
+} from '../worker/knowledge/index.mjs'
+import { classifyBashStep, validateDispatcherCommand } from '../worker/orchestrator/freehand-runtime.mjs'
+import { createSupervisorChatManager } from '../worker/orchestrator/supervisor-chat.mjs'
 
 test('recallHydratedMemories hydrates top hits via memfw show and builds reference-data block', async () => {
   const calls = []

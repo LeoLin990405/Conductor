@@ -5,28 +5,26 @@ import os from 'node:os'
 import path from 'node:path'
 
 import {
-  probeDecisionEndpoint,
-  runDecisionModel,
-  scoreWithLocalBandit
-} from '../worker/decision-model.mjs'
-import {
-  resolveMemfwBin,
-  supersedeMemfwMemory
-} from '../worker/memfw-bridge.mjs'
-import {
   computeShadowTelemetry,
   exportDecisionTrainingDataset,
   extractTaskFeatures,
   loadRoutingExperience,
   loadRoutingPlaybook,
+  probeDecisionEndpoint,
   recordRoutingExperience,
-  saveRoutingPlaybook
-} from '../worker/routing-learner.mjs'
+  runDecisionModel,
+  saveRoutingPlaybook,
+  scoreWithLocalBandit
+} from '../worker/decision/index.mjs'
+import {
+  resolveMemfwBin,
+  supersedeMemfwMemory
+} from '../worker/knowledge/index.mjs'
 import {
   createSupervisorChatManager,
   matchUserExplicitAgent,
   resolveUnifiedWorkerDispatch
-} from '../worker/supervisor-chat.mjs'
+} from '../worker/orchestrator/supervisor-chat.mjs'
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'sa-v540-test-'))

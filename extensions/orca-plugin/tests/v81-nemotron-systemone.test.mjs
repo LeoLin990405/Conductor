@@ -8,7 +8,7 @@ import {
   parseExternalDecisionResponse,
   probeDecisionEndpoint,
   runDecisionModel
-} from '../worker/decision-model.mjs'
+} from '../worker/decision/index.mjs'
 
 test('v8.1: isSystemOneEndpoint & buildSystemOneDecisionRequest match strict NVIDIA SystemOne schema', () => {
   assert.equal(isSystemOneEndpoint('http://127.0.0.1:8094/v1/systemone'), true)

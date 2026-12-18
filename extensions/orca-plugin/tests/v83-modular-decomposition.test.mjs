@@ -6,17 +6,11 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
-  MAX_TRANSPORT_SNAPSHOT_BYTES,
-  slimDelegationForTransport,
-  slimDispatchApprovalForTransport,
-  slimMessageForTransport,
-  slimSnapshotForTransport,
-  toPureJson
-} from '../worker/chat-ipc-transport.mjs'
-import {
   DEFAULT_THREADS_PATH,
   MAX_PERSISTED_MSGS_PER_THREAD,
   MAX_PERSISTED_THREADS,
+  MAX_TRANSPORT_SNAPSHOT_BYTES,
+  appendThreadEvent,
   buildInstantWorkspaceBrief,
   buildWakeupJobExcerpt,
   collectThreadJobsHistory,
@@ -33,8 +27,13 @@ import {
   saveThreadsSync,
   searchStepLogsInThreads,
   serializeJobSummary,
-  syncThreadPinnedWorktree
-} from '../worker/chat-thread-store.mjs'
+  slimDelegationForTransport,
+  slimDispatchApprovalForTransport,
+  slimMessageForTransport,
+  slimSnapshotForTransport,
+  syncThreadPinnedWorktree,
+  toPureJson
+} from '../worker/orchestrator/chat-store.mjs'
 import {
   analyzeParallelBatchPlan,
   applyApprovedDispatchOverrides,
@@ -46,10 +45,9 @@ import {
   resolveUnifiedWorkerDispatch,
   resolveWorktreeInfo,
   shellQuote
-} from '../worker/chat-routing-helpers.mjs'
+} from '../worker/orchestrator/chat-routing-helpers.mjs'
 import { createWorkerRuntime } from '../worker/main.mjs'
-import { appendThreadEvent } from '../worker/event-store.mjs'
-import * as supervisorChat from '../worker/supervisor-chat.mjs'
+import * as supervisorChat from '../worker/orchestrator/supervisor-chat.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WORKER_DIR = path.resolve(__dirname, '..', 'worker')
@@ -695,7 +693,7 @@ test('v8.3 modular decomposition: supervisor-chat.mjs preserves 100% backwards-c
   // Regression guard: supervisor-chat.mjs baseline was 5669 lines; must drop by >= 900 lines (<= 4769 lines)
   const BASELINE_LINES = 5669
   const MIN_REDUCTION = 900
-  const supPath = path.join(WORKER_DIR, 'supervisor-chat.mjs')
+  const supPath = path.join(WORKER_DIR, 'orchestrator', 'supervisor-chat.mjs')
   const supLines = fs.readFileSync(supPath, 'utf8').split('\n').length
   assert.ok(
     BASELINE_LINES - supLines >= MIN_REDUCTION,
@@ -703,8 +701,8 @@ test('v8.3 modular decomposition: supervisor-chat.mjs preserves 100% backwards-c
   )
 
   // Each extracted module must exist, hold real cohesive logic, and obey INV-MOD-1 (strict acyclicity)
-  for (const modName of ['chat-ipc-transport.mjs', 'chat-thread-store.mjs', 'chat-routing-helpers.mjs']) {
-    const modPath = path.join(WORKER_DIR, modName)
+  for (const modName of ['chat-store.mjs', 'chat-routing-helpers.mjs']) {
+    const modPath = path.join(WORKER_DIR, 'orchestrator', modName)
     assert.equal(fs.existsSync(modPath), true, `missing extracted module ${modName}`)
     const src = fs.readFileSync(modPath, 'utf8')
     const modLines = src.split('\n').length

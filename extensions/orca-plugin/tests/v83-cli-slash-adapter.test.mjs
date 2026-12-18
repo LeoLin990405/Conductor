@@ -1,16 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { CLI_CAPABILITIES } from '../worker/headless-runner.mjs'
-import { SUPER_AGENT_ROSTER } from '../worker/super-agent.mjs'
+import { SUPER_AGENT_ROSTER } from '../worker/orchestrator/super-agent.mjs'
 import {
+  CLI_CAPABILITIES,
   SLASH_COMMAND_CATALOG,
   VENDOR_CAPABILITY_PROFILES,
   buildCapabilityMatrix,
   parseSlashInput,
   resolveVendorSlashDispatch,
   selectBestVendorForSlash
-} from '../worker/cli-slash-adapter.mjs'
+} from '../worker/runtime/index.mjs'
 
 const REQUIRED_SLASH_COMMANDS = [
   '/review',

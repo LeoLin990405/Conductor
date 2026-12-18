@@ -5,15 +5,16 @@ import path from 'node:path'
 import test from 'node:test'
 import zlib from 'node:zlib'
 
-import { parseSaWorkerMetadata, rewriteSaWorkerCommand } from '../worker/freehand-runtime.mjs'
-import { resolveEffectiveModelLabel, resolveWorkerExecutionProfile } from '../worker/headless-runner.mjs'
+import { parseSaWorkerMetadata, rewriteSaWorkerCommand } from '../worker/orchestrator/freehand-runtime.mjs'
 import {
   parseAcpConfigOptionsRuntimeModel,
   parseDshRuntimeModelEvent,
   parseDshSessionRuntimeModel,
   parseModelIdentity,
-  readDshRuntimeModel
-} from '../worker/model-identity.mjs'
+  readDshRuntimeModel,
+  resolveEffectiveModelLabel,
+  resolveWorkerExecutionProfile
+} from '../worker/runtime/index.mjs'
 
 test('model identity parsing preserves Orca tuple boundaries and opaque CLI IDs', () => {
   assert.deepEqual(parseModelIdentity('["deepseek-account","deepseek-flash"]'), {

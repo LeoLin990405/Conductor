@@ -12,6 +12,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   CANONICAL_GATES,
+  DEFAULT_LOCAL_SYSTEMONE_URL,
+  DEFAULT_SYSTEMONE_MODEL,
   calibrateGateThresholds,
   computeFourStateMetrics,
   evaluateDatasetWithSystemOne,
@@ -19,11 +21,7 @@ import {
   loadEvalDataset,
   parseThreadEventsForEval,
   runDeterministicTrajectoryChecks
-} from '../worker/trace-evaluator.mjs'
-import {
-  DEFAULT_LOCAL_SYSTEMONE_URL,
-  DEFAULT_SYSTEMONE_MODEL
-} from '../worker/decision-model.mjs'
+} from '../worker/decision/index.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_DATASET_PATH = path.resolve(__dirname, '../worker/eval-datasets/v83-golden-harness.jsonl')

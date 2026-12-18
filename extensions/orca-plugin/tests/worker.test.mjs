@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { extractStructuredTraceEvents } from '../worker/freehand-runtime.mjs'
+import { extractStructuredTraceEvents } from '../worker/orchestrator/freehand-runtime.mjs'
 import activate, {
   computeStatusBarPayload,
   createWorkerRuntime,

@@ -4,30 +4,35 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { getBlockedFleetHosts, getFleetHosts } from './fleet-hosts.mjs'
-import { parseAcpConfigOptionsRuntimeModel, parseModelIdentity, readDshRuntimeModel } from './model-identity.mjs'
 import {
   DEFAULT_CONFIDENCE_THRESHOLD,
   DEFAULT_DECISION_BACKEND,
+  DEFAULT_DECISION_HARNESS_CONFIG,
   DEFAULT_DECISION_MODEL,
   sanitizeConfidenceThreshold,
   sanitizeDecisionBackend,
   sanitizeDecisionEndpoint,
+  sanitizeDecisionHarnessConfig,
   sanitizeDecisionModel
-} from './decision-model.mjs'
+} from '../decision/index.mjs'
 import {
-  DEFAULT_DECISION_HARNESS_CONFIG,
-  sanitizeDecisionHarnessConfig
-} from './decision-harness.mjs'
-import {
+  DEFAULT_MEMFW_VAULT,
   PROJECT_BRIEFS_DIR,
   PROJECT_HUB_STORE_PATH,
   listProjectsWithBriefs,
   matchProjectForWorktreePath,
   readProjectBrief,
   refreshProjectBrief,
-  registerLocalFolderProject
-} from './project-briefs.mjs'
+  registerLocalFolderProject,
+  resolveMemfwBin
+} from '../knowledge/index.mjs'
+import {
+  getBlockedFleetHosts,
+  getFleetHosts,
+  parseAcpConfigOptionsRuntimeModel,
+  parseModelIdentity,
+  readDshRuntimeModel
+} from '../runtime/index.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -35,7 +40,7 @@ export const ORCA_BIN = '/opt/homebrew/bin/orca'
 export const CODEXBAR_SNAPSHOT_PATH = path.join(os.homedir(), '.conductor', 'usage', 'codexbar-snapshot.json')
 export const MISSIONS_STORE_PATH = path.join(os.homedir(), '.conductor', 'orca-missions.json')
 export const ROUTING_POLICY_PATH = path.join(os.homedir(), '.conductor', 'routing-policy.json')
-export const DEFAULT_MEMFW_VAULT = path.join(os.homedir(), '.local', 'share', 'memfw', 'fleet-vault')
+export { DEFAULT_MEMFW_VAULT }
 export const DEEPSEEK_PLANNER_URL = 'http://127.0.0.1:8093/deepseek/v1/chat/completions'
 export const DEEPSEEK_PLANNER_MODEL = 'deepseek-flash' // local 8093 bridge alias; Orca ACP uses ["deepseek-account","deepseek-flash"]
 export const DEEPSEEK_FALLBACK_MODEL = 'deepseek-v4-pro' // local 8093 bridge alias; Orca ACP uses ["deepseek-official","deepseek-v4-pro"]
@@ -1747,17 +1752,6 @@ function extractLastAssistantText(readRes, showRes) {
     }
   }
   return ''
-}
-
-function resolveMemfwBin() {
-  const link = path.join(os.homedir(), '.local', 'bin', 'memfw')
-  try {
-    const real = fs.realpathSync(link)
-    if (fs.existsSync(real)) return real
-  } catch {
-    // fallback
-  }
-  return fs.existsSync(link) ? link : null
 }
 
 /**

@@ -4,22 +4,22 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { scoreWithLocalBandit } from '../worker/decision-model.mjs'
-import { appendBrainTrace, writeStepDigest } from '../worker/event-store.mjs'
-import {
-  looksLikeMalformedProtocolOutput,
-  parseFreehandActions,
-  parseSaWorkerMetadata
-} from '../worker/freehand-runtime.mjs'
-import { resolveEffectiveModelLabel } from '../worker/headless-runner.mjs'
 import {
   classifyFailureKind,
   extractTaskFeatures,
   pruneInfraPollutedExperience,
   recordRoutingExperience,
+  scoreWithLocalBandit,
   summarizeComboStats
-} from '../worker/routing-learner.mjs'
-import { resolveUnifiedWorkerDispatch } from '../worker/supervisor-chat.mjs'
+} from '../worker/decision/index.mjs'
+import { appendBrainTrace, writeStepDigest } from '../worker/orchestrator/chat-store.mjs'
+import {
+  looksLikeMalformedProtocolOutput,
+  parseFreehandActions,
+  parseSaWorkerMetadata
+} from '../worker/orchestrator/freehand-runtime.mjs'
+import { resolveEffectiveModelLabel } from '../worker/runtime/index.mjs'
+import { resolveUnifiedWorkerDispatch } from '../worker/orchestrator/supervisor-chat.mjs'
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'conductor-cost-dsml-'))

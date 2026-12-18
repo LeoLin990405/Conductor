@@ -16,7 +16,7 @@ import {
   pickBestAgent,
   readGitRemoteRepoName,
   resolveTargetWorktreeSelector
-} from '../worker/super-agent.mjs'
+} from '../worker/orchestrator/super-agent.mjs'
 
 test('quota-aware roster avoids depleted providers and picks cross-vendor reviewer', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-quota-'))
