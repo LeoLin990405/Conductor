@@ -752,16 +752,26 @@ export function ChatPane({
                         )}
                         {msg.groundingCheck &&
                           msg.groundingCheck.status !== 'SKIPPED' &&
-                          (msg.groundingCheck.revised || msg.groundingCheck.status === 'FAIL') && (
+                          (msg.groundingCheck.revised ||
+                            msg.groundingCheck.status === 'FAIL' ||
+                            msg.groundingCheck.status === 'PASS') && (
                             <span
-                              className={`fd-status-pill ${msg.groundingCheck.revised ? 'tone-ok' : 'tone-warn'}`}
+                              className={`fd-status-pill ${
+                                msg.groundingCheck.revised || msg.groundingCheck.status === 'PASS'
+                                  ? 'tone-ok'
+                                  : 'tone-warn'
+                              }`}
                               title={`SystemOne 汇报核实 · ${msg.groundingCheck.status}${
                                 typeof msg.groundingCheck.groundedProb === 'number'
                                   ? ` (p=${Math.round(msg.groundingCheck.groundedProb * 100)}%)`
                                   : ''
                               }${msg.groundingCheck.latencyMs ? ` · ${msg.groundingCheck.latencyMs}ms` : ''}`}
                             >
-                              {msg.groundingCheck.revised ? '已按证据修订' : '依据告警'}
+                              {msg.groundingCheck.revised
+                                ? '已按证据修订'
+                                : msg.groundingCheck.status === 'PASS'
+                                  ? '证据已核实'
+                                  : '依据告警'}
                             </span>
                           )}
                         {msg.status === 'error' && <span className="fd-status-pill tone-danger">执行中断</span>}

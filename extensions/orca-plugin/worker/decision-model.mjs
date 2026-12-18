@@ -783,7 +783,7 @@ export async function probeDecisionEndpoint({
   model = DEFAULT_DECISION_MODEL,
   confidenceThreshold = DEFAULT_CONFIDENCE_THRESHOLD,
   roster = [],
-  timeoutMs = 3000,
+  timeoutMs = undefined,
   fetchImpl = globalThis.fetch,
   env = process.env
 } = {}) {

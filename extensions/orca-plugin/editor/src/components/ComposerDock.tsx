@@ -177,9 +177,12 @@ export function ComposerDock({
   const hasSystemOne =
     String(snap.policy?.decisionBackend || '').toLowerCase() !== 'local-bandit' &&
     /\/systemone/i.test(String(snap.policy?.decisionEndpoint || ''))
+  const enforceCount = Object.values(curHarness).filter((v) => v === 'enforce').length
   const pinnedRoles = Object.values(snap.policy?.roleBindings || {}).filter((v) => v && v !== 'auto').length
   const confirmLabel = CONFIRM_LABELS[curConfirm] || '改码确认'
-  const strategySummary = `${asyncMode ? '异步' : '同步'} · ${confirmLabel}${asyncMode && !autoContinue ? ' · 仅汇报' : ''}`
+  const strategySummary = `${asyncMode ? '异步' : '同步'} · ${confirmLabel}${
+    enforceCount > 0 ? ` · 护栏${enforceCount}` : ''
+  }${asyncMode && !autoContinue ? ' · 仅汇报' : ''}`
   const strategyWarn = asyncMode && !autoContinue
 
   return (

@@ -2,14 +2,19 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Tabs } from 'radix-ui'
 import {
   Activity,
+  ArrowRight,
   CheckCircle2,
   Clock,
   Copy,
+  Cpu,
+  Database,
+  Download,
   FileCode2,
   Loader2,
   RefreshCw,
   Search,
   Server,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Square,
@@ -644,9 +649,13 @@ function RolesPanel({
   onRejectRule,
   onToast
 }: Pick<RightRailProps, 'snap' | 'onSavePolicy' | 'onDistillExperience' | 'onPromoteRule' | 'onRejectRule' | 'onToast'>) {
+  const [subTab, setSubTab] = useState<'roles' | 'engine'>('roles')
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [distilling, setDistilling] = useState(false)
+  const [exportingDs, setExportingDs] = useState(false)
+  const [probingModel, setProbingModel] = useState(false)
+  const [probeResult, setProbeResult] = useState<any | null>(null)
   const [busyRuleId, setBusyRuleId] = useState<string | null>(null)
   const [confirmRejectId, setConfirmRejectId] = useState<string | null>(null)
   const [eddLoading, setEddLoading] = useState<string | null>(null)
@@ -712,6 +721,62 @@ function RolesPanel({
       setDistilling(false)
     }
   }
+
+  const handleProbeDecision = async () => {
+    if (probingModel) return
+    setProbingModel(true)
+    try {
+      const res = await callWorker('supervisor.probeDecisionModel', {}, 15000)
+      setProbeResult(res)
+      if (res?.ok) {
+        onToast(`决策模型在线：${res.activeEngine || 'SystemOne'} (${res.latencyMs ?? 0}ms)`)
+      } else {
+        onToast(`决策模型探测降级：${res?.fallbackReason || res?.error || '已回退本地 Bandit'}`)
+      }
+    } catch (err: any) {
+      onToast(`决策模型探测失败：${err?.message || err}`)
+    } finally {
+      setProbingModel(false)
+    }
+  }
+
+  const handleExportDataset = async () => {
+    if (exportingDs) return
+    setExportingDs(true)
+    try {
+      const res = await callWorker('supervisor.exportDecisionDataset', {}, 12000)
+      if (res?.ok) {
+        onToast(`已导出 ${res.count ?? res.exported ?? 0} 条 FuguNano 决策样本`)
+      } else {
+        onToast(res?.error || '暂无可导出的已验证样本')
+      }
+    } catch (err: any) {
+      onToast(`导出样本失败：${err?.message || err}`)
+    } finally {
+      setExportingDs(false)
+    }
+  }
+
+  const curBackend = String(policy.decisionBackend || 'local-bandit').toLowerCase()
+  const curEndpoint = String(policy.decisionEndpoint || '')
+  const curDecisionModel = String(policy.decisionModel || '')
+  const isLemonModel = /lemon/i.test(curDecisionModel)
+  const isSystemOneActive = curBackend !== 'local-bandit' && /\/systemone/i.test(curEndpoint)
+  const activePreset =
+    curBackend === 'local-bandit' ? 'bandit' : isLemonModel ? 'lemon' : 'nemotron'
+  const curHarness = {
+    guard: policy.decisionHarness?.guard || 'shadow',
+    supervision: policy.decisionHarness?.supervision || 'shadow',
+    grounding: policy.decisionHarness?.grounding || 'shadow',
+    memoryGate: policy.decisionHarness?.memoryGate || 'shadow'
+  }
+  const harnessGates = [
+    { key: 'guard' as const, label: '执行防护', allowEnforce: true },
+    { key: 'supervision' as const, label: '语义监督', allowEnforce: false },
+    { key: 'grounding' as const, label: '汇报核实', allowEnforce: true },
+    { key: 'memoryGate' as const, label: '记忆准入', allowEnforce: true }
+  ]
+  const gateLabels: Record<string, string> = { off: '关', shadow: '观察', enforce: '拦截' }
 
   const runEddEval = async (mode: 'offline' | 'live' | 'events') => {
     if (eddLoading) return
@@ -813,317 +878,464 @@ function RolesPanel({
 
   return (
     <div className="fd-rail-scroll">
-      <div className="fd-rail-section-head">
-        <span className="fd-rail-section-title">角色配队与单权威路由</span>
+      <div className="fd-subseg" role="tablist" aria-label="配队与决策视图切换">
         <button
           type="button"
-          className={`fd-btn-ghost fd-btn-xs${confirmReset ? ' is-danger' : ''}`}
-          disabled={resetting}
-          title={confirmReset ? '再点一次重置全部 5 个角色为自动路由' : '重置所有角色配队为自动'}
-          onClick={handleResetRoles}
+          role="tab"
+          aria-selected={subTab === 'roles'}
+          className={`fd-subseg-btn${subTab === 'roles' ? ' is-active' : ''}`}
+          onClick={() => setSubTab('roles')}
         >
-          {resetting ? '重置中…' : confirmReset ? '确认重置？' : '重置自动'}
+          <Sliders size={11} />
+          <span>角色配队 &amp; CLI</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'engine'}
+          className={`fd-subseg-btn${subTab === 'engine' ? ' is-active' : ''}`}
+          onClick={() => setSubTab('engine')}
+        >
+          <Cpu size={11} />
+          <span>决策模型 · FuguNano</span>
         </button>
       </div>
 
-      <div className="fd-roles-list">
-        {roles.map((r) => {
-          const curAgent = bindings[r.id] || 'auto'
-          const prof = profiles[r.id] || {}
-          const modelSuggestions = snap.agentModels?.[curAgent] || []
-          return (
-            <div key={r.id} className="fd-role-card">
-              <div className="fd-role-label">{r.label}</div>
-              <div className="fd-role-grid">
-                <select
-                  className="fd-select"
-                  value={curAgent}
-                  onChange={(e) => {
-                    const nextAgent = e.target.value
-                    onSavePolicy({
-                      roleBindings: { ...bindings, [r.id]: nextAgent },
-                      roleProfiles: { ...profiles, [r.id]: { ...prof, model: '' } }
-                    })
-                  }}
-                >
-                  <option value="auto">自动选厂 (FuguNano)</option>
-                  {roster.map((a: any) => (
-                    <option key={a.id} value={a.id}>
-                      {a.label} ({a.remainingPct ?? '?'}%)
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  className="fd-input fd-role-model mono"
-                  list={`dl-role-model-${r.id}`}
-                  placeholder={curAgent === 'auto' ? '模型：自动' : '模型：默认（可覆盖）'}
-                  defaultValue={prof.model || ''}
-                  key={`${r.id}-${curAgent}-${prof.model || ''}`}
-                  onBlur={(e) => {
-                    const nextModel = e.target.value.trim()
-                    if (nextModel !== String(prof.model || '')) {
-                      onSavePolicy({
-                        roleProfiles: { ...profiles, [r.id]: { ...prof, model: nextModel } }
-                      })
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return
-                    if (e.key === 'Enter') {
-                      ;(e.target as HTMLInputElement).blur()
-                    }
-                  }}
-                />
-                <datalist id={`dl-role-model-${r.id}`}>
-                  {modelSuggestions.map((m) => {
-                    const id = typeof m === 'string' ? m : m.id
-                    const label = typeof m === 'string' ? m : m.label || m.id
-                    return <option key={id} value={id} label={label} />
-                  })}
-                </datalist>
-                <select
-                  className="fd-select"
-                  value={prof.effort || 'auto'}
-                  onChange={(e) =>
-                    onSavePolicy({
-                      roleProfiles: { ...profiles, [r.id]: { ...prof, effort: e.target.value } }
-                    })
-                  }
-                >
-                  <option value="auto">思考: 自动</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="xhigh">xhigh</option>
-                  <option value="max">max</option>
-                </select>
-                <select
-                  className="fd-select"
-                  value={prof.context || 'auto'}
-                  onChange={(e) =>
-                    onSavePolicy({
-                      roleProfiles: { ...profiles, [r.id]: { ...prof, context: e.target.value } }
-                    })
-                  }
-                >
-                  <option value="auto">窗口: 默认</option>
-                  <option value="compact">128K</option>
-                  <option value="standard">256K</option>
-                  <option value="large">500K</option>
-                  <option value="max_1m">1M</option>
-                </select>
-              </div>
-            </div>
-          )
-        })}
-      </div>
-
-      <div className="fd-rail-divider" />
-
-      <div className="fd-rail-section-head">
-        <span className="fd-rail-section-title">FuguNano 编排学习 ({exp.sampleCount || 0} 样本)</span>
-        <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={distilling} onClick={handleDistill}>
-          <Sparkles size={11} className={distilling ? 'fd-spin' : ''} />
-          <span>{distilling ? '提炼中…' : '提炼规则'}</span>
-        </button>
-      </div>
-
-      {rules.length === 0 ? (
-        <div className="fd-rail-empty">暂无提炼规则。持续运行带跨厂审查的任务后，可点击「提炼规则」复用高胜率配队。</div>
-      ) : (
-        <div className="fd-rules-list">
-          {rules.slice(0, 8).map((rule: any) => {
-            const isBusy = busyRuleId === rule.id
-            const isConfirmReject = confirmRejectId === rule.id
-            return (
-              <div key={rule.id} className="fd-rule-card">
-                <div className="fd-rule-head">
-                  <span className="mono">{rule.role} → {rule.agentId}</span>
-                  <span className={`fd-status-pill ${rule.status === 'trusted' ? 'tone-ok' : 'tone-accent'}`}>
-                    {rule.status === 'trusted' ? 'Trusted' : 'Candidate'}
-                  </span>
-                </div>
-                {rule.summary && <div className="fd-rule-sub">{rule.summary}</div>}
-                <div className="fd-job-actions">
-                  {rule.status !== 'trusted' && (
-                    <button
-                      type="button"
-                      className="fd-btn-ghost fd-btn-xs"
-                      disabled={Boolean(busyRuleId)}
-                      onClick={() => handlePromote(rule.id)}
-                    >
-                      {isBusy ? '处理中…' : '晋升 + memfw'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="fd-btn-ghost fd-btn-xs is-danger"
-                    disabled={Boolean(busyRuleId)}
-                    title={isConfirmReject ? '再点一次确认退役此规则' : '退役此编排规则'}
-                    onClick={() => handleReject(rule.id)}
-                  >
-                    {isBusy ? '处理中…' : isConfirmReject ? '确认退役？' : '退役'}
-                  </button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      <div className="fd-rail-divider" />
-
-      <div className="fd-rail-section-head">
-        <span className="fd-rail-section-title">EDD 评测与校准</span>
-        <div className="fd-row-gap">
-          <button
-            type="button"
-            className="fd-btn-ghost fd-btn-xs"
-            disabled={Boolean(eddLoading)}
-            title="运行 20 条黄金样本零 LLM 离线回归"
-            onClick={() => runEddEval('offline')}
-          >
-            {eddLoading === 'offline' ? '回归中…' : '离线回归'}
-          </button>
-          <button
-            type="button"
-            className="fd-btn-ghost fd-btn-xs"
-            disabled={Boolean(eddLoading)}
-            title="直连本机 SystemOne 模型实跑 20 条黄金评测"
-            onClick={() => runEddEval('live')}
-          >
-            {eddLoading === 'live' ? '实测中…' : '实机评测'}
-          </button>
-          <button
-            type="button"
-            className="fd-btn-ghost fd-btn-xs"
-            disabled={Boolean(eddLoading)}
-            title="审计当前工单 events.jsonl 中的真实 judge.* 样本"
-            onClick={() => runEddEval('events')}
-          >
-            {eddLoading === 'events' ? '审计中…' : '工单审计'}
-          </button>
-        </div>
-      </div>
-
-      {eddReport ? (
-        <div className="fd-edd-card">
-          <div className="fd-edd-kpis">
-            <div className="fd-edd-kpi">
-              <span className="fd-subtle-meta">已判/总计</span>
-              <strong className="mono tnum">
-                {eddReport.metrics?.decided ?? 0}/{eddReport.metrics?.total ?? 0}
-              </strong>
-            </div>
-            <div className="fd-edd-kpi">
-              <span className="fd-subtle-meta">准确率</span>
-              <strong className="mono tnum">
-                {eddReport.metrics?.accuracy != null ? `${Math.round(eddReport.metrics.accuracy * 100)}%` : '-'}
-              </strong>
-            </div>
-            <div className="fd-edd-kpi">
-              <span className="fd-subtle-meta">FPR / FNR</span>
-              <strong className="mono tnum">
-                {eddReport.metrics?.falsePositiveRate != null ? `${Math.round(eddReport.metrics.falsePositiveRate * 100)}%` : '-'} /{' '}
-                {eddReport.metrics?.falseNegativeRate != null ? `${Math.round(eddReport.metrics.falseNegativeRate * 100)}%` : '-'}
-              </strong>
-            </div>
-            <div className="fd-edd-kpi">
-              <span className="fd-subtle-meta">P50 / P95</span>
-              <strong className="mono tnum">
-                {eddReport.metrics?.p50LatencyMs ?? 0}/{eddReport.metrics?.p95LatencyMs ?? 0}ms
-              </strong>
-            </div>
+      {subTab === 'roles' ? (
+        <>
+          <div className="fd-rail-section-head">
+            <span className="fd-rail-section-title">角色配队与单权威路由</span>
+            <button
+              type="button"
+              className={`fd-btn-ghost fd-btn-xs${confirmReset ? ' is-danger' : ''}`}
+              disabled={resetting}
+              title={confirmReset ? '再点一次重置全部 5 个角色为自动路由' : '重置所有角色配队为自动'}
+              onClick={handleResetRoles}
+            >
+              {resetting ? '重置中…' : confirmReset ? '确认重置？' : '重置自动'}
+            </button>
           </div>
 
-          <div className="fd-edd-gates">
-            {(['guard', 'supervision', 'grounding', 'memoryGate'] as const).map((g) => {
-              const labels: Record<string, string> = {
-                guard: '执行防护',
-                supervision: '语义监督',
-                grounding: '汇报核实',
-                memoryGate: '记忆准入'
-              }
-              const cal = eddReport.calibration?.[g]
-              const gm = eddReport.metrics?.perGate?.[g] || eddReport.metrics?.byGate?.[g]
-              const readiness = cal?.readiness || 'NEEDS_MORE_SAMPLES'
-              const tone =
-                readiness === 'READY' ? 'tone-ok' : readiness === 'NEEDS_TUNING' ? 'tone-warn' : 'tone-neutral'
-              const readyText =
-                readiness === 'READY' ? '可升拦截' : readiness === 'NEEDS_TUNING' ? '待调优' : '样本不足'
+          <div className="fd-roles-list">
+            {roles.map((r) => {
+              const curAgent = bindings[r.id] || 'auto'
+              const prof = profiles[r.id] || {}
+              const modelSuggestions = snap.agentModels?.[curAgent] || []
               return (
-                <div key={g} className="fd-edd-row" title={cal?.reason || ''}>
-                  <span className="fd-edd-gate-name">{labels[g]}</span>
-                  <span className="fd-subtle-meta mono tnum">
-                    {gm?.accuracy != null ? `${Math.round(gm.accuracy * 100)}%` : '-'}
-                  </span>
-                  <span className="fd-subtle-meta mono tnum">
-                    {cal?.recommendedPass ?? '-'} / {cal?.recommendedFail ?? '-'}
-                  </span>
-                  <span className={`fd-status-pill ${tone}`}>{readyText}</span>
+                <div key={r.id} className="fd-role-card">
+                  <div className="fd-role-label">{r.label}</div>
+                  <div className="fd-role-grid">
+                    <select
+                      className="fd-select"
+                      value={curAgent}
+                      onChange={(e) => {
+                        const nextAgent = e.target.value
+                        onSavePolicy({
+                          roleBindings: { ...bindings, [r.id]: nextAgent },
+                          roleProfiles: { ...profiles, [r.id]: { ...prof, model: '' } }
+                        })
+                      }}
+                    >
+                      <option value="auto">自动选厂 (FuguNano × SystemOne)</option>
+                      {roster.map((a: any) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label} ({a.remainingPct ?? '?'}%)
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      className="fd-input fd-role-model mono"
+                      list={`dl-role-model-${r.id}`}
+                      placeholder={curAgent === 'auto' ? '模型：自动' : '模型：默认（可覆盖）'}
+                      defaultValue={prof.model || ''}
+                      key={`${r.id}-${curAgent}-${prof.model || ''}`}
+                      onBlur={(e) => {
+                        const nextModel = e.target.value.trim()
+                        if (nextModel !== String(prof.model || '')) {
+                          onSavePolicy({
+                            roleProfiles: { ...profiles, [r.id]: { ...prof, model: nextModel } }
+                          })
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return
+                        if (e.key === 'Enter') {
+                          ;(e.target as HTMLInputElement).blur()
+                        }
+                      }}
+                    />
+                    <datalist id={`dl-role-model-${r.id}`}>
+                      {modelSuggestions.map((m) => {
+                        const id = typeof m === 'string' ? m : m.id
+                        const label = typeof m === 'string' ? m : m.label || m.id
+                        return <option key={id} value={id} label={label} />
+                      })}
+                    </datalist>
+                    <select
+                      className="fd-select"
+                      value={prof.effort || 'auto'}
+                      onChange={(e) =>
+                        onSavePolicy({
+                          roleProfiles: { ...profiles, [r.id]: { ...prof, effort: e.target.value } }
+                        })
+                      }
+                    >
+                      <option value="auto">思考: 自动</option>
+                      <option value="low">low</option>
+                      <option value="medium">medium</option>
+                      <option value="high">high</option>
+                      <option value="xhigh">xhigh</option>
+                      <option value="max">max</option>
+                    </select>
+                    <select
+                      className="fd-select"
+                      value={prof.context || 'auto'}
+                      onChange={(e) =>
+                        onSavePolicy({
+                          roleProfiles: { ...profiles, [r.id]: { ...prof, context: e.target.value } }
+                        })
+                      }
+                    >
+                      <option value="auto">窗口: 默认</option>
+                      <option value="compact">128K</option>
+                      <option value="standard">256K</option>
+                      <option value="large">500K</option>
+                      <option value="max_1m">1M</option>
+                    </select>
+                  </div>
                 </div>
               )
             })}
           </div>
 
-          <div className="fd-edd-foot">
-            <span className="fd-subtle-meta">
-              模式：{eddReport.mode === 'live' ? '实机 SystemOne' : eddReport.mode === 'events' ? '真实工单事件' : '离线黄金集'}
-            </span>
+          <div className="fd-rail-divider" />
+
+          <div className="fd-rail-section-head">
+            <span className="fd-rail-section-title">多厂 CLI 能力与斜杠矩阵</span>
+            <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={toggleCliMatrix}>
+              <Terminal size={11} />
+              <span>{cliOpen ? '收起矩阵' : '查看矩阵'}</span>
+            </button>
+          </div>
+
+          {cliOpen && (
+            <div className="fd-cli-matrix">
+              {cliLoading ? (
+                <div className="fd-rail-empty">正在读取多厂 CLI 能力矩阵…</div>
+              ) : !cliMatrix?.vendors?.length ? (
+                <div className="fd-rail-empty">暂无可用 CLI 能力数据。</div>
+              ) : (
+                cliMatrix.vendors.slice(0, 10).map((v: any) => {
+                  const nativeCount = Array.isArray(v.nativeSlashCommands) ? v.nativeSlashCommands.length : 0
+                  const emuCount = Array.isArray(v.promptEmulatedSlashCommands) ? v.promptEmulatedSlashCommands.length : 0
+                  return (
+                    <div key={v.agentId} className="fd-cli-row">
+                      <div className="fd-cli-row-head">
+                        <span className="mono">{v.agentId}</span>
+                        <div className="fd-row-gap">
+                          {!v.supportsHeadless && <span className="fd-chip-meta tone-warn">非静默</span>}
+                          {v.supportsSubagents && <span className="fd-chip-meta tone-accent">子代理</span>}
+                          {nativeCount > 0 && <span className="fd-chip-meta tone-ok">原生 {nativeCount}</span>}
+                          {emuCount > 0 && <span className="fd-chip-meta">转译 {emuCount}</span>}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="fd-rail-section-head">
+            <span className="fd-rail-section-title">SystemOne 决策引擎</span>
             <button
               type="button"
               className="fd-btn-ghost fd-btn-xs"
-              disabled={applyingThresh}
-              title="将本次校准推荐阈值写入 routing-policy.json"
-              onClick={applyCalibratedThresholds}
+              disabled={probingModel}
+              onClick={handleProbeDecision}
             >
-              {applyingThresh ? '写入中…' : '应用校准阈值'}
+              <RefreshCw size={11} className={probingModel ? 'fd-spin' : ''} />
+              <span>{probingModel ? '探测中…' : '连通探测'}</span>
             </button>
           </div>
-        </div>
-      ) : (
-        <div className="fd-rail-empty">
-          点击「离线回归」「实机评测」或「工单审计」，查看四门护栏准确率、P50/P95 延迟与 `shadow → enforce` 校准就绪度。
-        </div>
-      )}
 
-      <div className="fd-rail-divider" />
+          <div className="fd-engine-card">
+            <div className="fd-engine-head">
+              <div className="fd-row-gap">
+                <span className={`fd-live-dot ${isSystemOneActive ? 'tone-ok' : 'tone-accent'}`} />
+                <strong className="fd-engine-name">
+                  {activePreset === 'bandit'
+                    ? 'Local Bandit (零延迟)'
+                    : activePreset === 'lemon'
+                      ? 'LemonDecider-4B (MPS)'
+                      : 'Nemotron-3.5-8B (MPS)'}
+                </strong>
+              </div>
+              {probeResult && (
+                <span className={`fd-status-pill ${probeResult.ok ? 'tone-ok' : 'tone-warn'} mono tnum`}>
+                  {probeResult.ok ? `在线 ${probeResult.latencyMs ?? 0}ms` : '已降级'}
+                </span>
+              )}
+            </div>
 
-      <div className="fd-rail-section-head">
-        <span className="fd-rail-section-title">多厂 CLI 能力与斜杠矩阵</span>
-        <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={toggleCliMatrix}>
-          <Terminal size={11} />
-          <span>{cliOpen ? '收起矩阵' : '查看矩阵'}</span>
-        </button>
-      </div>
+            <div className="fd-engine-presets">
+              <button
+                type="button"
+                className={`fd-strategy-opt${activePreset === 'nemotron' ? ' is-active' : ''}`}
+                onClick={() =>
+                  onSavePolicy({
+                    decisionBackend: 'local-http',
+                    decisionEndpoint: 'http://127.0.0.1:8094/v1/systemone',
+                    decisionModel: 'nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16'
+                  })
+                }
+              >
+                Nemotron-8B
+              </button>
+              <button
+                type="button"
+                className={`fd-strategy-opt${activePreset === 'lemon' ? ' is-active' : ''}`}
+                onClick={() =>
+                  onSavePolicy({
+                    decisionBackend: 'local-http',
+                    decisionEndpoint: 'http://127.0.0.1:8094/v1/systemone',
+                    decisionModel: 'inclusionAI/LemonDecider-4B-preview'
+                  })
+                }
+              >
+                Lemon-4B
+              </button>
+              <button
+                type="button"
+                className={`fd-strategy-opt${activePreset === 'bandit' ? ' is-active' : ''}`}
+                onClick={() => onSavePolicy({ decisionBackend: 'local-bandit' })}
+              >
+                本地 Bandit
+              </button>
+            </div>
 
-      {cliOpen && (
-        <div className="fd-cli-matrix">
-          {cliLoading ? (
-            <div className="fd-rail-empty">正在读取多厂 CLI 能力矩阵…</div>
-          ) : !cliMatrix?.vendors?.length ? (
-            <div className="fd-rail-empty">暂无可用 CLI 能力数据。</div>
-          ) : (
-            cliMatrix.vendors.slice(0, 10).map((v: any) => {
-              const nativeCount = Array.isArray(v.nativeSlashCommands) ? v.nativeSlashCommands.length : 0
-              const emuCount = Array.isArray(v.promptEmulatedSlashCommands) ? v.promptEmulatedSlashCommands.length : 0
-              return (
-                <div key={v.agentId} className="fd-cli-row">
-                  <div className="fd-cli-row-head">
-                    <span className="mono">{v.agentId}</span>
-                    <div className="fd-row-gap">
-                      {!v.supportsHeadless && <span className="fd-chip-meta tone-warn">非静默</span>}
-                      {v.supportsSubagents && <span className="fd-chip-meta tone-accent">子代理</span>}
-                      {nativeCount > 0 && <span className="fd-chip-meta tone-ok">原生 {nativeCount}</span>}
-                      {emuCount > 0 && <span className="fd-chip-meta">转译 {emuCount}</span>}
+            <div className="fd-harness-list">
+              {harnessGates.map((g) => {
+                const curVal = curHarness[g.key]
+                const modes = g.allowEnforce ? (['off', 'shadow', 'enforce'] as const) : (['off', 'shadow'] as const)
+                return (
+                  <div key={g.key} className="fd-harness-row">
+                    <span className="fd-harness-label">{g.label}</span>
+                    <div className="fd-harness-seg">
+                      {modes.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`fd-harness-pill${
+                            curVal === m ? (m === 'enforce' ? ' is-enforce' : m === 'shadow' ? ' is-active' : ' is-off') : ''
+                          }`}
+                          onClick={() => curVal !== m && onSavePolicy({ decisionHarness: { [g.key]: m } })}
+                        >
+                          {gateLabels[m]}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                </div>
-              )
-            })
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="fd-rail-divider" />
+
+          <div className="fd-rail-section-head">
+            <span className="fd-rail-section-title">FuguNano 闭环 ({exp.sampleCount || 0} 样本)</span>
+            <div className="fd-row-gap">
+              <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={exportingDs} onClick={handleExportDataset}>
+                <Download size={11} />
+                <span>{exportingDs ? '导出中…' : '导出样本'}</span>
+              </button>
+              <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={distilling} onClick={handleDistill}>
+                <Sparkles size={11} className={distilling ? 'fd-spin' : ''} />
+                <span>{distilling ? '提炼中…' : '提炼规则'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="fd-fusion-flow" title="FuguNano 经验账本与 SystemOne 决策模型协同闭环">
+            <span className="fd-fusion-node">
+              <Database size={10} />
+              <span>FuguNano</span>
+            </span>
+            <ArrowRight size={10} className="fd-muted-icon" />
+            <span className="fd-fusion-node">
+              <Cpu size={10} />
+              <span>SystemOne 融合</span>
+            </span>
+            <ArrowRight size={10} className="fd-muted-icon" />
+            <span className="fd-fusion-node">
+              <ShieldCheck size={10} />
+              <span>memfw 规则</span>
+            </span>
+          </div>
+
+          {rules.length === 0 ? (
+            <div className="fd-rail-empty">暂无提炼规则。持续运行带跨厂审查的任务后，点击「提炼规则」沉淀高胜率配队。</div>
+          ) : (
+            <div className="fd-rules-list">
+              {rules.slice(0, 6).map((rule: any) => {
+                const isBusy = busyRuleId === rule.id
+                const isConfirmReject = confirmRejectId === rule.id
+                return (
+                  <div key={rule.id} className="fd-rule-card">
+                    <div className="fd-rule-head">
+                      <span className="mono">{rule.role} → {rule.agentId}</span>
+                      <span className={`fd-status-pill ${rule.status === 'trusted' ? 'tone-ok' : 'tone-accent'}`}>
+                        {rule.status === 'trusted' ? 'Trusted' : 'Candidate'}
+                      </span>
+                    </div>
+                    {rule.summary && <div className="fd-rule-sub">{rule.summary}</div>}
+                    <div className="fd-job-actions">
+                      {rule.status !== 'trusted' && (
+                        <button
+                          type="button"
+                          className="fd-btn-ghost fd-btn-xs"
+                          disabled={Boolean(busyRuleId)}
+                          onClick={() => handlePromote(rule.id)}
+                        >
+                          {isBusy ? '处理中…' : '晋升 + memfw'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="fd-btn-ghost fd-btn-xs is-danger"
+                        disabled={Boolean(busyRuleId)}
+                        title={isConfirmReject ? '再点一次确认退役此规则' : '退役此编排规则'}
+                        onClick={() => handleReject(rule.id)}
+                      >
+                        {isBusy ? '处理中…' : isConfirmReject ? '确认退役？' : '退役'}
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
           )}
-        </div>
+
+          <div className="fd-rail-divider" />
+
+          <div className="fd-rail-section-head">
+            <span className="fd-rail-section-title">EDD 评测与校准</span>
+            <div className="fd-row-gap">
+              <button
+                type="button"
+                className="fd-btn-ghost fd-btn-xs"
+                disabled={Boolean(eddLoading)}
+                title="运行 20 条黄金样本零 LLM 离线回归"
+                onClick={() => runEddEval('offline')}
+              >
+                {eddLoading === 'offline' ? '回归中…' : '离线回归'}
+              </button>
+              <button
+                type="button"
+                className="fd-btn-ghost fd-btn-xs"
+                disabled={Boolean(eddLoading)}
+                title="直连本机 SystemOne 模型实跑 20 条黄金评测"
+                onClick={() => runEddEval('live')}
+              >
+                {eddLoading === 'live' ? '实测中…' : '实机评测'}
+              </button>
+              <button
+                type="button"
+                className="fd-btn-ghost fd-btn-xs"
+                disabled={Boolean(eddLoading)}
+                title="审计当前工单 events.jsonl 中的真实 judge.* 样本"
+                onClick={() => runEddEval('events')}
+              >
+                {eddLoading === 'events' ? '审计中…' : '工单审计'}
+              </button>
+            </div>
+          </div>
+
+          {eddReport ? (
+            <div className="fd-edd-card">
+              <div className="fd-edd-kpis">
+                <div className="fd-edd-kpi">
+                  <span className="fd-subtle-meta">已判/总计</span>
+                  <strong className="mono tnum">
+                    {eddReport.metrics?.decided ?? 0}/{eddReport.metrics?.total ?? 0}
+                  </strong>
+                </div>
+                <div className="fd-edd-kpi">
+                  <span className="fd-subtle-meta">准确率</span>
+                  <strong className="mono tnum">
+                    {eddReport.metrics?.accuracy != null ? `${Math.round(eddReport.metrics.accuracy * 100)}%` : '-'}
+                  </strong>
+                </div>
+                <div className="fd-edd-kpi">
+                  <span className="fd-subtle-meta">FPR / FNR</span>
+                  <strong className="mono tnum">
+                    {eddReport.metrics?.falsePositiveRate != null ? `${Math.round(eddReport.metrics.falsePositiveRate * 100)}%` : '-'} /{' '}
+                    {eddReport.metrics?.falseNegativeRate != null ? `${Math.round(eddReport.metrics.falseNegativeRate * 100)}%` : '-'}
+                  </strong>
+                </div>
+                <div className="fd-edd-kpi">
+                  <span className="fd-subtle-meta">P50 / P95</span>
+                  <strong className="mono tnum">
+                    {eddReport.metrics?.p50LatencyMs ?? 0}/{eddReport.metrics?.p95LatencyMs ?? 0}ms
+                  </strong>
+                </div>
+              </div>
+
+              <div className="fd-edd-gates">
+                {(['guard', 'supervision', 'grounding', 'memoryGate'] as const).map((g) => {
+                  const labels: Record<string, string> = {
+                    guard: '执行防护',
+                    supervision: '语义监督',
+                    grounding: '汇报核实',
+                    memoryGate: '记忆准入'
+                  }
+                  const cal = eddReport.calibration?.[g]
+                  const gm = eddReport.metrics?.perGate?.[g] || eddReport.metrics?.byGate?.[g]
+                  const readiness = cal?.readiness || 'NEEDS_MORE_SAMPLES'
+                  const tone =
+                    readiness === 'READY' ? 'tone-ok' : readiness === 'NEEDS_TUNING' ? 'tone-warn' : 'tone-neutral'
+                  const readyText =
+                    readiness === 'READY' ? '可升拦截' : readiness === 'NEEDS_TUNING' ? '待调优' : '样本不足'
+                  return (
+                    <div key={g} className="fd-edd-row" title={cal?.reason || ''}>
+                      <span className="fd-edd-gate-name">{labels[g]}</span>
+                      <span className="fd-subtle-meta mono tnum">
+                        {gm?.accuracy != null ? `${Math.round(gm.accuracy * 100)}%` : '-'}
+                      </span>
+                      <span className="fd-subtle-meta mono tnum">
+                        {cal?.recommendedPass ?? '-'} / {cal?.recommendedFail ?? '-'}
+                      </span>
+                      <span className={`fd-status-pill ${tone}`}>{readyText}</span>
+                    </div>
+                  )
+                })}
+              </div>
+
+              <div className="fd-edd-foot">
+                <span className="fd-subtle-meta">
+                  模式：{eddReport.mode === 'live' ? '实机 SystemOne' : eddReport.mode === 'events' ? '真实工单事件' : '离线黄金集'}
+                </span>
+                <button
+                  type="button"
+                  className="fd-btn-ghost fd-btn-xs"
+                  disabled={applyingThresh}
+                  title="将本次校准推荐阈值写入 routing-policy.json"
+                  onClick={applyCalibratedThresholds}
+                >
+                  {applyingThresh ? '写入中…' : '应用校准阈值'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="fd-rail-empty">
+              点击「离线回归」「实机评测」或「工单审计」，查看四门护栏准确率、P50/P95 延迟与校准就绪度。
+            </div>
+          )}
+        </>
       )}
     </div>
   )
