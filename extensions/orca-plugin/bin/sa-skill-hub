@@ -1,0 +1,206 @@
+#!/usr/bin/env node
+/**
+ * bin/sa-skill-hub (symlinked to ~/bin/skill-hub)
+ *
+ * On-demand Cold Skill Hub CLI powered by `memfw notes` retrieval engine.
+ *
+ * Usage:
+ *   skill-hub add <owner/repo> [--ref <branch|tag>]
+ *   skill-hub sync [packId|owner/repo]
+ *   skill-hub reindex
+ *   skill-hub recall "<query>" [--limit 3] [--pack <id>] [--tag <tag>] [--json]
+ *   skill-hub read <skillId> [--file SKILL.md]
+ *   skill-hub list [--json]
+ *   skill-hub status [--json]
+ */
+
+import {
+  DEFAULT_SKILL_HUB_DIR,
+  addSkillPack,
+  getSkillHubStatus,
+  indexSkillHubWithMemfw,
+  loadSkillHubRegistry,
+  readSkillContent,
+  recallSkillHub
+} from '../worker/knowledge/skill-hub.mjs'
+
+function parseArgs(argv) {
+  const positionals = []
+  const flags = {}
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]
+    if (!token.startsWith('--')) {
+      positionals.push(token)
+      continue
+    }
+    const eq = token.indexOf('=')
+    if (eq !== -1) {
+      flags[token.slice(2, eq)] = token.slice(eq + 1)
+      continue
+    }
+    const key = token.slice(2)
+    const next = argv[i + 1]
+    if (next !== undefined && !next.startsWith('--')) {
+      flags[key] = next
+      i += 1
+    } else {
+      flags[key] = true
+    }
+  }
+  return { command: positionals[0] || 'help', positionals: positionals.slice(1), flags }
+}
+
+function printHelp() {
+  console.log(`skill-hub — On-demand Cold Skill Hub powered by memfw notes engine
+
+Usage:
+  skill-hub add <owner/repo> [--ref <branch>]   Clone & index all skills from a GitHub repo
+  skill-hub sync [owner/repo]                   Re-fetch & re-index installed skill pack(s)
+  skill-hub reindex                             Rebuild memfw notes SQLite index
+  skill-hub recall "<query>" [--limit 3]        Recall top matching skills via memfw engine
+  skill-hub read <skillId> [--file SKILL.md]    Read a specific skill's full Markdown
+  skill-hub list [--json]                       List all installed cold-store skills
+  skill-hub status [--json]                     Show Skill Hub & memfw index health
+
+Options:
+  --hub-dir <path>   Override cold-store dir (default: ${DEFAULT_SKILL_HUB_DIR})
+  --json             JSON output
+`)
+}
+
+async function main() {
+  const { command, positionals, flags } = parseArgs(process.argv.slice(2))
+  if (command === 'help' || command === '--help' || command === '-h' || flags.help) {
+    printHelp()
+    process.exit(0)
+  }
+
+  const hubDir =
+    (typeof flags['hub-dir'] === 'string' && flags['hub-dir'].trim()) ||
+    process.env.SKILL_HUB_DIR ||
+    DEFAULT_SKILL_HUB_DIR
+
+  if (command === 'add') {
+    const repo = positionals[0]
+    if (!repo) {
+      console.error('[skill-hub] Missing <owner/repo>, e.g. skill-hub add emilkowalski/skills')
+      process.exit(2)
+    }
+    const res = await addSkillPack({
+      repo,
+      ref: typeof flags.ref === 'string' ? flags.ref : null,
+      hubDir
+    })
+    console.log(JSON.stringify(res, null, 2))
+    return
+  }
+
+  if (command === 'sync') {
+    const target = positionals[0] || null
+    const reg = loadSkillHubRegistry(hubDir)
+    const packs = Object.values(reg.packs || {}).filter(
+      (p) => !target || p.packId === target || p.repo === target
+    )
+    if (packs.length === 0) {
+      console.error('[skill-hub] No matching installed packs to sync.')
+      process.exit(1)
+    }
+    const results = []
+    for (const p of packs) {
+      results.push(await addSkillPack({ repo: p.repo, hubDir }))
+    }
+    console.log(JSON.stringify({ ok: true, synced: results }, null, 2))
+    return
+  }
+
+  if (command === 'reindex') {
+    const res = await indexSkillHubWithMemfw({ hubDir })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  if (command === 'recall' || command === 'search') {
+    const query = positionals.join(' ').trim()
+    if (!query) {
+      console.error('[skill-hub] Missing query, e.g. skill-hub recall "按钮点击手感 动画"')
+      process.exit(2)
+    }
+    const res = await recallSkillHub({
+      query,
+      limit: Number(flags.limit || 3),
+      pack: typeof flags.pack === 'string' ? flags.pack : null,
+      tag: typeof flags.tag === 'string' ? flags.tag : null,
+      hubDir
+    })
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2))
+      return
+    }
+    console.log(
+      `Skill Hub recall (${res.engine}/${res.mode || 'fts'}, ${res.latencyMs}ms, total=${res.totalSkills}) for: "${res.query}"`
+    )
+    if (res.skills.length === 0) {
+      console.log('  (no matching skills)')
+      return
+    }
+    for (const s of res.skills) {
+      console.log(`  • ${s.skillId}  [score=${s.score} · ${s.source}]`)
+      console.log(`    ${s.description || s.snippet}`)
+      console.log(`    path: ${s.skillPath}${s.extraFiles?.length ? `  (refs: ${s.extraFiles.join(', ')})` : ''}`)
+    }
+    return
+  }
+
+  if (command === 'read') {
+    const skillId = positionals[0]
+    if (!skillId) {
+      console.error('[skill-hub] Missing <skillId>, e.g. skill-hub read emilkowalski/emil-design-eng')
+      process.exit(2)
+    }
+    const res = readSkillContent({
+      skillId,
+      file: typeof flags.file === 'string' ? flags.file : 'SKILL.md',
+      hubDir,
+      maxChars: Number(flags['max-chars'] || 40000)
+    })
+    if (!res.ok) {
+      console.error(`[skill-hub] ${res.error}`)
+      process.exit(1)
+    }
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2))
+      return
+    }
+    process.stdout.write(res.content)
+    return
+  }
+
+  if (command === 'list') {
+    const reg = loadSkillHubRegistry(hubDir)
+    const skills = Object.values(reg.skills || {})
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: true, count: skills.length, packs: reg.packs, skills }, null, 2))
+      return
+    }
+    console.log(`Skill Hub (${skills.length} skills across ${Object.keys(reg.packs || {}).length} pack(s))`)
+    for (const s of skills) {
+      console.log(`  ${s.skillId}  [${(s.tags || []).slice(0, 3).join(', ')}]  —  ${(s.description || '').slice(0, 96)}`)
+    }
+    return
+  }
+
+  if (command === 'status') {
+    const st = getSkillHubStatus({ hubDir })
+    console.log(JSON.stringify(st, null, 2))
+    return
+  }
+
+  console.error(`[skill-hub] Unknown command: ${command}`)
+  printHelp()
+  process.exit(2)
+}
+
+main().catch((err) => {
+  console.error(`[skill-hub] Fatal: ${err?.message || err}`)
+  process.exit(1)
+})

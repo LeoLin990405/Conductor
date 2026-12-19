@@ -31,6 +31,7 @@ import {
 import {
   DEFAULT_MEMFW_VAULT,
   addMemfwMemory,
+  buildSkillHubDispatchContext,
   getMemfwHandoff,
   getMemfwHealth,
   getRelatedMemfwMemories,
@@ -215,6 +216,7 @@ export function createSupervisorChatManager({
   diffStatReader = readGitDiffStat,
   workspaceBriefReader = buildInstantWorkspaceBrief,
   memfwRecaller = undefined,
+  skillHubRecaller = undefined,
   memfwVaultRoot = DEFAULT_MEMFW_VAULT,
   memfwBridge = null,
   experiencePath = undefined,
@@ -252,6 +254,8 @@ export function createSupervisorChatManager({
 
   const effectiveMemfwRecaller =
     memfwRecaller !== undefined ? memfwRecaller : fetchImpl === globalThis.fetch ? recallHydratedMemories : null
+  const effectiveSkillHubRecaller =
+    skillHubRecaller !== undefined ? skillHubRecaller : fetchImpl === globalThis.fetch ? buildSkillHubDispatchContext : null
   const bridge = {
     recall: memfwBridge?.recall || recallHydratedMemories,
     show: memfwBridge?.show || showMemfwMemory,
@@ -1572,6 +1576,54 @@ export function createSupervisorChatManager({
         }
         if (signal?.aborted) throw new Error('已取消')
 
+        let recalledSkillBlock = ''
+        if (typeof effectiveSkillHubRecaller === 'function' && !signal?.aborted) {
+          try {
+            const skillPromise = effectiveSkillHubRecaller({
+              goal: String(userText || '').slice(0, 300),
+              title: thread.title || '',
+              limit: 2,
+              maxCharsPerSkill: 2200
+            })
+            const skillRes = await Promise.race([
+              skillPromise,
+              new Promise((resolve) => {
+                const onAb = () => resolve({ matched: [], promptBlock: '' })
+                if (signal) signal.addEventListener('abort', onAb, { once: true })
+                const t = setTimeout(() => {
+                  if (signal) signal.removeEventListener('abort', onAb)
+                  resolve({ matched: [], promptBlock: '' })
+                }, 2500)
+                t.unref?.()
+              })
+            ])
+            if (skillRes?.matched?.length > 0 && skillRes?.promptBlock) {
+              recalledSkillBlock = String(skillRes.promptBlock).trim().slice(0, 4800)
+              assistantMsg.recalledSkills = skillRes.matched.map((s) => ({
+                skillId: s.skillId,
+                name: s.name,
+                repo: s.repo,
+                score: s.score,
+                skillPath: s.skillPath
+              }))
+              recordThreadEvent(thread.id, {
+                turnId: assistantMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: 'knowledge.skill_hub',
+                payload: {
+                  engine: skillRes.engine || 'memfw-notes',
+                  latencyMs: Number(skillRes.latencyMs || 0),
+                  skills: skillRes.matched.map((s) => s.skillId)
+                }
+              })
+            }
+          } catch {
+            // strict fail-open
+          }
+        }
+        if (signal?.aborted) throw new Error('已取消')
+
         const historyMsgs = thread.messages
           .filter((m) => m.id !== assistantMsg.id && (m.role === 'user' || (m.role === 'assistant' && m.content)))
           .slice(-6)
@@ -1595,6 +1647,9 @@ export function createSupervisorChatManager({
         }
         if (recalledMemoryBlock) {
           groundingParts.push(`[Recalled Long-Term Memories (${recalledMemoriesCount})]\n${recalledMemoryBlock}`)
+        }
+        if (recalledSkillBlock) {
+          groundingParts.push(recalledSkillBlock)
         }
         if (initialMem.content.trim()) {
           groundingParts.push(`[Editable Memory File: ${ws.memoryFile}]\n${initialMem.content.trim()}`)

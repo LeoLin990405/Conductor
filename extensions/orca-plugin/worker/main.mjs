@@ -29,10 +29,13 @@ import {
   runDeterministicTrajectoryChecks
 } from './decision/index.mjs'
 import {
+  addSkillPack,
   compileProjectOkfBundle,
   exportOkfGraphHtml,
   getProjectOkfStatus,
+  getSkillHubStatus,
   okfBundleDirFor,
+  recallSkillHub,
   stageOkfToMemfwCandidates
 } from './knowledge/index.mjs'
 import {
@@ -1713,6 +1716,7 @@ export function createWorkerRuntime(orca, options = {}) {
         return {
           ok: true,
           okf,
+          skillHub: getSkillHubStatus(),
           feedback: {
             total: fb.total,
             cases: fb.cases.slice(0, 8),
@@ -1720,6 +1724,26 @@ export function createWorkerRuntime(orca, options = {}) {
           }
         }
       })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubRecall', async (input) =>
+        recallSkillHub({
+          query: String(input?.query || ''),
+          limit: Number(input?.limit || 3),
+          pack: typeof input?.pack === 'string' ? input.pack : null,
+          tag: typeof input?.tag === 'string' ? input.tag : null
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubAdd', async (input) =>
+        addSkillPack({
+          repo: String(input?.repo || ''),
+          ref: typeof input?.ref === 'string' ? input.ref : null
+        })
+      )
     )
 
     trackDisposable(
