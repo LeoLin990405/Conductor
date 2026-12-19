@@ -60,6 +60,7 @@ export default function App() {
   const [toasts, setToasts] = useState<Array<{ id: number; text: string }>>([])
 
   const activeThreadIdRef = useRef<string | null>(null)
+  const tabWorkspaceRef = useRef<{ id: string | null; path: string | null }>({ id: null, path: null })
   const lastPushAtRef = useRef<number>(0)
   const snapSyncedOnceRef = useRef<boolean>(false)
   const lastSyncedThreadRef = useRef<string | null>(null)
@@ -124,6 +125,12 @@ export default function App() {
     }
 
     const active = next.activeThread
+    if (!tabWorkspaceRef.current.id && !tabWorkspaceRef.current.path && next.focusedWorkspace) {
+      tabWorkspaceRef.current = {
+        id: next.focusedWorkspace.workspaceId || null,
+        path: next.focusedWorkspace.path ? String(next.focusedWorkspace.path).replace(/\/+$/, '') : null
+      }
+    }
     if (active?.id) {
       if (!activeThreadIdRef.current || !(next.threads || []).some((t) => t.id === activeThreadIdRef.current)) {
         setActiveThreadId(active.id)
@@ -297,6 +304,17 @@ export default function App() {
     const offSelect = onPluginEvent('supervisor:selectThread', (payload: any) => {
       const tid = payload?.threadId
       if (!tid) return
+      const targetWsId = typeof payload?.targetWorkspaceId === 'string' ? payload.targetWorkspaceId.trim() : ''
+      const targetWsPath = typeof payload?.targetWorktreePath === 'string' ? payload.targetWorktreePath.replace(/\/+$/, '') : ''
+      const myWsId = tabWorkspaceRef.current.id || ''
+      const myWsPath = tabWorkspaceRef.current.path || ''
+      if ((targetWsId || targetWsPath) && (myWsId || myWsPath)) {
+        const idMatch = Boolean(targetWsId && myWsId && (targetWsId === myWsId || targetWsId.endsWith(`::${myWsId}`) || myWsId.endsWith(`::${targetWsId}`)))
+        const pathMatch = Boolean(targetWsPath && myWsPath && targetWsPath === myWsPath)
+        if (!idMatch && !pathMatch) return
+      } else if (targetWsId || targetWsPath) {
+        tabWorkspaceRef.current = { id: targetWsId || null, path: targetWsPath || null }
+      }
       setActiveThreadId(tid)
       setView('chat')
       refreshSnapshot({ force: false, threadId: tid })
@@ -665,6 +683,7 @@ export default function App() {
           view={view}
           onViewChange={setView}
           activeThreadId={activeThreadId}
+          currentWorkspacePath={tabWorkspaceRef.current.path || s.focusedWorkspace?.path || null}
           onSelectThread={handleSelectThread}
           onNewThread={handleNewThread}
           onDeleteThread={handleDeleteThread}

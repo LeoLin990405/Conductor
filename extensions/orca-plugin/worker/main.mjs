@@ -686,33 +686,104 @@ export function createWorkerRuntime(orca, options = {}) {
     }
   })
 
-  const openSuperWorkbench = async ({ threadId = null, workspaceId = null, newThread = false } = {}) => {
+  const resolveWorkspaceIdForPath = (targetPath, explicitSelector = null) => {
+    const cleanSel = String(explicitSelector || '').trim()
+    const cleanPath = normalizePath(targetPath || '')
+    if (cleanSel.startsWith('id:')) {
+      const rawId = cleanSel.slice(3)
+      for (const [wid, row] of cachedOrcaWorkspaces.entries()) {
+        if (workspaceMatchesId(row, rawId) || wid === rawId) return wid
+      }
+    }
+    if (cleanPath) {
+      for (const [wid, row] of cachedOrcaWorkspaces.entries()) {
+        const rp = normalizePath(row?.path || row?.rootPath || '')
+        if (rp && rp === cleanPath) return wid
+      }
+    }
+    return null
+  }
+
+  const openSuperWorkbench = async ({ threadId = null, workspaceId = null, worktreePath = null, newThread = false } = {}) => {
     await refreshOrcaContext()
+    let resolvedWorkspaceId = workspaceId || null
+    let resolvedTargetPath = worktreePath ? normalizePath(worktreePath) : null
+    if (!resolvedWorkspaceId && threadId) {
+      const snap = supervisorChat.getSnapshot(threadId)
+      const matched = (snap?.threads || []).find((t) => t.id === threadId) || (snap?.activeThread?.id === threadId ? snap.activeThread : null)
+      if (matched) {
+        resolvedTargetPath = resolvedTargetPath || normalizePath(matched.worktreePath || '')
+        resolvedWorkspaceId = resolveWorkspaceIdForPath(matched.worktreePath, matched.worktreeSelector)
+      }
+    } else if (!resolvedWorkspaceId && resolvedTargetPath) {
+      resolvedWorkspaceId = resolveWorkspaceIdForPath(resolvedTargetPath, null)
+    }
+
     const res = await openWorkspaceCustomEditor({
       orca,
-      targetWorkspaceId: workspaceId || null,
+      targetWorkspaceId: resolvedWorkspaceId || null,
       fileName: 'super-agent.superagent',
       homeRelativePath: '.conductor/super-agent.superagent',
       defaultContent: { kind: 'conductor-super-agent', version: 6 }
     })
     if (res.opened) {
       await refreshOrcaContext().catch(() => {})
+      const openedWsId = res.workspaceId || resolvedWorkspaceId || state.orcaContext?.focusedWorkspace?.workspaceId || null
+      const cachedRow = openedWsId ? cachedOrcaWorkspaces.get(openedWsId) : null
+      const derivedFromDoc =
+        typeof res.path === 'string' && /[/\\]\.orca[/\\][^/\\]+$/.test(res.path)
+          ? path.dirname(path.dirname(res.path))
+          : null
+      const openedWsPath = normalizePath(
+        cachedRow?.path ||
+          cachedRow?.rootPath ||
+          derivedFromDoc ||
+          resolvedTargetPath ||
+          state.orcaContext?.focusedWorkspace?.path ||
+          ''
+      )
+      const isHomeFallback = Boolean(res.fallbackToHome) || !openedWsPath || openedWsPath === normalizePath(os.homedir())
+
       let selectId = threadId || null
       if (newThread && !selectId) {
         try {
-          const initialSel = workspaceId ? `id:${workspaceId}` : 'active'
+          const initialSel = openedWsId ? `id:${openedWsId}` : openedWsPath ? `path:${openedWsPath}` : 'active'
           const created = supervisorChat.makeNewThread({ worktreeSelector: initialSel })
           selectId = created?.id || null
           safePanelPost('supervisor:update', supervisorChat.getSnapshot(selectId))
         } catch {
           // ignore
         }
+      } else if (!selectId && !isHomeFallback) {
+        // Project-scoped binding: select this project's latest thread, or start a clean empty thread
+        // locked to this project so opening Project B NEVER displays Project A's chat history.
+        try {
+          const existing = supervisorChat.findThreadForWorkspace({
+            workspaceId: openedWsId,
+            workspacePath: openedWsPath
+          })
+          if (existing?.id) {
+            selectId = existing.id
+          } else {
+            const initialSel = openedWsId ? `id:${openedWsId}` : `path:${openedWsPath}`
+            const created = supervisorChat.makeNewThread({ worktreeSelector: initialSel })
+            selectId = created?.id || null
+            safePanelPost('supervisor:update', supervisorChat.getSnapshot(selectId))
+          }
+        } catch {
+          // ignore
+        }
       }
       if (selectId) {
-        safePanelPost('supervisor:selectThread', { threadId: selectId })
-        setTimeout(() => safePanelPost('supervisor:selectThread', { threadId: selectId }), 300)
+        const selectPayload = {
+          threadId: selectId,
+          targetWorkspaceId: openedWsId || null,
+          targetWorktreePath: openedWsPath || null
+        }
+        safePanelPost('supervisor:selectThread', selectPayload)
+        setTimeout(() => safePanelPost('supervisor:selectThread', selectPayload), 300)
       }
-      return { ...res, threadId: selectId }
+      return { ...res, threadId: selectId, targetWorkspaceId: openedWsId || null, targetWorktreePath: openedWsPath || null }
     }
     await safeHostCall('notifications.show', {
       title: '打开 Super-Agent 工作台失败',
@@ -1087,7 +1158,10 @@ export function createWorkerRuntime(orca, options = {}) {
           await refreshOrcaContext().catch(() => {})
           await superAgent.refreshEnvironment(true).catch(() => {})
         }
-        return supervisorChat.getSnapshot(input?.threadId || null)
+        return supervisorChat.getSnapshot(input?.threadId || null, {
+          preferredWorkspaceId: input?.workspaceId || state.orcaContext?.focusedWorkspace?.workspaceId || null,
+          preferredWorktreePath: input?.worktreePath || state.orcaContext?.focusedWorkspace?.path || null
+        })
       })
     )
 

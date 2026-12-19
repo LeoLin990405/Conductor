@@ -692,7 +692,18 @@ export function formatWorktreeDisplayName({ path: wtPath = '', rawName = '', bra
   const repoLabel = diverged ? `${cleanRemote} (目录: ${base})` : cleanRemote || base
 
   if (cleanRaw && !['main', 'master'].includes(cleanRaw.toLowerCase()) && cleanRaw.toLowerCase() !== base.toLowerCase()) {
-    return diverged ? `${repoLabel} · ${cleanRaw}` : cleanRaw
+    if (repoLabel) {
+      const lowRaw = cleanRaw.toLowerCase()
+      const lowRepo = (cleanRemote || base).toLowerCase()
+      const alreadyHasRepo =
+        lowRaw === lowRepo ||
+        lowRaw.startsWith(`${lowRepo} `) ||
+        lowRaw.startsWith(`${lowRepo}·`) ||
+        lowRaw.startsWith(`${lowRepo}/`) ||
+        lowRaw.includes(`(${lowRepo})`)
+      return alreadyHasRepo && !diverged ? cleanRaw : `${repoLabel} · ${cleanRaw}`
+    }
+    return cleanRaw
   }
   const suffix = cleanRaw || cleanBranch
   if (repoLabel && suffix && suffix.toLowerCase() !== repoLabel.toLowerCase() && suffix.toLowerCase() !== base.toLowerCase()) {

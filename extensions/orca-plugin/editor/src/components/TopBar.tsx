@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
 import {
   BookOpen,
@@ -11,17 +11,42 @@ import {
   PanelRight,
   Plus,
   RefreshCw,
+  Search,
   Trash2
 } from 'lucide-react'
+import { formatRelativeTime } from '../../../ui-shared/ipc'
 import { SupervisorSnapshot } from '../lib/types'
 
 export type WorkbenchView = 'chat' | 'overview' | 'execution'
+
+function normalizePathKey(p: string | null | undefined): string {
+  return String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
+}
+
+function deriveProjectGroupLabel(t: any): string {
+  const wp = normalizePathKey(t?.worktreePath)
+  const wn = String(t?.worktreeName || '').trim()
+  if (wn.includes(' · ')) {
+    const head = wn.split(' · ')[0].trim()
+    if (head) return head
+  }
+  if (wp) {
+    const segs = wp.split('/').filter(Boolean)
+    const last = segs.at(-1) || ''
+    if (/^(main|master)$/i.test(last) && segs.length >= 2) {
+      return segs.at(-2) || last
+    }
+    if (last) return last
+  }
+  return wn || '未归类工作区'
+}
 
 interface TopBarProps {
   snap: SupervisorSnapshot
   view: WorkbenchView
   onViewChange: (v: WorkbenchView) => void
   activeThreadId: string | null
+  currentWorkspacePath?: string | null
   onSelectThread: (id: string) => void
   onNewThread: () => void
   onDeleteThread: (id: string) => void
@@ -37,6 +62,7 @@ export function TopBar({
   view,
   onViewChange,
   activeThreadId,
+  currentWorkspacePath = null,
   onSelectThread,
   onNewThread,
   onDeleteThread,
@@ -47,11 +73,63 @@ export function TopBar({
   onRefresh
 }: TopBarProps) {
   const [threadMenuOpen, setThreadMenuOpen] = useState(false)
+  const [threadScope, setThreadScope] = useState<'all' | 'project'>('all')
+  const [threadQuery, setThreadQuery] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const threads = snap.threads || []
   const activeThread = snap.activeThread || null
+  const curWsNorm = normalizePathKey(currentWorkspacePath || snap.focusedWorkspace?.path || '')
+  const curProjectLabel = curWsNorm ? deriveProjectGroupLabel({ worktreePath: curWsNorm }) : ''
+
+  const currentProjectThreads = useMemo(() => {
+    if (!curWsNorm) return []
+    return threads.filter((t: any) => {
+      const tp = normalizePathKey(t?.worktreePath)
+      if (tp && tp === curWsNorm) return true
+      return Boolean(curProjectLabel && deriveProjectGroupLabel(t).toLowerCase() === curProjectLabel.toLowerCase())
+    })
+  }, [threads, curWsNorm, curProjectLabel])
+
+  const groupedThreads = useMemo(() => {
+    const q = threadQuery.trim().toLowerCase()
+    const base = threadScope === 'project' && curWsNorm ? currentProjectThreads : threads
+    const filtered = q
+      ? base.filter((t: any) => {
+          const hay = [t.title, t.worktreeName, t.worktreePath, t.id, deriveProjectGroupLabel(t)]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+          return hay.includes(q)
+        })
+      : base
+
+    const groups = new Map<string, { label: string; isCurrent: boolean; items: any[] }>()
+    for (const t of filtered) {
+      const label = deriveProjectGroupLabel(t)
+      const tp = normalizePathKey(t?.worktreePath)
+      const isCurrent = Boolean(
+        curWsNorm &&
+          ((tp && tp === curWsNorm) || (curProjectLabel && label.toLowerCase() === curProjectLabel.toLowerCase()))
+      )
+      const key = label.toLowerCase()
+      let g = groups.get(key)
+      if (!g) {
+        g = { label, isCurrent, items: [] }
+        groups.set(key, g)
+      } else if (isCurrent) {
+        g.isCurrent = true
+      }
+      g.items.push(t)
+    }
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1
+      const aTs = Number(a.items[0]?.updatedAt || 0)
+      const bTs = Number(b.items[0]?.updatedAt || 0)
+      return bTs - aTs
+    })
+  }, [threads, currentProjectThreads, threadScope, threadQuery, curWsNorm, curProjectLabel])
   const activeJobsCount = (snap.activeJobs || []).length
   const ov = snap.overview || {}
   const attCount = Number(ov.attentionCount || 0)
@@ -149,7 +227,24 @@ export function TopBar({
               <Popover.Portal>
                 <Popover.Content className="fd-popover fd-thread-popover" align="start" sideOffset={6}>
                   <div className="fd-popover-head">
-                    <span>工单列表 ({threads.length})</span>
+                    <div className="fd-thread-scope-tabs" role="tablist" aria-label="工单项目筛选">
+                      <button
+                        type="button"
+                        className={`fd-thread-scope-btn${threadScope === 'all' ? ' is-active' : ''}`}
+                        onClick={() => setThreadScope('all')}
+                      >
+                        全部 ({threads.length})
+                      </button>
+                      {curWsNorm && (
+                        <button
+                          type="button"
+                          className={`fd-thread-scope-btn${threadScope === 'project' ? ' is-active' : ''}`}
+                          onClick={() => setThreadScope('project')}
+                        >
+                          本项目 ({currentProjectThreads.length})
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
                       className="fd-btn-ghost fd-btn-xs"
@@ -162,34 +257,63 @@ export function TopBar({
                       <span>新建</span>
                     </button>
                   </div>
+                  <div className="fd-thread-search-wrap">
+                    <Search size={12} className="fd-muted-icon" />
+                    <input
+                      type="text"
+                      className="fd-thread-search-input"
+                      placeholder="搜项目 / 分支 / 对话标题…"
+                      value={threadQuery}
+                      onChange={(e) => setThreadQuery(e.target.value)}
+                    />
+                  </div>
                   <div className="fd-thread-menu-list">
-                    {threads.map((t) => {
-                      const isCur = t.id === (activeThreadId || activeThread?.id)
-                      const isAtt = t.stage?.group === 'person'
-                      const isWork = t.running || t.stage?.group === 'working'
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          className={`fd-thread-menu-item${isCur ? ' is-active' : ''}`}
-                          onClick={() => {
-                            setThreadMenuOpen(false)
-                            onSelectThread(t.id)
-                          }}
-                        >
-                          <span
-                            className={`fd-live-dot ${isAtt ? 'tone-danger' : isWork ? 'tone-accent is-pulse' : 'tone-ok'}`}
-                          />
-                          <div className="fd-thread-menu-body">
-                            <div className="fd-thread-menu-title">{t.title || '新协作对话'}</div>
-                            <div className="fd-thread-menu-sub">
-                              <span>{t.worktreeName || '活跃工作区'}</span>
-                              <span className="tnum">{Math.ceil((t.messageCount || 0) / 2)} 轮</span>
-                            </div>
+                    {groupedThreads.length === 0 ? (
+                      <div className="fd-thread-menu-empty">
+                        {threadQuery ? '没有匹配的工单' : '当前项目暂无历史对话，点右上角「新建」即可开始'}
+                      </div>
+                    ) : (
+                      groupedThreads.map((grp) => (
+                        <div key={grp.label} className="fd-thread-group">
+                          <div className="fd-thread-group-head">
+                            <FolderGit2 size={11} />
+                            <span className="fd-thread-group-name">{grp.label}</span>
+                            {grp.isCurrent && <span className="fd-thread-group-cur">当前项目</span>}
+                            <span className="fd-thread-group-cnt tnum">{grp.items.length}</span>
                           </div>
-                        </button>
-                      )
-                    })}
+                          {grp.items.map((t) => {
+                            const isCur = t.id === (activeThreadId || activeThread?.id)
+                            const isAtt = t.stage?.group === 'person'
+                            const isWork = t.running || t.stage?.group === 'working'
+                            const rel = formatRelativeTime(t.updatedAt)
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                className={`fd-thread-menu-item${isCur ? ' is-active' : ''}`}
+                                onClick={() => {
+                                  setThreadMenuOpen(false)
+                                  onSelectThread(t.id)
+                                }}
+                              >
+                                <span
+                                  className={`fd-live-dot ${isAtt ? 'tone-danger' : isWork ? 'tone-accent is-pulse' : 'tone-ok'}`}
+                                />
+                                <div className="fd-thread-menu-body">
+                                  <div className="fd-thread-menu-title">{t.title || '新协作对话'}</div>
+                                  <div className="fd-thread-menu-sub">
+                                    <span className="fd-thread-menu-wt">{t.worktreeName || grp.label}</span>
+                                    <span className="tnum">
+                                      {Math.ceil((t.messageCount || 0) / 2)} 轮{rel ? ` · ${rel}` : ''}
+                                    </span>
+                                  </div>
+                                </div>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ))
+                    )}
                   </div>
                 </Popover.Content>
               </Popover.Portal>

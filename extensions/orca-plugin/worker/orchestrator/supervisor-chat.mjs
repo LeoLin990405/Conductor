@@ -1194,7 +1194,54 @@ export function createSupervisorChatManager({
     return threads[0]
   }
 
-  function getSnapshot(activeThreadId = null) {
+  function matchThreadToWorkspace(thread, { workspaceId = null, workspacePath = null } = {}) {
+    if (!thread) return false
+    const cleanId = String(workspaceId || '').trim()
+    const cleanPath = normalizeFsPath(workspacePath || '')
+    const sel = String(thread.worktreeSelector || '').trim()
+    const tPath = normalizeFsPath(thread.worktreePath || (sel.startsWith('path:') ? sel.slice(5) : ''))
+    if (cleanId && sel === `id:${cleanId}`) return true
+    if (cleanPath && tPath) {
+      if (tPath === cleanPath) return true
+    }
+    if (cleanId && sel.startsWith('id:')) {
+      const selId = sel.slice(3)
+      if (selId === cleanId || selId.endsWith(`::${cleanId}`) || cleanId.endsWith(`::${selId}`)) return true
+      if (cleanPath && selId.endsWith(`::${cleanPath}`)) return true
+    }
+    return false
+  }
+
+  function findThreadForWorkspace({ workspaceId = null, workspacePath = null } = {}) {
+    const cleanId = String(workspaceId || '').trim()
+    const cleanPath = normalizeFsPath(workspacePath || '')
+    if (!cleanId && !cleanPath) return null
+    const saSnap = superAgent?.getSnapshot?.() || { worktrees: [] }
+    for (const t of threads) {
+      syncThreadPinnedWorktree(t, saSnap)
+      if (matchThreadToWorkspace(t, { workspaceId: cleanId, workspacePath: cleanPath })) {
+        return t
+      }
+    }
+    // Secondary fallback: match by same repo/project root when user switched to another worktree of the same repo
+    if (cleanPath) {
+      const wtList = Array.isArray(saSnap?.worktrees) ? saSnap.worktrees : []
+      const targetWt = wtList.find((w) => normalizeFsPath(w?.path) === cleanPath || w?.id === cleanId) || null
+      const targetRepoKey = targetWt?.repoId || targetWt?.remoteRepoName || ''
+      if (targetRepoKey) {
+        for (const t of threads) {
+          const tPath = normalizeFsPath(t.worktreePath || '')
+          const tWt = wtList.find((w) => (tPath && normalizeFsPath(w?.path) === tPath) || t.worktreeSelector === `id:${w?.id}`)
+          if (tWt && ((targetWt?.repoId && tWt.repoId === targetWt.repoId) || (targetWt?.remoteRepoName && tWt.remoteRepoName === targetWt.remoteRepoName))) {
+            return t
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  function getSnapshot(activeThreadId = null, { preferredWorkspaceId = null, preferredWorktreePath = null } = {}) {
     syncExternalThreadsFromDisk({ notify: false })
     const saSnap = superAgent?.getSnapshot?.() || {
       roster: [],
@@ -1209,10 +1256,18 @@ export function createSupervisorChatManager({
     }
     if (anyPinMigrated) schedulePersist(400)
 
-    const current =
-      (activeThreadId ? threads.find((t) => t.id === activeThreadId) : null) ||
-      threads[0] ||
-      ensureDefaultThread()
+    let current = activeThreadId ? threads.find((t) => t.id === activeThreadId) : null
+    if (!current && !activeThreadId) {
+      const focused = typeof getFocusedWorkspace === 'function' ? getFocusedWorkspace() : null
+      const prefId = preferredWorkspaceId || focused?.workspaceId || null
+      const prefPath = preferredWorktreePath || focused?.path || null
+      if (prefId || prefPath) {
+        current = findThreadForWorkspace({ workspaceId: prefId, workspacePath: prefPath })
+      }
+    }
+    if (!current) {
+      current = threads[0] || ensureDefaultThread()
+    }
     const memMeta = current?.id ? statThreadMemoryFile(current.id, threadsBaseDir) : { path: '', bytes: 0 }
     if (current?.id) {
       backfillThreadEventsIfNeeded(current, threadsBaseDir)
@@ -4335,6 +4390,7 @@ export function createSupervisorChatManager({
     saveToMemfw,
     listCrossAppConversations,
     handoffFromMemfw,
+    findThreadForWorkspace,
     syncExternalThreadsFromDisk,
     stop
   }

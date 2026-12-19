@@ -122,7 +122,9 @@ export default function App() {
     }
   }, [refreshAll])
 
-  const openWorkbench = async (opts: { threadId?: string | null; newThread?: boolean } | string | null = null) => {
+  const openWorkbench = async (
+    opts: { threadId?: string | null; worktreePath?: string | null; newThread?: boolean } | string | null = null
+  ) => {
     const payload =
       typeof opts === 'string'
         ? { threadId: opts }
@@ -275,13 +277,27 @@ export default function App() {
                     <span className="sp-sec-title tone-danger">
                       <AlertCircle size={12} /> 需你处理 ({attentionThreads.length})
                     </span>
-                    <button type="button" className="sp-link" onClick={() => openWorkbench(attentionThreads[0]?.id || null)}>
+                    <button
+                      type="button"
+                      className="sp-link"
+                      onClick={() =>
+                        openWorkbench({
+                          threadId: attentionThreads[0]?.id || null,
+                          worktreePath: attentionThreads[0]?.worktreePath || null
+                        })
+                      }
+                    >
                       大屏处理 <ArrowUpRight size={11} />
                     </button>
                   </div>
                   <div className="sp-list">
                     {attentionThreads.slice(0, 4).map((t: any) => (
-                      <button key={t.id} type="button" className="sp-row is-danger" onClick={() => openWorkbench(t.id)}>
+                      <button
+                        key={t.id}
+                        type="button"
+                        className="sp-row is-danger"
+                        onClick={() => openWorkbench({ threadId: t.id, worktreePath: t.worktreePath || null })}
+                      >
                         <div className="sp-row-top">
                           <span className="sp-row-title">{t.title || '待决工单'}</span>
                           <span className="sp-chip tone-danger">{t.stage?.label || '待处理'}</span>
@@ -347,7 +363,12 @@ export default function App() {
                 ) : (
                   <div className="sp-list">
                     {threads.slice(0, 8).map((t: any) => (
-                      <button key={t.id} type="button" className="sp-row" onClick={() => openWorkbench(t.id)}>
+                      <button
+                        key={t.id}
+                        type="button"
+                        className="sp-row"
+                        onClick={() => openWorkbench({ threadId: t.id, worktreePath: t.worktreePath || null })}
+                      >
                         <div className="sp-row-top">
                           <span
                             className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : 'tone-ok'}`}
