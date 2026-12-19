@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+/**
+ * bin/sa-ctl — External CLI client for Orca's live `local.conductor` Super-Agent worker.
+ *
+ * Talks over the private `0o600` Unix domain socket (`~/.conductor/supervisor-control.sock`)
+ * so externally launched sessions stream directly into Orca Desktop UI in real time.
+ *
+ * Usage:
+ *   sa-ctl ping
+ *   sa-ctl threads [--json]
+ *   sa-ctl snapshot [threadId] [--refresh]
+ *   sa-ctl new [--worktree <path|id:...|active>] [--brain <id>] [--async|--sync]
+ *   sa-ctl send --text "<prompt>" [--worktree <path|id:...|active>] [--thread <id>] [--new] [--title "<t>"] [--brain <id>] [--async] [--wait] [--timeout <sec>]
+ *   sa-ctl confirm <threadId> [--remember]
+ *   sa-ctl reject <threadId> [--reason "<text>"]
+ *   sa-ctl answer <threadId> --text "<answer>" [--save-memfw]
+ *   sa-ctl cancel <threadId>
+ */
+
+import path from 'node:path'
+import {
+  DEFAULT_CONTROL_SOCKET_PATH,
+  callSupervisorControlSocket
+} from '../worker/orchestrator/control-socket.mjs'
+
+function parseArgs(argv) {
+  const positionals = []
+  const flags = {}
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]
+    if (!token.startsWith('--')) {
+      positionals.push(token)
+      continue
+    }
+    const eq = token.indexOf('=')
+    if (eq !== -1) {
+      flags[token.slice(2, eq)] = token.slice(eq + 1)
+      continue
+    }
+    const key = token.slice(2)
+    const next = argv[i + 1]
+    if (next !== undefined && !next.startsWith('--')) {
+      flags[key] = next
+      i += 1
+    } else {
+      flags[key] = true
+    }
+  }
+  return { command: positionals[0] || 'help', positionals: positionals.slice(1), flags }
+}
+
+function normalizeWorktreeSelector(raw) {
+  if (!raw || typeof raw !== 'string') return undefined
+  const clean = raw.trim()
+  if (!clean) return undefined
+  if (clean === 'active' || clean === 'current' || clean.startsWith('path:') || clean.startsWith('id:')) {
+    return clean
+  }
+  return `path:${path.resolve(clean)}`
+}
+
+function printHelp() {
+  console.log(`sa-ctl — Control Orca Desktop's live Super-Agent worker via Unix socket
+
+Usage:
+  sa-ctl ping [--socket <path>]
+  sa-ctl threads [--json]
+  sa-ctl snapshot [threadId] [--refresh]
+  sa-ctl new [--worktree <path|id:...|active>] [--brain <id>] [--async|--sync]
+  sa-ctl send --text "<prompt>" [--worktree <path|id:...|active>] [--thread <id>] [--new] [--title "<t>"] [--brain <id>] [--async] [--wait] [--timeout <sec>]
+  sa-ctl confirm <threadId> [--remember]
+  sa-ctl reject <threadId> [--reason "<text>"]
+  sa-ctl answer <threadId> --text "<answer>" [--save-memfw]
+  sa-ctl cancel <threadId>
+
+Options:
+  --socket <path>   Override Unix socket (default: ${DEFAULT_CONTROL_SOCKET_PATH})
+  --json            Force raw JSON output
+`)
+}
+
+function isThreadIdle(snap, threadId, messageId) {
+  if (!snap || typeof snap !== 'object') return false
+  const runningIds = Array.isArray(snap.runningThreadIds) ? snap.runningThreadIds : []
+  if (runningIds.includes(threadId)) return false
+  const activeJobs = Array.isArray(snap.activeJobs) ? snap.activeJobs : []
+  if (activeJobs.some((j) => j && j.threadId === threadId && j.status === 'running')) return false
+  if (messageId) {
+    const msgs = Array.isArray(snap.activeThread?.messages) ? snap.activeThread.messages : []
+    const target = msgs.find((m) => m && m.id === messageId)
+    if (target && (target.status === 'running' || target.status === 'queued')) return false
+  }
+  return true
+}
+
+async function main() {
+  const { command, positionals, flags } = parseArgs(process.argv.slice(2))
+  if (command === 'help' || command === '--help' || command === '-h' || flags.help) {
+    printHelp()
+    process.exit(0)
+  }
+
+  const socketPath =
+    (typeof flags.socket === 'string' && flags.socket.trim()) ||
+    process.env.CONDUCTOR_CONTROL_SOCKET ||
+    DEFAULT_CONTROL_SOCKET_PATH
+  const rpcTimeoutMs = Math.max(2000, Number(flags['rpc-timeout'] || 30) * 1000)
+
+  const invoke = async (method, params = {}) => {
+    const res = await callSupervisorControlSocket({ socketPath, method, params, timeoutMs: rpcTimeoutMs })
+    if (!res.ok) {
+      const code = res.error?.code || 'ERROR'
+      const msg = res.error?.message || 'Control socket call failed'
+      console.error(`[sa-ctl] ${code}: ${msg}`)
+      process.exit(1)
+    }
+    return res.result
+  }
+
+  if (command === 'ping') {
+    const result = await invoke('ping')
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+
+  if (command === 'threads') {
+    const result = await invoke('listThreads')
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2))
+      return
+    }
+    const list = Array.isArray(result.threads) ? result.threads : []
+    const runningSet = new Set(Array.isArray(result.runningThreadIds) ? result.runningThreadIds : [])
+    console.log(`Threads (${list.length}) · running=${runningSet.size} · active=${result.activeThreadId || '-'}`)
+    for (const t of list) {
+      const state = runningSet.has(t.id) ? 'RUNNING' : t.stage?.code || 'idle'
+      const wt = t.worktreeName || t.worktreePath || t.worktreeSelector || 'active'
+      console.log(`  ${t.id}  [${state}]  ${wt}  —  ${t.title || '(untitled)'}`)
+    }
+    return
+  }
+
+  if (command === 'snapshot') {
+    const threadId = positionals[0] || (typeof flags.thread === 'string' ? flags.thread : null)
+    const result = await invoke('snapshot', { threadId, refresh: Boolean(flags.refresh) })
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+
+  if (command === 'new') {
+    const asyncWorkers = flags.sync ? false : flags.async ? true : undefined
+    const result = await invoke('newThread', {
+      worktreeSelector: normalizeWorktreeSelector(flags.worktree) || 'active',
+      brainId: typeof flags.brain === 'string' ? flags.brain : undefined,
+      targetHost: typeof flags.host === 'string' ? flags.host : undefined,
+      ...(asyncWorkers !== undefined ? { asyncWorkers } : {})
+    })
+    console.log(JSON.stringify({ ok: result.ok, threadId: result.threadId, thread: result.thread }, null, 2))
+    return
+  }
+
+  if (command === 'send') {
+    const text = typeof flags.text === 'string' ? flags.text : positionals.join(' ')
+    if (!text.trim()) {
+      console.error('[sa-ctl] Missing --text "<prompt>"')
+      process.exit(2)
+    }
+    const asyncWorkers = flags.sync ? false : flags.async ? true : undefined
+    const sent = await invoke('send', {
+      threadId: typeof flags.thread === 'string' ? flags.thread : null,
+      text,
+      title: typeof flags.title === 'string' ? flags.title : undefined,
+      worktreeSelector: normalizeWorktreeSelector(flags.worktree),
+      brainId: typeof flags.brain === 'string' ? flags.brain : undefined,
+      targetHost: typeof flags.host === 'string' ? flags.host : undefined,
+      newThread: Boolean(flags.new),
+      ...(asyncWorkers !== undefined ? { asyncWorkers } : {})
+    })
+
+    if (!flags.wait) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: sent.ok,
+            threadId: sent.threadId,
+            messageId: sent.messageId
+          },
+          null,
+          2
+        )
+      )
+      return
+    }
+
+    const waitDeadline = Date.now() + Math.max(5, Number(flags.timeout || 600)) * 1000
+    let lastSnap = sent.snapshot
+    while (Date.now() < waitDeadline) {
+      if (isThreadIdle(lastSnap, sent.threadId, sent.messageId)) break
+      await new Promise((r) => setTimeout(r, 1000))
+      lastSnap = await invoke('snapshot', { threadId: sent.threadId })
+    }
+    const msgs = Array.isArray(lastSnap?.activeThread?.messages) ? lastSnap.activeThread.messages : []
+    const finalMsg = msgs.find((m) => m && m.id === sent.messageId) || msgs[msgs.length - 1] || null
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          threadId: sent.threadId,
+          messageId: sent.messageId,
+          idle: isThreadIdle(lastSnap, sent.threadId, sent.messageId),
+          status: finalMsg?.status || null,
+          content: finalMsg?.content || '',
+          error: finalMsg?.error || null
+        },
+        null,
+        2
+      )
+    )
+    return
+  }
+
+  if (command === 'confirm') {
+    const threadId = positionals[0] || (typeof flags.thread === 'string' ? flags.thread : null)
+    const result = await invoke('confirmDispatch', {
+      threadId,
+      rememberRole: Boolean(flags.remember)
+    })
+    console.log(JSON.stringify({ ok: result.ok, threadId: result.threadId || threadId }, null, 2))
+    return
+  }
+
+  if (command === 'reject') {
+    const threadId = positionals[0] || (typeof flags.thread === 'string' ? flags.thread : null)
+    const result = await invoke('rejectDispatch', {
+      threadId,
+      reason: typeof flags.reason === 'string' ? flags.reason : ''
+    })
+    console.log(JSON.stringify({ ok: result.ok, threadId: result.threadId || threadId }, null, 2))
+    return
+  }
+
+  if (command === 'answer') {
+    const threadId = positionals[0] || (typeof flags.thread === 'string' ? flags.thread : null)
+    const answer = typeof flags.text === 'string' ? flags.text : positionals.slice(1).join(' ')
+    const result = await invoke('answerAttention', {
+      threadId,
+      answer,
+      saveToMemfw: Boolean(flags['save-memfw'])
+    })
+    console.log(JSON.stringify({ ok: result.ok, threadId: result.threadId || threadId }, null, 2))
+    return
+  }
+
+  if (command === 'cancel') {
+    const threadId = positionals[0] || (typeof flags.thread === 'string' ? flags.thread : '')
+    const result = await invoke('cancel', { threadId })
+    console.log(JSON.stringify({ ok: result.ok, threadId }, null, 2))
+    return
+  }
+
+  console.error(`[sa-ctl] Unknown command: ${command}`)
+  printHelp()
+  process.exit(2)
+}
+
+main().catch((err) => {
+  console.error(`[sa-ctl] Fatal: ${err?.message || err}`)
+  process.exit(1)
+})

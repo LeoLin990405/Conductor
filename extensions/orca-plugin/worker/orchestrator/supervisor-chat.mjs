@@ -223,7 +223,8 @@ export function createSupervisorChatManager({
   decisionRunner = runDecisionModel,
   decisionProber = probeDecisionEndpoint,
   deepseekUrl = DEFAULT_BRIDGE_BASE,
-  asyncWorkers = false
+  asyncWorkers = false,
+  externalSyncIntervalMs = 2000
 } = {}) {
   const isolatedStoreDir =
     storePath && storePath !== DEFAULT_THREADS_PATH ? path.dirname(storePath) : null
@@ -261,7 +262,20 @@ export function createSupervisorChatManager({
     listConversations: memfwBridge?.listConversations || listMemfwConversations,
     getHandoff: memfwBridge?.getHandoff || getMemfwHandoff
   }
+  function statStoreMtimeMs(filePath) {
+    if (!filePath) return 0
+    try {
+      const st = fs.statSync(filePath)
+      return Number(st.mtimeMs || 0)
+    } catch {
+      return 0
+    }
+  }
+
   let threads = loadThreadsSync(storePath)
+  let lastStoreMtimeMs = statStoreMtimeMs(storePath)
+  let syncingFromDisk = false
+  const deletedThreadAt = new Map() // threadId -> deleted timestamp (prevents stale disk resurrection)
   for (const th of threads) {
     backfillThreadEventsIfNeeded(th, threadsBaseDir)
   }
@@ -423,6 +437,84 @@ export function createSupervisorChatManager({
     }
   }
 
+  function getLocallyBusyThreadIds() {
+    const busy = new Set([...activeAborts.keys(), ...threadTurnChains.keys(), ...pendingDispatches.keys()])
+    for (const job of activeJobs.values()) {
+      if (job.status === 'running' && job.threadId) {
+        busy.add(job.threadId)
+      }
+    }
+    return busy
+  }
+
+  function syncExternalThreadsFromDisk({ notify = true } = {}) {
+    if (stopped || syncingFromDisk || !storePath) {
+      return { synced: false, added: 0, updated: 0 }
+    }
+    const diskMtime = statStoreMtimeMs(storePath)
+    if (!diskMtime || diskMtime <= lastStoreMtimeMs) {
+      return { synced: false, added: 0, updated: 0 }
+    }
+    syncingFromDisk = true
+    let added = 0
+    let updated = 0
+    try {
+      const diskThreads = loadThreadsSync(storePath)
+      lastStoreMtimeMs = diskMtime
+      if (!Array.isArray(diskThreads) || diskThreads.length === 0) {
+        return { synced: false, added: 0, updated: 0 }
+      }
+      const busyIds = getLocallyBusyThreadIds()
+      const now = Date.now()
+      for (const [tid, ts] of deletedThreadAt.entries()) {
+        if (now - ts > 60_000) deletedThreadAt.delete(tid)
+      }
+      for (const dt of diskThreads) {
+        if (!dt?.id || busyIds.has(dt.id)) continue
+        const delTs = deletedThreadAt.get(dt.id)
+        if (delTs && Number(dt.updatedAt || 0) <= delTs) continue
+        const idx = threads.findIndex((t) => t.id === dt.id)
+        if (idx === -1) {
+          threads.push(dt)
+          backfillThreadEventsIfNeeded(dt, threadsBaseDir)
+          added += 1
+        } else {
+          const local = threads[idx]
+          const diskUp = Number(dt.updatedAt || 0)
+          const localUp = Number(local?.updatedAt || 0)
+          const diskMsgs = Array.isArray(dt.messages) ? dt.messages.length : 0
+          const localMsgs = Array.isArray(local?.messages) ? local.messages.length : 0
+          if (diskUp > localUp || (diskMsgs > localMsgs && diskUp >= localUp)) {
+            threads[idx] = dt
+            backfillThreadEventsIfNeeded(dt, threadsBaseDir)
+            updated += 1
+          }
+        }
+      }
+      if (added > 0 || updated > 0) {
+        threads.sort((a, b) => Number(b?.updatedAt || b?.createdAt || 0) - Number(a?.updatedAt || a?.createdAt || 0))
+        if (threads.length > MAX_PERSISTED_THREADS) {
+          const kept = []
+          for (const t of threads) {
+            if (kept.length < MAX_PERSISTED_THREADS || busyIds.has(t.id)) {
+              kept.push(t)
+            }
+          }
+          threads = kept
+        }
+      }
+    } catch {
+      // fail-open on partial/concurrent external read
+      return { synced: false, added: 0, updated: 0 }
+    } finally {
+      syncingFromDisk = false
+    }
+    if ((added > 0 || updated > 0) && notify) {
+      emitSnapshot()
+    }
+    return { synced: added > 0 || updated > 0, added, updated }
+  }
+
   function flushPersist() {
     if (persistTimer) {
       clearTimeout(persistTimer)
@@ -430,8 +522,11 @@ export function createSupervisorChatManager({
     }
     if (!persistDirty) return
     persistDirty = false
+    // Pull in any non-running external disk threads BEFORE saving so we never clobber them
+    syncExternalThreadsFromDisk({ notify: false })
     try {
       saveThreadsSync(threads, storePath)
+      lastStoreMtimeMs = statStoreMtimeMs(storePath)
     } catch {
       // ignore disk errors
     }
@@ -473,6 +568,13 @@ export function createSupervisorChatManager({
   }
 
   let stopped = false
+  let externalSyncTimer = null
+  if (Number(externalSyncIntervalMs) > 0 && storePath) {
+    externalSyncTimer = setInterval(() => {
+      if (!stopped) syncExternalThreadsFromDisk({ notify: true })
+    }, Math.max(250, Number(externalSyncIntervalMs)))
+    externalSyncTimer.unref?.()
+  }
 
   function triggerAsyncJobWakeup(job, res) {
     if (stopped || !job || job.status === 'cancelled') return
@@ -1093,6 +1195,7 @@ export function createSupervisorChatManager({
   }
 
   function getSnapshot(activeThreadId = null) {
+    syncExternalThreadsFromDisk({ notify: false })
     const saSnap = superAgent?.getSnapshot?.() || {
       roster: [],
       worktrees: [],
@@ -4130,6 +4233,7 @@ export function createSupervisorChatManager({
   }
 
   function deleteThread(threadId) {
+    if (threadId) deletedThreadAt.set(threadId, Date.now())
     pendingDispatches.delete(threadId)
     activeExtenders.delete(threadId)
     consecutiveWakeupsByThread.delete(threadId)
@@ -4169,6 +4273,10 @@ export function createSupervisorChatManager({
 
   function stop() {
     stopped = true
+    if (externalSyncTimer) {
+      clearInterval(externalSyncTimer)
+      externalSyncTimer = null
+    }
     for (const ac of activeAborts.values()) {
       try {
         ac.abort()
@@ -4227,6 +4335,7 @@ export function createSupervisorChatManager({
     saveToMemfw,
     listCrossAppConversations,
     handoffFromMemfw,
+    syncExternalThreadsFromDisk,
     stop
   }
 }

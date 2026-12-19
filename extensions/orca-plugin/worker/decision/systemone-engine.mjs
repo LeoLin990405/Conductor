@@ -1201,7 +1201,7 @@ export async function evaluateResponseGrounding({
   thresholds = null,
   executionFacts = [],
   draftReply = '',
-  timeoutMs = 6000,
+  timeoutMs = 10000,
   fetchImpl = globalThis.fetch,
   env = process.env
 } = {}) {

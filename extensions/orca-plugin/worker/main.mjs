@@ -35,6 +35,10 @@ import {
   okfBundleDirFor,
   stageOkfToMemfwCandidates
 } from './knowledge/index.mjs'
+import {
+  DEFAULT_CONTROL_SOCKET_PATH,
+  startSupervisorControlSocket
+} from './orchestrator/control-socket.mjs'
 import { createSuperAgentManager } from './orchestrator/super-agent.mjs'
 import { createSupervisorChatManager, slimSnapshotForTransport } from './orchestrator/supervisor-chat.mjs'
 import {
@@ -758,6 +762,148 @@ export function createWorkerRuntime(orca, options = {}) {
       ? path.join(path.dirname(options.supervisorThreadsPath), 'handoff-inbox')
       : path.join(os.homedir(), '.conductor', 'handoff-inbox'))
   let handoffInboxTimer = null
+  let controlSocketServer = null
+  const resolvedControlSocketPath =
+    options.controlSocketPath === false
+      ? null
+      : typeof options.controlSocketPath === 'string' && options.controlSocketPath.trim()
+        ? options.controlSocketPath.trim()
+        : options.disablePoller
+          ? null
+          : DEFAULT_CONTROL_SOCKET_PATH
+
+  const buildControlSocketHandlers = () => ({
+    ping: async () => {
+      const snap = supervisorChat.getSnapshot()
+      return {
+        ok: true,
+        pid: process.pid,
+        version: state.version,
+        socketPath: resolvedControlSocketPath,
+        startedAt: controlSocketServer?.startedAt || null,
+        threadsCount: Array.isArray(snap?.threads) ? snap.threads.length : 0,
+        runningThreadIds: Array.isArray(snap?.runningThreadIds) ? snap.runningThreadIds : []
+      }
+    },
+    listThreads: async () => {
+      const snap = supervisorChat.getSnapshot()
+      return {
+        ok: true,
+        activeThreadId: snap?.activeThread?.id || snap?.activeThreadId || null,
+        runningThreadIds: Array.isArray(snap?.runningThreadIds) ? snap.runningThreadIds : [],
+        overview: snap?.overview || {},
+        threads: Array.isArray(snap?.threads) ? snap.threads : []
+      }
+    },
+    snapshot: async (params) => {
+      if (params?.refresh) {
+        await refreshOrcaContext().catch(() => {})
+        await superAgent.refreshEnvironment(true).catch(() => {})
+      }
+      return supervisorChat.getSnapshot(params?.threadId || null)
+    },
+    newThread: async (params) => {
+      await refreshOrcaContext().catch(() => {})
+      const thread = supervisorChat.makeNewThread({
+        worktreeSelector: params?.worktreeSelector || 'active',
+        brainId: params?.brainId || 'deepseek-flash',
+        targetHost: params?.targetHost || null
+      })
+      if (typeof params?.asyncWorkers === 'boolean' || typeof params?.autoContinueOnWakeup === 'boolean') {
+        supervisorChat.setThreadPrefs({
+          threadId: thread.id,
+          asyncWorkers: typeof params?.asyncWorkers === 'boolean' ? params.asyncWorkers : undefined,
+          autoContinueOnWakeup:
+            typeof params?.autoContinueOnWakeup === 'boolean' ? params.autoContinueOnWakeup : undefined
+        })
+      }
+      const snap = supervisorChat.getSnapshot(thread.id)
+      safePanelPost('supervisor:update', snap)
+      return { ok: true, threadId: thread.id, thread, snapshot: snap }
+    },
+    send: async (params) => {
+      await refreshOrcaContext().catch(() => {})
+      let targetThreadId = params?.threadId || null
+      const wantsNew = Boolean(params?.newThread)
+      if ((typeof params?.asyncWorkers === 'boolean' || typeof params?.autoContinueOnWakeup === 'boolean') && wantsNew) {
+        const created = supervisorChat.makeNewThread({
+          worktreeSelector: params?.worktreeSelector || 'active',
+          brainId: params?.brainId || 'deepseek-flash',
+          targetHost: params?.targetHost || null
+        })
+        supervisorChat.setThreadPrefs({
+          threadId: created.id,
+          asyncWorkers: typeof params?.asyncWorkers === 'boolean' ? params.asyncWorkers : undefined,
+          autoContinueOnWakeup:
+            typeof params?.autoContinueOnWakeup === 'boolean' ? params.autoContinueOnWakeup : undefined
+        })
+        targetThreadId = created.id
+      }
+      const res = await supervisorChat.sendMessage({
+        threadId: targetThreadId,
+        text: params?.text || '',
+        title: typeof params?.title === 'string' ? params.title : null,
+        worktreeSelector: params?.worktreeSelector || null,
+        brainId: params?.brainId || null,
+        targetHost: params?.targetHost || null,
+        newThread: wantsNew && !targetThreadId
+      })
+      if (res?.threadId && (typeof params?.asyncWorkers === 'boolean' || typeof params?.autoContinueOnWakeup === 'boolean') && !wantsNew) {
+        supervisorChat.setThreadPrefs({
+          threadId: res.threadId,
+          asyncWorkers: typeof params?.asyncWorkers === 'boolean' ? params.asyncWorkers : undefined,
+          autoContinueOnWakeup:
+            typeof params?.autoContinueOnWakeup === 'boolean' ? params.autoContinueOnWakeup : undefined
+        })
+      }
+      const snap = res?.snapshot || supervisorChat.getSnapshot(res?.threadId || targetThreadId)
+      safePanelPost('supervisor:update', snap)
+      return res
+    },
+    confirmDispatch: async (params) => {
+      const res = await supervisorChat.confirmDispatch({
+        threadId: params?.threadId || null,
+        items: Array.isArray(params?.items) ? params.items : [],
+        rememberRole: Boolean(params?.rememberRole)
+      })
+      safePanelPost('supervisor:update', res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    },
+    rejectDispatch: async (params) => {
+      const res = await supervisorChat.rejectDispatch({
+        threadId: params?.threadId || null,
+        reason: params?.reason || ''
+      })
+      safePanelPost('supervisor:update', res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    },
+    answerAttention: async (params) => {
+      const res = await supervisorChat.answerAttention({
+        threadId: params?.threadId || null,
+        answer: params?.answer || '',
+        brainId: params?.brainId || null,
+        targetHost: params?.targetHost || null,
+        saveToMemfw: Boolean(params?.saveToMemfw)
+      })
+      safePanelPost('supervisor:update', res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    },
+    cancel: async (params) => {
+      const res = supervisorChat.cancelTurn(params?.threadId || '')
+      safePanelPost('supervisor:update', res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    },
+    setThreadPrefs: async (params) => {
+      const res = supervisorChat.setThreadPrefs({
+        threadId: params?.threadId || null,
+        asyncWorkers: typeof params?.asyncWorkers === 'boolean' ? params.asyncWorkers : undefined,
+        autoContinueOnWakeup:
+          typeof params?.autoContinueOnWakeup === 'boolean' ? params.autoContinueOnWakeup : undefined
+      })
+      safePanelPost('supervisor:update', res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    }
+  })
   let drainingHandoffInbox = false
 
   const MAX_HANDOFF_FILE_BYTES = 256 * 1024
@@ -1659,12 +1805,28 @@ export function createWorkerRuntime(orca, options = {}) {
       handoffInboxTimer = setInterval(() => void drainHandoffInbox(), 3000)
       handoffInboxTimer.unref?.()
     }
+    if (resolvedControlSocketPath) {
+      try {
+        controlSocketServer = await startSupervisorControlSocket({
+          socketPath: resolvedControlSocketPath,
+          handlers: buildControlSocketHandlers()
+        })
+      } catch {
+        // fail-open: never block Orca worker activation if socket bind fails
+        controlSocketServer = null
+      }
+    }
     syncSuperStatus(superAgent.getSnapshot(), autoScheduler.getSnapshot())
     await updateStatusBar()
   }
 
   const stop = async () => {
     disposed = true
+    if (controlSocketServer) {
+      const srv = controlSocketServer
+      controlSocketServer = null
+      await srv.close().catch(() => {})
+    }
     if (handoffInboxTimer) {
       clearInterval(handoffInboxTimer)
       handoffInboxTimer = null
