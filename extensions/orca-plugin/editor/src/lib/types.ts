@@ -283,6 +283,7 @@ export interface ThreadJob {
   idleSec?: number | null
   idleMs?: number
   activityState?: string
+  livenessLabel?: string | null
   procCount?: number
   progressTail?: string
   changedFileCount?: number

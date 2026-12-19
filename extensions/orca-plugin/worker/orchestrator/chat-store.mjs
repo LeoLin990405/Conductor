@@ -674,6 +674,9 @@ export function saveThreadsSync(threads, storePath = DEFAULT_THREADS_PATH) {
 
 export function serializeJobSummary(job) {
   const p = job.pill || {}
+  const failedOver = Boolean(
+    p.failoverNote || (job.act?._resolvedAgent && p.agentId && p.agentId !== job.act._resolvedAgent)
+  )
   return {
     jobId: job.id,
     threadId: job.threadId,
@@ -684,7 +687,7 @@ export function serializeJobSummary(job) {
     agentId: p.agentId || 'sa-worker',
     agentLabel: p.agentLabel || p.agentId || 'sa-worker',
     vendor: p.vendor || '',
-    modelUsed: p.modelUsed || job.act?._resolvedModel || null,
+    modelUsed: p.modelUsed || (failedOver ? null : job.act?._resolvedModel || null),
     modelProvider: p.modelProvider || null,
     modelSource: p.modelSource || null,
     execMode: p.execMode || null,
@@ -697,6 +700,7 @@ export function serializeJobSummary(job) {
     idleSec: p.idleSec || null,
     idleMs: Number(p.idleMs || 0),
     activityState: p.activityState || 'active',
+    livenessLabel: p.livenessLabel || null,
     procCount: Number(p.procCount || 1),
     progressTail: String(p.progressTail || '').slice(-220),
     changedFileCount: Array.isArray(p.changedFiles) ? p.changedFiles.length : 0,

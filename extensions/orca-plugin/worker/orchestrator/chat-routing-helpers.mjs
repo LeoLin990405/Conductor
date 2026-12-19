@@ -637,9 +637,18 @@ export function applyApprovedDispatchOverrides({
     const baseItem = (approvalItems || [])[idx]
     const ov = overridesByIdx.get(idx)
     if (!baseItem?.isWorker) return act
+    const nextAgentId = ov?.agentId !== undefined ? String(ov.agentId || 'auto').trim() : baseItem.agentId
+    const agentChanged = Boolean(nextAgentId && baseItem.agentId && nextAgentId !== baseItem.agentId)
+    // Never carry over the previous vendor's model ID when switching to a different agent unless explicitly supplied
+    const nextModel =
+      ov?.model !== undefined
+        ? String(ov.model || '').trim()
+        : agentChanged
+          ? ''
+          : baseItem.model
     const chosen = {
-      agentId: ov?.agentId !== undefined ? String(ov.agentId || 'auto').trim() : baseItem.agentId,
-      model: ov?.model !== undefined ? String(ov.model || '').trim() : baseItem.model,
+      agentId: nextAgentId,
+      model: nextModel,
       mode: ov?.mode !== undefined ? String(ov.mode || 'auto').trim() : baseItem.mode,
       effort: ov?.effort !== undefined ? String(ov.effort || 'auto').trim() : baseItem.effort,
       context: ov?.context !== undefined ? String(ov.context || 'auto').trim() : baseItem.context
@@ -968,4 +977,158 @@ export function buildGroundingExecutionFacts(
     for (const s of siblings.reverse()) out.push(s)
   }
   return out
+}
+
+/**
+ * Sequential intra-batch worker evaluation with automatic multi-vendor spread (Conductor v10.0).
+ *
+ * Solves two production defects simultaneously:
+ *   1. Eliminates N-way concurrent stampede timeouts against single-instance local 8B Decision Models.
+ *   2. Automatically spreads multi-worker `/swarm` fan-outs across distinct vendors (`batchUsedVendors`)
+ *      whenever the user did not pin an explicit agent, falling back cleanly once unique vendors exhaust.
+ */
+export async function evaluateBatchDispatchActions({
+  bashActions = [],
+  parsedSpecs = [],
+  userText = '',
+  repoKey = '',
+  worktreePath = '',
+  roster = [],
+  livePolicy = {},
+  learningMode = 'prefill',
+  expEntries = [],
+  memfwHints = [],
+  threadRecentVendors = [],
+  assistantMsg = null,
+  experiencePath,
+  playbookPath,
+  decisionRunner,
+  extractTaskFeaturesFn,
+  recommendForRoleFn,
+  resolveEffectiveModelLabelFn,
+  getActiveInfraCooldownsFn,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const results = []
+  const batchUsedVendors = []
+  const rollingRecentVendors = Array.isArray(threadRecentVendors) ? [...threadRecentVendors] : []
+  const isParallelFanOut = bashActions.length >= 2
+
+  for (let idx = 0; idx < bashActions.length; idx += 1) {
+    const act = bashActions[idx]
+    const spec = parsedSpecs[idx]
+    if (!spec) {
+      results.push(null)
+      continue
+    }
+
+    const features = extractTaskFeaturesFn({
+      prompt: userText || '',
+      stepPrompt: `${act.label || ''} ${spec.briefPreview || ''}`.trim(),
+      effort: spec.effort || '',
+      role: spec.role,
+      repo: repoKey,
+      worktreePath
+    })
+
+    const baseExcludeVendors = [
+      ...(spec.excludeVendor ? [spec.excludeVendor] : []),
+      ...(spec.role === 'review' && assistantMsg?._lastImplementVendor ? [assistantMsg._lastImplementVendor] : [])
+    ]
+
+    // Auto-spread parallel fan-out across distinct vendors when agent is `auto` and remaining distinct vendors exist
+    let excludeVendors = [...baseExcludeVendors]
+    const isAutoAgent = !spec.agent || spec.agent === 'auto'
+    if (isParallelFanOut && isAutoAgent && batchUsedVendors.length > 0) {
+      const candidateExclude = Array.from(new Set([...baseExcludeVendors, ...batchUsedVendors]))
+      const remainingDistinct = (roster || []).filter((a) => {
+        if (!a?.available || a.id === 'manus-research') return false
+        const v = String(a.vendor || '').trim().toLowerCase()
+        if (!v) return false
+        const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : 65
+        if (rem <= 5) return false
+        return !candidateExclude.some((ex) => String(ex || '').trim().toLowerCase() === v)
+      })
+      if (remainingDistinct.length > 0) {
+        excludeVendors = candidateExclude
+      }
+    }
+
+    const learnedRec = recommendForRoleFn({
+      role: spec.role,
+      repo: repoKey,
+      roster: (roster || []).filter(
+        (a) => !excludeVendors.some((v) => String(v).toLowerCase() === String(a?.vendor || '').toLowerCase())
+      ),
+      ledger: expEntries,
+      trustedOnly: learningMode === 'auto_trusted',
+      ledgerPath: experiencePath,
+      playbookPath
+    })
+
+    const decision = await decisionRunner({
+      backend: livePolicy.decisionBackend || 'local-bandit',
+      endpoint: livePolicy.decisionEndpoint || '',
+      model: livePolicy.decisionModel || undefined,
+      confidenceThreshold: livePolicy.decisionConfidenceThreshold,
+      role: spec.role,
+      repo: repoKey,
+      features,
+      roster,
+      entries: expEntries,
+      trustedRule: learnedRec?.status === 'trusted' ? learnedRec : null,
+      memfwHints,
+      excludeVendors,
+      recentVendors: rollingRecentVendors.slice(-6),
+      recentInfraFailures: typeof getActiveInfraCooldownsFn === 'function' ? getActiveInfraCooldownsFn() : {},
+      fetchImpl
+    })
+
+    const unified = resolveUnifiedWorkerDispatch({
+      spec,
+      userText,
+      roster,
+      livePolicy,
+      learnedRec,
+      decision,
+      learningMode,
+      pairedReviewer: assistantMsg?._pairedReviewer || null,
+      excludeVendors
+    })
+
+    const teamAssembly = assembleFuguTeam({
+      role: spec.role,
+      implementerAgent: unified.agent,
+      roster,
+      policy: livePolicy,
+      repo: repoKey,
+      recentVendors: rollingRecentVendors.slice(-6),
+      ledgerPath: experiencePath,
+      playbookPath
+    })
+
+    const chosenVendor = String(unified.agent?.vendor || '').trim().toLowerCase()
+    if (chosenVendor && chosenVendor !== 'multi') {
+      batchUsedVendors.push(chosenVendor)
+      rollingRecentVendors.push(chosenVendor)
+    }
+
+    act._features = features
+    act._routingAuthority = unified.authority
+    act._costTier = unified.costProfile?.tier || 'standard'
+    act._requestedAgent = spec.agent || 'auto'
+    act._resolvedAgent = unified.agent?.id || ''
+    act._resolvedModel = resolveEffectiveModelLabelFn(unified.agent, unified.profile).model || ''
+    act._decisionScore = decision
+      ? {
+          engine: decision.engine,
+          confidence: decision.confidence,
+          chosenAgentId: decision.chosen?.agentId || ''
+        }
+      : null
+
+    results.push({ features, learnedRec, decision, unified, teamAssembly, excludeVendors })
+  }
+
+  return results
 }

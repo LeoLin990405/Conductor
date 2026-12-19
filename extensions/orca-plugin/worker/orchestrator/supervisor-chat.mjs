@@ -79,6 +79,7 @@ import {
   callSupervisorBrain as callSupervisorBrainHelper,
   detectVerifiedTestPass,
   discoverFreehandSlashCommands,
+  evaluateBatchDispatchActions,
   findUnansweredAttention,
   matchUserExplicitAgent,
   readGitChangedFiles,
@@ -160,6 +161,12 @@ import {
   DEEPSEEK_PLANNER_MODEL,
   parseReviewVerdict
 } from './super-agent.mjs'
+import {
+  DEFAULT_LIVENESS_POLL_MS,
+  DEFAULT_STALL_THRESHOLD_MS,
+  createEventDrivenScheduler,
+  recoverOrphanedJobsFromEvents
+} from './event-scheduler.mjs'
 
 export {
   DEFAULT_THREADS_PATH,
@@ -616,6 +623,27 @@ export function createSupervisorChatManager({
   }
 
   let stopped = false
+
+  // v10.0 Event-Store-Driven Wakeup Scheduler & Liveness Engine
+  try {
+    recoverOrphanedJobsFromEvents(threads, { threadsBaseDir, recordThreadEvent })
+  } catch {
+    // non-fatal startup recovery
+  }
+  const eventScheduler = createEventDrivenScheduler({
+    activeJobs,
+    threadsBaseDir,
+    recordThreadEvent,
+    persistAndNotify: () => persistAndNotify(),
+    isThreadAlive,
+    stallThresholdMs: DEFAULT_STALL_THRESHOLD_MS,
+    pollIntervalMs: DEFAULT_LIVENESS_POLL_MS,
+    onStallWakeup: (ev) => {
+      if (!stopped && ev?.job) {
+        triggerAsyncJobWakeup(ev.job, { ok: false, exitCode: 124, error: ev.reason }, ev)
+      }
+    }
+  })
   let externalSyncTimer = null
   if (Number(externalSyncIntervalMs) > 0 && storePath) {
     externalSyncTimer = setInterval(() => {
@@ -624,7 +652,7 @@ export function createSupervisorChatManager({
     externalSyncTimer.unref?.()
   }
 
-  function triggerAsyncJobWakeup(job, res) {
+  function triggerAsyncJobWakeup(job, res, eventMeta = null) {
     if (stopped || !job || job.status === 'cancelled') return
     const th = threads.find((t) => t.id === job.threadId)
     if (!th) return
@@ -936,8 +964,14 @@ export function createSupervisorChatManager({
           ? p.changedFiles.slice(0, 12).map((f) => `${f.status}:${f.path}`).join(', ')
           : 'none'
       const readableExcerpt = extractReadableOutput(String(p.output || '(no output)'))
+      const eventDirective =
+        eventMeta?.kind === 'job.stalled' || eventMeta?.eventKind === 'job.empty_exit'
+          ? eventMeta.escalateToHuman
+            ? `[EVENT_ESCALATE kind=${eventMeta.kind || eventMeta.eventKind} retries=${eventMeta.retryCount}/${eventMeta.maxRetries}] Auto-retry limit reached. Ask the user via {"action":"ask",...} whether to retry with a specific agent or skip this stream.`
+            : `[EVENT_AUTO_RECOVERY kind=${eventMeta.kind || eventMeta.eventKind} retry=${eventMeta.retryCount}/${eventMeta.maxRetries} excludeVendors=${(eventMeta.excludeVendors || []).join(',')}] Policy A: automatically re-dispatch this stream via \`sa-worker --agent auto --exclude-vendor ${p.vendor || 'stepfun'}\` (the old stalled job was already superseded). Reason: ${eventMeta.reason || eventMeta.emptyReason || 'stalled/empty exit'}`
+          : null
       const wakeupPrompt = [
-        `[ASYNC_JOB_COMPLETED jobId=${job.id} status=${job.status} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
+        `[ASYNC_JOB_EVENT kind=${eventMeta?.kind || eventMeta?.eventKind || 'job.completed'} jobId=${job.id} status=${job.status} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
         `Title: ${p.title || '后台任务'}`,
         `Worker: ${p.agentLabel || p.agentId || 'worker'}${p.modelUsed ? ` / ${formatModelIdentity(p.modelUsed)}` : ''}`,
         `Changed files: ${filesTxt}`,
@@ -945,9 +979,10 @@ export function createSupervisorChatManager({
         p.digestPath ? `Digest file: ${p.digestPath}` : null,
         p.logPath ? `Full log: ${p.logPath}` : null,
         p.error ? `Error: ${p.error}` : null,
+        eventDirective,
         `Output excerpt:\n${readableExcerpt.slice(0, 2600)}`,
         '',
-        'Instruction: A background worker just finished asynchronously. Summarize the key result concisely for the user in Chinese, and either dispatch the next planned step (if obvious and authorized by the user’s earlier goal), ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}.'
+        'Instruction: A background worker event just woke you up. Summarize concisely in Chinese and act on the event (auto-retry with another vendor if instructed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}).'
       ]
         .filter((x) => x !== null)
         .join('\n')
@@ -1050,6 +1085,7 @@ export function createSupervisorChatManager({
       extender: null
     }
     activeJobs.set(jobId, job)
+    eventScheduler.registerJob(job)
     persistAndNotify()
 
     void (async () => {
@@ -1074,9 +1110,10 @@ export function createSupervisorChatManager({
       } finally {
         job.finishedAt = Date.now()
         activeJobs.delete(jobId)
+        const settledEvent = eventScheduler.handleJobSettled(job, settledRes)
         persistAndNotify()
-        if (job.status !== 'cancelled' && !stopped) {
-          triggerAsyncJobWakeup(job, settledRes)
+        if (job.status !== 'cancelled' && !job._stalledTerminated && !stopped) {
+          triggerAsyncJobWakeup(job, settledRes, settledEvent)
         }
       }
     })()
@@ -2311,88 +2348,30 @@ export function createSupervisorChatManager({
           }
           const threadRecentVendors = collectRecentThreadVendors()
 
-          // Pre-compute features + Decision Model + Single-Authority resolution once per worker action
-          const evalResults = await Promise.all(
-            bashActions.map(async (act, idx) => {
-              const spec = parsedSpecs[idx]
-              if (!spec) return null
-              const features = extractTaskFeatures({
-                prompt: userText || '',
-                stepPrompt: `${act.label || ''} ${spec.briefPreview || ''}`.trim(),
-                effort: spec.effort || '',
-                role: spec.role,
-                repo: repoKey,
-                worktreePath: worktreeInfo.path
-              })
-              const excludeVendors = [
-                ...(spec.excludeVendor ? [spec.excludeVendor] : []),
-                ...(spec.role === 'review' && assistantMsg._lastImplementVendor ? [assistantMsg._lastImplementVendor] : [])
-              ]
-              const learnedRec = recommendForRole({
-                role: spec.role,
-                repo: repoKey,
-                roster: roster.filter(
-                  (a) => !excludeVendors.some((v) => String(v).toLowerCase() === String(a?.vendor || '').toLowerCase())
-                ),
-                ledger: expEntries,
-                trustedOnly: learningMode === 'auto_trusted',
-                ledgerPath: experiencePath,
-                playbookPath
-              })
-              const decision = await decisionRunner({
-                backend: livePolicy.decisionBackend || 'local-bandit',
-                endpoint: livePolicy.decisionEndpoint || '',
-                model: livePolicy.decisionModel || undefined,
-                confidenceThreshold: livePolicy.decisionConfidenceThreshold,
-                role: spec.role,
-                repo: repoKey,
-                features,
-                roster,
-                entries: expEntries,
-                trustedRule: learnedRec?.status === 'trusted' ? learnedRec : null,
-                memfwHints,
-                excludeVendors,
-                recentVendors: threadRecentVendors,
-                recentInfraFailures: getActiveInfraCooldowns(),
-                fetchImpl
-              })
-              const unified = resolveUnifiedWorkerDispatch({
-                spec,
-                userText,
-                roster,
-                livePolicy,
-                learnedRec,
-                decision,
-                learningMode,
-                pairedReviewer: assistantMsg._pairedReviewer || null,
-                excludeVendors
-              })
-              const teamAssembly = assembleFuguTeam({
-                role: spec.role,
-                implementerAgent: unified.agent,
-                roster,
-                policy: livePolicy,
-                repo: repoKey,
-                recentVendors: threadRecentVendors,
-                ledgerPath: experiencePath,
-                playbookPath
-              })
-              act._features = features
-              act._routingAuthority = unified.authority
-              act._costTier = unified.costProfile?.tier || 'standard'
-              act._requestedAgent = spec.agent || 'auto'
-              act._resolvedAgent = unified.agent?.id || ''
-              act._resolvedModel = resolveEffectiveModelLabel(unified.agent, unified.profile).model || ''
-              act._decisionScore = decision
-                ? {
-                    engine: decision.engine,
-                    confidence: decision.confidence,
-                    chosenAgentId: decision.chosen?.agentId || ''
-                  }
-                : null
-              return { features, learnedRec, decision, unified, teamAssembly, excludeVendors }
-            })
-          )
+          // Pre-compute features + Decision Model + Single-Authority resolution sequentially with
+          // intra-batch multi-vendor spread (v10.0: prevents local 8B timeout stampedes & single-vendor pileups)
+          const evalResults = await evaluateBatchDispatchActions({
+            bashActions,
+            parsedSpecs,
+            userText,
+            repoKey,
+            worktreePath: worktreeInfo.path,
+            roster,
+            livePolicy,
+            learningMode,
+            expEntries,
+            memfwHints,
+            threadRecentVendors,
+            assistantMsg,
+            experiencePath,
+            playbookPath,
+            decisionRunner,
+            extractTaskFeaturesFn: extractTaskFeatures,
+            recommendForRoleFn: recommendForRole,
+            resolveEffectiveModelLabelFn: resolveEffectiveModelLabel,
+            getActiveInfraCooldownsFn: getActiveInfraCooldowns,
+            fetchImpl
+          })
 
           // Gate 0: Context & 3-Layer OKF Knowledge Readiness (v8.7 — ByteDance Step 02 + REDtech 4-state)
           const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
@@ -2905,6 +2884,7 @@ export function createSupervisorChatManager({
                   pill.modelUsed = null
                   pill.modelProvider = null
                   pill.modelSource = null
+                  if (act) act._resolvedModel = ''
                 }
               }
               if (wm.agentLabel && pill.agentLabel !== wm.agentLabel) {
@@ -4058,7 +4038,8 @@ export function createSupervisorChatManager({
 
   function cancelTurn(threadId) {
     const ac = activeAborts.get(threadId)
-    if (!ac) {
+    const cancelledJobIds = eventScheduler.handleThreadCancelled(threadId)
+    if (!ac && cancelledJobIds.length === 0) {
       // Recover any stale in-progress UI state when the backend turn already settled
       const th = threads.find((t) => t.id === threadId)
       let patched = false
@@ -4075,8 +4056,10 @@ export function createSupervisorChatManager({
       else emitSnapshot()
       return { ok: false, alreadySettled: true, error: '当前没有运行中的任务', snapshot: getSnapshot(threadId) }
     }
-    ac.abort()
-    activeAborts.delete(threadId)
+    if (ac) {
+      ac.abort()
+      activeAborts.delete(threadId)
+    }
     const th = threads.find((t) => t.id === threadId)
     if (th && Array.isArray(th.messages)) {
       for (const msg of th.messages) {
@@ -4088,7 +4071,7 @@ export function createSupervisorChatManager({
       }
     }
     persistAndNotify()
-    return { ok: true, snapshot: getSnapshot(threadId) }
+    return { ok: true, cancelledJobIds, snapshot: getSnapshot(threadId) }
   }
 
   async function answerAttention({ threadId, answer, brainId = null, targetHost = null, saveToMemfw = false } = {}) {
@@ -4681,6 +4664,7 @@ export function createSupervisorChatManager({
         // ignore
       }
     }
+    eventScheduler.stop()
     activeJobs.clear()
     flushPersist()
   }

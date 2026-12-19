@@ -390,21 +390,25 @@ export function scoreWithLocalBandit({
       else if (costProf.tier === 'standard') costScore = 6
       else if (costProf.tier === 'flagship') costScore = -8
     } else {
-      // High complexity: flagship unrestricted, mild bonus for healthy economy/standard on low-quota flagship
-      if (costProf.tier === 'flagship' && quotaPct < 70 && hasHighQuotaEconomy) costScore = -6
+      // High complexity: reward healthy flagship models rather than letting economy UCB crowd them out
+      if (costProf.tier === 'flagship') {
+        if (quotaPct >= 50) costScore = 8
+        else if (quotaPct < 30 && hasHighQuotaEconomy) costScore = -6
+      }
     }
     if (costProf.tier === 'flagship' && quotaPct < 75 && hasHighQuotaEconomy && !isHighComplexity) {
       costScore -= 6
     }
 
-    // Sliding-window vendor cooldown prevents both consecutive streaks AND interleaved ping-pong monopolies
+    // Sliding-window vendor cooldown applies across ALL tiers (including economy/free) so no single
+    // vendor (flagship or economy) can monopolize consecutive or parallel swarm dispatches
     const vWindowHits = windowVendorCount(a.vendor)
     const streakPenalty =
-      costProf.tier === 'flagship' && vWindowHits >= 2
-        ? -(vWindowHits >= 3 ? 18 : 10)
-        : costProf.tier === 'standard' && vWindowHits >= 3
-          ? -8
-          : 0
+      vWindowHits >= 2
+        ? costProf.tier === 'flagship'
+          ? -(vWindowHits >= 3 ? 18 : 10)
+          : -(vWindowHits >= 3 ? 16 : 9)
+        : 0
 
     // Bounded UCB exploration bonus: give zero-sample high-quota domestic economy models a real chance
     // to accumulate verified runs instead of being permanently overshadowed by a flagship's history.

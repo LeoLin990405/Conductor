@@ -363,16 +363,12 @@ function TasksPanel({
 
                 {isLive && (
                   <div className="fd-job-actions">
-                    <button
-                      type="button"
-                      className="fd-btn-ghost fd-btn-xs"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onExtendJob(j.jobId, 900)
-                      }}
+                    <span
+                      className={`fd-chip-meta${j.activityState === 'idle_warn' ? ' tone-warn' : ' tone-ok'}`}
+                      title="事件驱动活性监控：有 CPU/子进程/文件增量时自动保活，连续 90s 无活性自动触发 job.stalled 换厂重派"
                     >
-                      +15m
-                    </button>
+                      {j.livenessLabel || ((j.procCount || 1) > 1 ? `活跃 · ${j.procCount} 子进程` : '活性保活')}
+                    </span>
                     <button
                       type="button"
                       className="fd-btn-ghost fd-btn-xs is-danger"
