@@ -3442,8 +3442,11 @@ export function createSupervisorChatManager({
     }
     if (slashPlan.active && slashPlan.ok && slashPlan.modifiers?.skill && effectiveSkillHubRecaller) {
       try {
+        const skillQ = slashPlan.modifiers.skillQuery || clean
         const recalled = await effectiveSkillHubRecaller({
-          query: slashPlan.modifiers.skillQuery || clean,
+          query: skillQ,
+          goal: skillQ,
+          requireDomainSignal: false,
           limit: 3
         })
         const block = recalled?.promptBlock || recalled?.context || ''

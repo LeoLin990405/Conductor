@@ -176,7 +176,22 @@ function fmtBytes(n) {
 function syncTheme() {
   const apply = () => {
     const html = document.documentElement
-    const mode = window.orca?.theme?.colorScheme === 'light' || html.classList.contains('light') ? 'light' : 'dark'
+    const cs = window.orca?.theme?.colorScheme
+    let mode
+    if (cs === 'light' || cs === 'dark') {
+      mode = cs
+    } else if (html.classList.contains('dark')) {
+      mode = 'dark'
+    } else if (html.classList.contains('light')) {
+      mode = 'light'
+    } else {
+      const existing = html.getAttribute('data-theme')
+      if (existing === 'light' || existing === 'dark') {
+        mode = existing
+      } else {
+        mode = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+      }
+    }
     if (html.getAttribute('data-theme') !== mode) {
       html.setAttribute('data-theme', mode)
     }
@@ -500,7 +515,7 @@ function renderFunnelStrip() {
   const agentEntries = Object.entries(oi?.sessionsByAgent || {}).sort((a, b) => b[1] - a[1])
   const totalSessions = agentEntries.reduce((s, [, v]) => s + Number(v || 0), 0)
   const topAgents = agentEntries.slice(0, 4)
-  const agentColors = ['#2563eb', '#16794f', '#7c3aed', '#d97706']
+  const agentColors = ['var(--primary)', 'var(--ok)', 'var(--cat-feedback)', 'var(--warn)']
 
   // Stage 2: Pipeline summary & episodes
   const sDone = cs?.jobs?.['session_summary:done'] || 0

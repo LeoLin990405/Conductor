@@ -234,7 +234,7 @@ export function GroupEditorDialog({
   onDelete: (group: GroupDef) => Promise<void>
 }) {
   const [name, setName] = useState('')
-  const [color, setColor] = useState(snap.palette[0] || '#2563eb')
+  const [color, setColor] = useState(snap.palette[0] || '#C6613F')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const groupRef = useRef(group)
@@ -255,7 +255,7 @@ export function GroupEditorDialog({
       setSelected(new Set(s.projects.filter((p) => p.groupId === g.id).map((p) => p.key)))
     } else {
       setName('')
-      setColor(s.palette[s.groups.length % s.palette.length] || '#2563eb')
+      setColor(s.palette[s.groups.length % s.palette.length] || '#C6613F')
       setSelected(new Set())
     }
     setBusy(false)
@@ -381,7 +381,7 @@ export function ProjectMetaDialog({
   onSave: (project: ProjectRow, patch: { badge: string; color: string; groupId: string }) => Promise<void>
 }) {
   const [badge, setBadge] = useState('')
-  const [color, setColor] = useState(snap.palette[0] || '#2563eb')
+  const [color, setColor] = useState(snap.palette[0] || '#C6613F')
   const [groupId, setGroupId] = useState('__ungrouped__')
   const [busy, setBusy] = useState(false)
   const projectRef = useRef(project)

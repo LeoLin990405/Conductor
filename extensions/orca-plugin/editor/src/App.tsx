@@ -5,6 +5,7 @@ import { ChatPane } from './components/ChatPane'
 import { ComposerDock } from './components/ComposerDock'
 import { MemorySheet } from './components/MemorySheet'
 import { RailTab, RightRail } from './components/RightRail'
+import { SkillHubSheet } from './components/SkillHubSheet'
 import { TopBar, WorkbenchView } from './components/TopBar'
 import { ExecutionView, OverviewView } from './components/Views'
 import {
@@ -56,6 +57,7 @@ export default function App() {
 
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [memoryTab, setMemoryTab] = useState<'thread' | 'artifacts' | 'events' | 'memfw'>('thread')
+  const [skillHubOpen, setSkillHubOpen] = useState(false)
   const [liveStreams, setLiveStreams] = useState<Record<string, LiveStreamState>>({})
   const [livePills, setLivePills] = useState<Record<string, LivePillPatch>>({})
   const [toasts, setToasts] = useState<Array<{ id: number; text: string }>>([])
@@ -66,10 +68,12 @@ export default function App() {
   const snapSyncedOnceRef = useRef<boolean>(false)
   const lastSyncedThreadRef = useRef<string | null>(null)
   const memoryOpenRef = useRef<boolean>(false)
+  const skillHubOpenRef = useRef<boolean>(false)
   const stepDetailsRef = useRef(stepDetails)
 
   activeThreadIdRef.current = activeThreadId
   memoryOpenRef.current = memoryOpen
+  skillHubOpenRef.current = skillHubOpen
   stepDetailsRef.current = stepDetails
 
   const toast = useCallback((text: string) => {
@@ -364,7 +368,9 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (document.activeElement as HTMLElement | null)?.tagName
       const inEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-      const hasOpenDialog = Boolean(memoryOpenRef.current || document.querySelector('[role="dialog"]'))
+      const hasOpenDialog = Boolean(
+        memoryOpenRef.current || skillHubOpenRef.current || document.querySelector('[role="dialog"]')
+      )
       const hasOpenOverlay = Boolean(
         hasOpenDialog ||
           document.querySelector('[data-radix-popper-content-wrapper], [data-pinned-attention-open="1"]')
@@ -747,6 +753,7 @@ export default function App() {
           onNewThread={handleNewThread}
           onDeleteThread={handleDeleteThread}
           onRenameThread={handleRenameThread}
+          onOpenSkillHub={() => setSkillHubOpen(true)}
           onOpenMemory={(t = 'thread') => {
             setMemoryTab(t)
             setMemoryOpen(true)
@@ -923,6 +930,8 @@ export default function App() {
           onToast={toast}
           onSnapshotUpdated={(next) => applyIncomingSnapshot(next)}
         />
+
+        <SkillHubSheet open={skillHubOpen} onOpenChange={setSkillHubOpen} onToast={toast} />
 
         {toasts.length > 0 && (
           <div className="fd-toast-stack" role="status" aria-live="polite">

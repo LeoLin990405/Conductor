@@ -777,7 +777,7 @@ export default function App() {
                 <button className="scene-trigger" disabled={Boolean(busyViewId)}>
                   <span
                     className="scene-dot"
-                    style={{ backgroundColor: activeView?.color || 'var(--primary)' }}
+                    style={{ backgroundColor: activeView?.color || 'var(--accent)' }}
                   />
                   <span className="truncate">{busyViewId ? '切换中…' : (activeView?.name || '全部')}</span>
                   <span className="scene-ratio">{snap.stats.visible}/{snap.stats.nonArchived}</span>
@@ -1014,7 +1014,7 @@ export default function App() {
             <div className="scroll-body">
               {filter === 'archived' ? (
                 renderGroup(
-                  { id: '__archived__', name: '已归档', color: '#71717a', collapsed: false },
+                  { id: '__archived__', name: '已归档', color: '#87867F', collapsed: false },
                   filteredProjects,
                   { editable: false, focusable: false }
                 )
@@ -1029,7 +1029,7 @@ export default function App() {
                     const ungrouped = filteredProjects.filter((p) => !p.groupId)
                     return ungrouped.length > 0
                       ? renderGroup(
-                          { id: '__ungrouped__', name: '未分组', color: '#94a3b8', collapsed: false },
+                          { id: '__ungrouped__', name: '未分组', color: '#87867F', collapsed: false },
                           ungrouped,
                           { editable: false, focusable: false }
                         )

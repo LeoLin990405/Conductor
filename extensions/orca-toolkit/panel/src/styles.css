@@ -1,6 +1,6 @@
 /* ============================================================================
-   Orca Agent Toolkit — Quiet Instrument (v9.1)
-   Linear × macOS Native · Unified 38px/34px Chrome · Signal Cobalt · Hairlines
+   Orca Agent Toolkit — Claude.app Editorial Alignment (v9.6)
+   Warm Alabaster & Warm Charcoal · Unified 38px/34px Canvas Chrome · Terracotta
    ============================================================================ */
 
 html, body, #app {
@@ -26,7 +26,7 @@ html, body, #app {
   background: var(--bg-canvas);
 }
 
-/* ---------- Unified 38px Topbar (Narrow-Safe down to 240px) ---------- */
+/* ---------- Unified 38px Seamless Topbar (Narrow-Safe down to 240px) ---------- */
 .topbar {
   flex-shrink: 0;
   height: var(--bar-h);
@@ -35,7 +35,7 @@ html, body, #app {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
   container-type: inline-size;
 }
@@ -81,7 +81,7 @@ html, body, #app {
   .topbar .topbar-left .status-chip { display: none; }
 }
 
-/* ---------- Buttons (Signal Cobalt Primary · Tactile Press) ---------- */
+/* ---------- Buttons (Claude Terracotta Primary · Tactile Press) ---------- */
 .ibtn,
 .btn-compact,
 .btn-link,
@@ -147,9 +147,14 @@ html, body, #app {
   border-color: var(--accent-solid-hover);
 }
 .btn-compact.danger {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: #ffffff;
+  background: var(--danger-solid, var(--danger));
+  border-color: var(--danger-solid, var(--danger));
+  color: var(--danger-on, #ffffff);
+  box-shadow: var(--shadow-sm);
+}
+.btn-compact.danger:hover:not(:disabled) {
+  background: var(--danger-solid-hover, var(--danger));
+  border-color: var(--danger-solid-hover, var(--danger));
 }
 .btn-compact:disabled { opacity: 0.42; cursor: not-allowed; }
 
@@ -179,8 +184,17 @@ html, body, #app {
   display: flex;
   align-items: stretch;
   gap: 11px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
+  container-type: inline-size;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-list::-webkit-scrollbar { display: none; }
+
+@container (max-width: 268px) {
+  .tabs-list { gap: 8px; padding: 0 8px; }
+  .tab-trigger { font-size: 11px; gap: 3px; }
 }
 
 .tab-trigger {
@@ -282,7 +296,7 @@ html, body, #app {
 }
 .bridge-providers { display: flex; flex-wrap: wrap; gap: 4px; }
 
-/* ---------- Toolbar & Unified Cobalt Switch ---------- */
+/* ---------- Toolbar & Unified Terracotta Switch ---------- */
 .toolbar-row {
   flex-shrink: 0;
   display: flex;
@@ -317,8 +331,8 @@ html, body, #app {
   width: 12px;
   height: 12px;
   border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  background: var(--accent-on);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.22);
   transition: transform 150ms var(--ease-out);
 }
 .rx-switch[data-state="checked"] .rx-switch-thumb { transform: translateX(12px); }
@@ -489,6 +503,7 @@ html, body, #app {
 .rx-popover {
   z-index: 60;
   min-width: 164px;
+  max-width: min(260px, calc(100vw - 16px));
   padding: 5px;
   border-radius: var(--radius-md);
   border: 1px solid var(--line-2);
@@ -585,7 +600,8 @@ html, body, #app {
   padding: 9px 10px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--line-1);
-  background: var(--bg-canvas);
+  background: var(--bg-code);
+  color: var(--ink-1);
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.5;
@@ -667,3 +683,18 @@ html, body, #app {
   animation: qi-toast-in var(--dur-fast) var(--ease-out);
 }
 .toast-pill.is-err { border-color: var(--danger-border); color: var(--danger); }
+
+/* ---------- Dark-Mode Optical & WCAG AA Contrast Refinements ---------- */
+:root[data-theme="dark"] .search-box,
+:root[data-theme="dark"] .rx-input,
+html.dark .search-box,
+html.dark .rx-input {
+  background: var(--bg-recessed);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(.light) .search-box,
+  :root:not([data-theme="light"]):not(.light) .rx-input {
+    background: var(--bg-recessed);
+  }
+}

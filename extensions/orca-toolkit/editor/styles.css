@@ -1,54 +1,57 @@
 /* ============================================================================
-   Memory Hub (.memhub) Custom Editor — Quiet Instrument (v9.1)
-   Linear × macOS Native · Neutral Zinc · Signal Cobalt · Hairline Geometry
+   Memory Hub (.memhub) Custom Editor — Claude.app Editorial Alignment (v9.6)
+   Warm Alabaster & Warm Charcoal · Claude Terracotta · Hairline Geometry
    ============================================================================ */
 
 :root {
   color-scheme: light;
-  --bg: #FAFAFA;
+  --bg: #FAF9F5;
   --surface: #FFFFFF;
-  --tray: #F4F4F5;
-  --elev: rgba(9, 9, 11, 0.04);
-  --fg: #09090B;
-  --muted: #52525B;
-  --muted-3: #8E8E93;
-  --border: rgba(9, 9, 11, 0.08);
-  --border-strong: rgba(9, 9, 11, 0.14);
-  --border-subtle: rgba(9, 9, 11, 0.06);
+  --tray: #F0EEE6;
+  --code: #F5F4EE;
+  --elev: rgba(20, 20, 19, 0.048);
+  --active: rgba(20, 20, 19, 0.085);
+  --fg: #141413;
+  --muted: #5E5D59;
+  --muted-3: #87867F;
+  --border: rgba(31, 30, 29, 0.09);
+  --border-strong: rgba(31, 30, 29, 0.16);
+  --border-subtle: rgba(31, 30, 29, 0.06);
 
-  /* Unified Signal Cobalt Brand Accent (replacing legacy #16794f green) */
-  --primary: #2563EB;
-  --primary-hover: #1D4ED8;
+  /* Unified Claude Terracotta Brand Accent */
+  --primary: #C6613F;
+  --primary-solid: #D97757;
+  --primary-hover: #C96442;
   --primary-fg: #FFFFFF;
-  --primary-soft: rgba(37, 99, 235, 0.085);
-  --primary-border: rgba(37, 99, 235, 0.24);
-  --primary-ring: rgba(37, 99, 235, 0.14);
+  --primary-soft: rgba(217, 119, 87, 0.11);
+  --primary-border: rgba(217, 119, 87, 0.28);
+  --primary-ring: rgba(217, 119, 87, 0.16);
 
-  --ok: #15803D;
-  --ok-soft: rgba(21, 128, 61, 0.09);
-  --warn: #B45309;
-  --warn-soft: rgba(180, 83, 9, 0.09);
-  --err: #DC2626;
-  --err-soft: rgba(220, 38, 38, 0.085);
+  --ok: #2B6E47;
+  --ok-soft: rgba(43, 110, 71, 0.09);
+  --warn: #A95D14;
+  --warn-soft: rgba(169, 93, 20, 0.10);
+  --err: #B9382C;
+  --err-soft: rgba(185, 56, 44, 0.09);
 
-  --cat-project: #2563EB;
-  --cat-reference: #0891B2;
-  --cat-feedback: #7C3AED;
-  --cat-decision: #D97706;
-  --cat-user: #059669;
-  --cat-change: #71717A;
+  --cat-project: #C6613F;
+  --cat-reference: #2E7D87;
+  --cat-feedback: #7C5AA6;
+  --cat-decision: #A95D14;
+  --cat-user: #2B6E47;
+  --cat-change: #75746E;
 
-  --ag-codex: #10A37F;
-  --ag-antigravity: #4285F4;
-  --ag-claude: #D97706;
-  --ag-opencode: #7C3AED;
-  --ag-grok: #18181B;
-  --ag-gemini: #0891B2;
-  --ag-dsh: #2563EB;
-  --ag-other: #71717A;
+  --ag-codex: #2B6E47;
+  --ag-antigravity: #3B6FB6;
+  --ag-claude: #D97757;
+  --ag-opencode: #7C5AA6;
+  --ag-grok: #3A3936;
+  --ag-gemini: #2E7D87;
+  --ag-dsh: #4A6FA5;
+  --ag-other: #87867F;
 
-  --shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.04);
-  --shadow-pop: 0 12px 32px -4px rgba(9, 9, 11, 0.14), 0 2px 6px rgba(9, 9, 11, 0.06);
+  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
+  --shadow-pop: 0 12px 32px -4px rgba(20, 20, 19, 0.14), 0 2px 8px rgba(20, 20, 19, 0.06);
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
   --r-xs: 6px;
@@ -60,49 +63,104 @@
 :root[data-theme="dark"],
 html.dark {
   color-scheme: dark;
-  --bg: #0B0C0E;
-  --surface: #111316;
-  --tray: #181B20;
-  --elev: rgba(255, 255, 255, 0.045);
-  --fg: #F4F4F5;
-  --muted: #A1A1AA;
-  --muted-3: #71717A;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --bg: #262624;
+  --surface: #30302E;
+  --tray: #1F1F1D;
+  --code: #1B1B19;
+  --elev: rgba(255, 255, 255, 0.06);
+  --active: rgba(255, 255, 255, 0.10);
+  --fg: #ECEBE6;
+  --muted: #B4B3AC;
+  --muted-3: #85847D;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.15);
   --border-subtle: rgba(255, 255, 255, 0.06);
 
-  --primary: #3B82F6;
-  --primary-hover: #60A5FA;
+  --primary: #E2886A;
+  --primary-solid: #D97757;
+  --primary-hover: #E2886A;
   --primary-fg: #FFFFFF;
-  --primary-soft: rgba(59, 130, 246, 0.15);
-  --primary-border: rgba(59, 130, 246, 0.34);
-  --primary-ring: rgba(59, 130, 246, 0.22);
+  --primary-soft: rgba(217, 119, 87, 0.16);
+  --primary-border: rgba(217, 119, 87, 0.36);
+  --primary-ring: rgba(217, 119, 87, 0.24);
 
-  --ok: #34D399;
-  --ok-soft: rgba(52, 211, 153, 0.14);
-  --warn: #FBBF24;
-  --warn-soft: rgba(251, 191, 36, 0.14);
-  --err: #F87171;
-  --err-soft: rgba(248, 113, 113, 0.14);
+  --ok: #52C488;
+  --ok-soft: rgba(82, 196, 136, 0.14);
+  --warn: #F0B44C;
+  --warn-soft: rgba(240, 180, 76, 0.14);
+  --err: #F0796D;
+  --err-soft: rgba(240, 121, 109, 0.14);
 
-  --cat-project: #60A5FA;
-  --cat-reference: #22D3EE;
-  --cat-feedback: #A78BFA;
-  --cat-decision: #FBBF24;
-  --cat-user: #34D399;
-  --cat-change: #A1A1AA;
+  --cat-project: #E2886A;
+  --cat-reference: #5EC2CE;
+  --cat-feedback: #B99CE0;
+  --cat-decision: #F0B44C;
+  --cat-user: #52C488;
+  --cat-change: #B4B3AC;
 
-  --ag-codex: #34D399;
-  --ag-antigravity: #60A5FA;
-  --ag-claude: #FBBF24;
-  --ag-opencode: #A78BFA;
-  --ag-grok: #E4E4E7;
-  --ag-gemini: #22D3EE;
-  --ag-dsh: #60A5FA;
-  --ag-other: #A1A1AA;
+  --ag-codex: #52C488;
+  --ag-antigravity: #7DAEE8;
+  --ag-claude: #E2886A;
+  --ag-opencode: #B99CE0;
+  --ag-grok: #ECEBE6;
+  --ag-gemini: #5EC2CE;
+  --ag-dsh: #86ACE0;
+  --ag-other: #B4B3AC;
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36);
-  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(.light) {
+    color-scheme: dark;
+    --bg: #262624;
+    --surface: #30302E;
+    --tray: #1F1F1D;
+    --code: #1B1B19;
+    --elev: rgba(255, 255, 255, 0.06);
+    --active: rgba(255, 255, 255, 0.10);
+    --fg: #ECEBE6;
+    --muted: #B4B3AC;
+    --muted-3: #85847D;
+    --border: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --border-subtle: rgba(255, 255, 255, 0.06);
+
+    --primary: #E2886A;
+    --primary-solid: #D97757;
+    --primary-hover: #E2886A;
+    --primary-fg: #FFFFFF;
+    --primary-soft: rgba(217, 119, 87, 0.16);
+    --primary-border: rgba(217, 119, 87, 0.36);
+    --primary-ring: rgba(217, 119, 87, 0.24);
+
+    --ok: #52C488;
+    --ok-soft: rgba(82, 196, 136, 0.14);
+    --warn: #F0B44C;
+    --warn-soft: rgba(240, 180, 76, 0.14);
+    --err: #F0796D;
+    --err-soft: rgba(240, 121, 109, 0.14);
+
+    --cat-project: #E2886A;
+    --cat-reference: #5EC2CE;
+    --cat-feedback: #B99CE0;
+    --cat-decision: #F0B44C;
+    --cat-user: #52C488;
+    --cat-change: #B4B3AC;
+
+    --ag-codex: #52C488;
+    --ag-antigravity: #7DAEE8;
+    --ag-claude: #E2886A;
+    --ag-opencode: #B99CE0;
+    --ag-grok: #ECEBE6;
+    --ag-gemini: #5EC2CE;
+    --ag-dsh: #86ACE0;
+    --ag-other: #B4B3AC;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+    --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -143,7 +201,7 @@ html, body {
   font-size: 13px;
 }
 
-/* ---------- Unified 38px Sticky Instrument Top Bar ---------- */
+/* ---------- Unified 38px Seamless Sticky Top Bar ---------- */
 .mh-header {
   position: sticky;
   top: 0;
@@ -154,7 +212,7 @@ html, body {
   justify-content: space-between;
   gap: 12px;
   padding: 0 16px;
-  background: var(--surface);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 
@@ -271,9 +329,9 @@ html, body {
 .btn:disabled { opacity: 0.42; cursor: not-allowed; }
 
 .btn--primary {
-  background: var(--primary);
+  background: var(--primary-solid);
   color: var(--primary-fg);
-  border-color: var(--primary);
+  border-color: var(--primary-solid);
   box-shadow: var(--shadow-sm);
 }
 .btn--primary:hover:not(:disabled) {
@@ -761,6 +819,10 @@ html, body {
   font-family: inherit;
   font-size: 11px;
   max-width: 136px;
+}
+.select-sm option {
+  background: var(--surface);
+  color: var(--fg);
 }
 
 @media (prefers-reduced-motion: reduce) {

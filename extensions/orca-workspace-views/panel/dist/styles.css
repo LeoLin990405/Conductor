@@ -1,51 +1,57 @@
 /* ============================================================================
-   Quiet Instrument — Shared Design System Tokens (v1.0)
-   Linear × macOS Native · Neutral Zinc Surfaces · Signal Cobalt Accent
+   Claude.app Editorial Alignment — Shared Design System Tokens (v9.6)
+   Warm Alabaster & Warm Charcoal · Terracotta Accent · macOS Native Clarity
+   Shared across all 4 Orca Workstation plugins (conductor, workspace-views,
+   agent-toolkit, codexbar-status).
    ============================================================================ */
 
 :root {
   color-scheme: light;
 
-  /* Surfaces (Neutral Zinc · macOS Native Clarity) */
-  --bg-canvas: #FAFAFA;
+  /* Warm Alabaster Surfaces */
+  --bg-canvas: #FAF9F5;
   --bg-surface: #FFFFFF;
-  --bg-recessed: #F4F4F5;
+  --bg-recessed: #F0EEE6;
+  --bg-rail: #F5F4EE;
   --bg-elevated: #FFFFFF;
-  --bg-code: #F4F4F5;
-  --bg-hover: rgba(9, 9, 11, 0.04);
-  --bg-active: rgba(9, 9, 11, 0.075);
+  --bg-code: #F5F4EE;
+  --bg-hover: rgba(20, 20, 19, 0.048);
+  --bg-active: rgba(20, 20, 19, 0.085);
 
-  /* Ink */
-  --ink-1: #09090B;
-  --ink-2: #52525B;
-  --ink-3: #8E8E93;
+  /* Warm Charcoal Ink */
+  --ink-1: #141413;
+  --ink-2: #5E5D59;
+  --ink-3: #87867F;
 
-  /* 1px Structural Hairlines */
-  --line-1: rgba(9, 9, 11, 0.08);
-  --line-2: rgba(9, 9, 11, 0.14);
-  --line-focus: rgba(37, 99, 235, 0.55);
+  /* 1px Warm Structural Hairlines */
+  --line-1: rgba(31, 30, 29, 0.09);
+  --line-2: rgba(31, 30, 29, 0.16);
+  --line-focus: rgba(217, 119, 87, 0.54);
 
-  /* Single Signature Brand Accent — Signal Cobalt */
-  --accent: #2563EB;
-  --accent-solid: #2563EB;
-  --accent-solid-hover: #1D4ED8;
+  /* Single Signature Brand Accent — Claude Terracotta */
+  --accent: #C6613F;
+  --accent-solid: #D97757;
+  --accent-solid-hover: #C96442;
   --accent-on: #FFFFFF;
-  --accent-soft: rgba(37, 99, 235, 0.085);
-  --accent-border: rgba(37, 99, 235, 0.24);
-  --accent-ring: rgba(37, 99, 235, 0.14);
+  --accent-soft: rgba(217, 119, 87, 0.11);
+  --accent-border: rgba(217, 119, 87, 0.28);
+  --accent-ring: rgba(217, 119, 87, 0.16);
 
-  /* Semantic Status Signals (Strictly for state, never decoration) */
-  --ok: #15803D;
-  --ok-soft: rgba(21, 128, 61, 0.09);
-  --ok-border: rgba(21, 128, 61, 0.24);
+  /* Harmonized Semantic Status Signals (Strictly for state, never decoration) */
+  --ok: #2B6E47;
+  --ok-soft: rgba(43, 110, 71, 0.09);
+  --ok-border: rgba(43, 110, 71, 0.24);
 
-  --warn: #B45309;
-  --warn-soft: rgba(180, 83, 9, 0.09);
-  --warn-border: rgba(180, 83, 9, 0.26);
+  --warn: #A95D14;
+  --warn-soft: rgba(169, 93, 20, 0.10);
+  --warn-border: rgba(169, 93, 20, 0.26);
 
-  --danger: #DC2626;
-  --danger-soft: rgba(220, 38, 38, 0.085);
-  --danger-border: rgba(220, 38, 38, 0.26);
+  --danger: #B9382C;
+  --danger-solid: #B9382C;
+  --danger-solid-hover: #A02E23;
+  --danger-on: #FFFFFF;
+  --danger-soft: rgba(185, 56, 44, 0.09);
+  --danger-border: rgba(185, 56, 44, 0.26);
 
   /* Chrome Geometry (Unified Across All 4 Plugins) */
   --bar-h: 38px;
@@ -59,15 +65,16 @@
   --radius-md: 10px;
   --radius-lg: 12px;
 
-  /* Elevation (Restrained — hairlines carry structure, shadows carry only floating layers) */
-  --shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.04);
-  --shadow-card: 0 1px 2px rgba(9, 9, 11, 0.04), 0 0 0 1px rgba(9, 9, 11, 0.02);
-  --shadow-pop: 0 12px 32px -4px rgba(9, 9, 11, 0.14), 0 2px 6px rgba(9, 9, 11, 0.06);
-  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-  --overlay-scrim: rgba(9, 9, 11, 0.28);
+  /* Warm Elevation (Restrained — hairlines carry structure, shadows carry only floating layers) */
+  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
+  --shadow-card: 0 2px 10px rgba(20, 20, 19, 0.045), 0 1px 2px rgba(20, 20, 19, 0.03);
+  --shadow-pop: 0 12px 32px -4px rgba(20, 20, 19, 0.14), 0 2px 8px rgba(20, 20, 19, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --overlay-scrim: rgba(20, 20, 19, 0.28);
 
   /* Typography */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+  --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", "STSong", serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
 
   /* Motion Physics (Emil Kowalski × Apple Fluid Interfaces) */
@@ -82,94 +89,102 @@
 html.dark {
   color-scheme: dark;
 
-  --bg-canvas: #0B0C0E;
-  --bg-surface: #111316;
-  --bg-recessed: #181B20;
-  --bg-elevated: #1C1F26;
-  --bg-code: #0E1014;
-  --bg-hover: rgba(255, 255, 255, 0.045);
-  --bg-active: rgba(255, 255, 255, 0.08);
+  --bg-canvas: #262624;
+  --bg-surface: #30302E;
+  --bg-recessed: #1F1F1D;
+  --bg-rail: #1F1F1D;
+  --bg-elevated: #343431;
+  --bg-code: #1B1B19;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.10);
 
-  --ink-1: #F4F4F5;
-  --ink-2: #A1A1AA;
-  --ink-3: #71717A;
+  --ink-1: #ECEBE6;
+  --ink-2: #B4B3AC;
+  --ink-3: #85847D;
 
-  --line-1: rgba(255, 255, 255, 0.08);
-  --line-2: rgba(255, 255, 255, 0.14);
-  --line-focus: rgba(59, 130, 246, 0.6);
+  --line-1: rgba(255, 255, 255, 0.085);
+  --line-2: rgba(255, 255, 255, 0.15);
+  --line-focus: rgba(217, 119, 87, 0.62);
 
-  --accent: #60A5FA;
-  --accent-solid: #2563EB;
-  --accent-solid-hover: #3B82F6;
+  --accent: #E2886A;
+  --accent-solid: #D97757;
+  --accent-solid-hover: #E2886A;
   --accent-on: #FFFFFF;
-  --accent-soft: rgba(59, 130, 246, 0.15);
-  --accent-border: rgba(59, 130, 246, 0.34);
-  --accent-ring: rgba(59, 130, 246, 0.22);
+  --accent-soft: rgba(217, 119, 87, 0.16);
+  --accent-border: rgba(217, 119, 87, 0.36);
+  --accent-ring: rgba(217, 119, 87, 0.24);
 
-  --ok: #34D399;
-  --ok-soft: rgba(52, 211, 153, 0.14);
-  --ok-border: rgba(52, 211, 153, 0.3);
+  --ok: #52C488;
+  --ok-soft: rgba(82, 196, 136, 0.14);
+  --ok-border: rgba(82, 196, 136, 0.30);
 
-  --warn: #FBBF24;
-  --warn-soft: rgba(251, 191, 36, 0.14);
-  --warn-border: rgba(251, 191, 36, 0.32);
+  --warn: #F0B44C;
+  --warn-soft: rgba(240, 180, 76, 0.14);
+  --warn-border: rgba(240, 180, 76, 0.32);
 
-  --danger: #F87171;
-  --danger-soft: rgba(248, 113, 113, 0.14);
-  --danger-border: rgba(248, 113, 113, 0.34);
+  --danger: #F0796D;
+  --danger-solid: #C84337;
+  --danger-solid-hover: #D65044;
+  --danger-on: #FFFFFF;
+  --danger-soft: rgba(240, 121, 109, 0.14);
+  --danger-border: rgba(240, 121, 109, 0.34);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.42);
-  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
+  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --overlay-scrim: rgba(0, 0, 0, 0.56);
+  --overlay-scrim: rgba(0, 0, 0, 0.54);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not(.light) {
     color-scheme: dark;
 
-    --bg-canvas: #0B0C0E;
-    --bg-surface: #111316;
-    --bg-recessed: #181B20;
-    --bg-elevated: #1C1F26;
-    --bg-code: #0E1014;
-    --bg-hover: rgba(255, 255, 255, 0.045);
-    --bg-active: rgba(255, 255, 255, 0.08);
+    --bg-canvas: #262624;
+    --bg-surface: #30302E;
+    --bg-recessed: #1F1F1D;
+    --bg-rail: #1F1F1D;
+    --bg-elevated: #343431;
+    --bg-code: #1B1B19;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(255, 255, 255, 0.10);
 
-    --ink-1: #F4F4F5;
-    --ink-2: #A1A1AA;
-    --ink-3: #71717A;
+    --ink-1: #ECEBE6;
+    --ink-2: #B4B3AC;
+    --ink-3: #85847D;
 
-    --line-1: rgba(255, 255, 255, 0.08);
-    --line-2: rgba(255, 255, 255, 0.14);
-    --line-focus: rgba(59, 130, 246, 0.6);
+    --line-1: rgba(255, 255, 255, 0.085);
+    --line-2: rgba(255, 255, 255, 0.15);
+    --line-focus: rgba(217, 119, 87, 0.62);
 
-    --accent: #60A5FA;
-    --accent-solid: #2563EB;
-    --accent-solid-hover: #3B82F6;
+    --accent: #E2886A;
+    --accent-solid: #D97757;
+    --accent-solid-hover: #E2886A;
     --accent-on: #FFFFFF;
-    --accent-soft: rgba(59, 130, 246, 0.15);
-    --accent-border: rgba(59, 130, 246, 0.34);
-    --accent-ring: rgba(59, 130, 246, 0.22);
+    --accent-soft: rgba(217, 119, 87, 0.16);
+    --accent-border: rgba(217, 119, 87, 0.36);
+    --accent-ring: rgba(217, 119, 87, 0.24);
 
-    --ok: #34D399;
-    --ok-soft: rgba(52, 211, 153, 0.14);
-    --ok-border: rgba(52, 211, 153, 0.3);
+    --ok: #52C488;
+    --ok-soft: rgba(82, 196, 136, 0.14);
+    --ok-border: rgba(82, 196, 136, 0.30);
 
-    --warn: #FBBF24;
-    --warn-soft: rgba(251, 191, 36, 0.14);
-    --warn-border: rgba(251, 191, 36, 0.32);
+    --warn: #F0B44C;
+    --warn-soft: rgba(240, 180, 76, 0.14);
+    --warn-border: rgba(240, 180, 76, 0.32);
 
-    --danger: #F87171;
-    --danger-soft: rgba(248, 113, 113, 0.14);
-    --danger-border: rgba(248, 113, 113, 0.34);
+    --danger: #F0796D;
+    --danger-solid: #C84337;
+    --danger-solid-hover: #D65044;
+    --danger-on: #FFFFFF;
+    --danger-soft: rgba(240, 121, 109, 0.14);
+    --danger-border: rgba(240, 121, 109, 0.34);
 
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36);
-    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.42);
-    --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
+    --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
     --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --overlay-scrim: rgba(0, 0, 0, 0.56);
+    --overlay-scrim: rgba(0, 0, 0, 0.54);
   }
 }
 
@@ -248,7 +263,7 @@ button {
 
 
 /* ============================================================================
-   Quiet Instrument — Shared Motion, Floating Surfaces & Primitives (v1.0)
+   Claude.app Editorial Alignment — Shared Motion, Floating Surfaces & Primitives (v9.6)
    Trigger-origin popovers · Tactile press feedback · Status dots · Vendor pills
    ============================================================================ */
 
@@ -416,7 +431,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
   flex-shrink: 0;
 }
@@ -425,7 +440,7 @@ button {
   height: var(--tab-h);
   display: flex;
   align-items: stretch;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
   flex-shrink: 0;
 }
@@ -444,8 +459,8 @@ button {
 
 
 /* ============================================================================
-   Workspace Views — Quiet Instrument (v9.1)
-   Linear × macOS Native · Unified 38px/34px Chrome · Signal Cobalt · Tactile UI
+   Workspace Views — Claude.app Editorial Alignment (v9.6)
+   Warm Alabaster & Warm Charcoal · Unified 38px/34px Canvas Chrome · Terracotta
    ============================================================================ */
 
 html, body, #app {
@@ -468,7 +483,7 @@ html, body, #app {
   background: var(--bg-canvas);
 }
 
-/* ---------- 1. Unified 38px Top Command Bar ---------- */
+/* ---------- 1. Unified 38px Seamless Top Command Bar ---------- */
 .topbar {
   flex-shrink: 0;
   height: var(--bar-h);
@@ -477,7 +492,7 @@ html, body, #app {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
   container-type: inline-size;
 }
@@ -523,7 +538,7 @@ html, body, #app {
 
 .scene-trigger {
   height: var(--control-h);
-  max-width: 185px;
+  max-width: min(185px, 100%);
   padding: 0 7px;
   margin-left: 2px;
   border: 1px solid transparent;
@@ -538,6 +553,7 @@ html, body, #app {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
   transition:
     transform var(--dur-press) var(--ease-out),
     background-color 120ms ease,
@@ -580,8 +596,17 @@ html, body, #app {
   display: flex;
   align-items: stretch;
   gap: 14px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
+  container-type: inline-size;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-list::-webkit-scrollbar { display: none; }
+
+@container (max-width: 268px) {
+  .tabs-list { gap: 10px; padding: 0 8px; }
+  .tab-trigger { font-size: 11px; gap: 3px; }
 }
 
 .tab-trigger {
@@ -786,6 +811,8 @@ html, body, #app {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
   cursor: pointer;
   transition: background-color 100ms ease;
 }
@@ -1040,6 +1067,8 @@ html, body, #app {
   gap: 8px;
 }
 .flat-item-title {
+  flex: 1;
+  min-width: 0;
   font-size: 12.5px;
   font-weight: 540;
   color: var(--ink-1);
@@ -1067,8 +1096,8 @@ html, body, #app {
 /* ---------- Radix Popover, Menu, Switch, Tooltip, Dialog (Origin-Aware) ---------- */
 .rx-popover, .rx-menu {
   z-index: 60;
-  min-width: 215px;
-  max-width: 264px;
+  min-width: 190px;
+  max-width: min(264px, calc(100vw - 16px));
   padding: 5px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
@@ -1079,7 +1108,7 @@ html, body, #app {
   transform-origin: var(--radix-popover-content-transform-origin, var(--radix-dropdown-menu-content-transform-origin, top center));
   animation: qi-pop-in var(--dur-fast) var(--ease-out);
 }
-.rx-popover.sm { min-width: 185px; }
+.rx-popover.sm { min-width: 172px; }
 
 .pop-section-label {
   padding: 4px 8px 3px;
@@ -1168,8 +1197,8 @@ html, body, #app {
   width: 13px;
   height: 13px;
   border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  background: var(--accent-on);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.22);
   transition: transform 150ms var(--ease-out);
 }
 .rx-switch[data-state="checked"] .rx-switch-thumb { transform: translateX(13px); }
@@ -1237,6 +1266,10 @@ html, body, #app {
   font-size: 12px;
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.rx-select option {
+  background: var(--bg-elevated);
+  color: var(--ink-1);
 }
 .rx-input:focus, .rx-select:focus {
   border-color: var(--line-focus);
@@ -1322,7 +1355,16 @@ html, body, #app {
 .btn.primary:hover:not(:disabled) { background: var(--accent-solid-hover); border-color: var(--accent-solid-hover); }
 .btn.ghost { background: transparent; color: var(--ink-2); }
 .btn.ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink-1); }
-.btn.danger { background: var(--danger); color: #ffffff; }
+.btn.danger {
+  background: var(--danger-solid, var(--danger));
+  border-color: var(--danger-solid, var(--danger));
+  color: var(--danger-on, #ffffff);
+  box-shadow: var(--shadow-sm);
+}
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger-solid-hover, var(--danger));
+  border-color: var(--danger-solid-hover, var(--danger));
+}
 .btn.danger-ghost { background: transparent; color: var(--danger); padding: 0 6px; }
 .btn.danger-ghost:hover:not(:disabled) { background: var(--danger-soft); }
 
@@ -1371,3 +1413,26 @@ html, body, #app {
   animation: qi-toast-in var(--dur-fast) var(--ease-out);
 }
 .toast-pill.is-err { border-color: var(--danger-border); color: var(--danger); }
+
+/* ---------- Dark-Mode Optical & WCAG AA Contrast Refinements ---------- */
+:root[data-theme="dark"] .mono-badge,
+html.dark .mono-badge {
+  color: color-mix(in srgb, var(--badge-c) 76%, #ffffff);
+  background: color-mix(in srgb, var(--badge-c) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--badge-c) 34%, transparent);
+}
+:root[data-theme="dark"] .search-box,
+html.dark .search-box {
+  background: var(--bg-recessed);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(.light) .mono-badge {
+    color: color-mix(in srgb, var(--badge-c) 76%, #ffffff);
+    background: color-mix(in srgb, var(--badge-c) 18%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--badge-c) 34%, transparent);
+  }
+  :root:not([data-theme="light"]):not(.light) .search-box {
+    background: var(--bg-recessed);
+  }
+}

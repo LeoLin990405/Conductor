@@ -1,6 +1,6 @@
 /* ============================================================================
-   Workspace Views — Quiet Instrument (v9.1)
-   Linear × macOS Native · Unified 38px/34px Chrome · Signal Cobalt · Tactile UI
+   Workspace Views — Claude.app Editorial Alignment (v9.6)
+   Warm Alabaster & Warm Charcoal · Unified 38px/34px Canvas Chrome · Terracotta
    ============================================================================ */
 
 html, body, #app {
@@ -23,7 +23,7 @@ html, body, #app {
   background: var(--bg-canvas);
 }
 
-/* ---------- 1. Unified 38px Top Command Bar ---------- */
+/* ---------- 1. Unified 38px Seamless Top Command Bar ---------- */
 .topbar {
   flex-shrink: 0;
   height: var(--bar-h);
@@ -32,7 +32,7 @@ html, body, #app {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
   container-type: inline-size;
 }
@@ -78,7 +78,7 @@ html, body, #app {
 
 .scene-trigger {
   height: var(--control-h);
-  max-width: 185px;
+  max-width: min(185px, 100%);
   padding: 0 7px;
   margin-left: 2px;
   border: 1px solid transparent;
@@ -93,6 +93,7 @@ html, body, #app {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
   transition:
     transform var(--dur-press) var(--ease-out),
     background-color 120ms ease,
@@ -135,8 +136,17 @@ html, body, #app {
   display: flex;
   align-items: stretch;
   gap: 14px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
+  container-type: inline-size;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-list::-webkit-scrollbar { display: none; }
+
+@container (max-width: 268px) {
+  .tabs-list { gap: 10px; padding: 0 8px; }
+  .tab-trigger { font-size: 11px; gap: 3px; }
 }
 
 .tab-trigger {
@@ -341,6 +351,8 @@ html, body, #app {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
   cursor: pointer;
   transition: background-color 100ms ease;
 }
@@ -595,6 +607,8 @@ html, body, #app {
   gap: 8px;
 }
 .flat-item-title {
+  flex: 1;
+  min-width: 0;
   font-size: 12.5px;
   font-weight: 540;
   color: var(--ink-1);
@@ -622,8 +636,8 @@ html, body, #app {
 /* ---------- Radix Popover, Menu, Switch, Tooltip, Dialog (Origin-Aware) ---------- */
 .rx-popover, .rx-menu {
   z-index: 60;
-  min-width: 215px;
-  max-width: 264px;
+  min-width: 190px;
+  max-width: min(264px, calc(100vw - 16px));
   padding: 5px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
@@ -634,7 +648,7 @@ html, body, #app {
   transform-origin: var(--radix-popover-content-transform-origin, var(--radix-dropdown-menu-content-transform-origin, top center));
   animation: qi-pop-in var(--dur-fast) var(--ease-out);
 }
-.rx-popover.sm { min-width: 185px; }
+.rx-popover.sm { min-width: 172px; }
 
 .pop-section-label {
   padding: 4px 8px 3px;
@@ -723,8 +737,8 @@ html, body, #app {
   width: 13px;
   height: 13px;
   border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  background: var(--accent-on);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.22);
   transition: transform 150ms var(--ease-out);
 }
 .rx-switch[data-state="checked"] .rx-switch-thumb { transform: translateX(13px); }
@@ -792,6 +806,10 @@ html, body, #app {
   font-size: 12px;
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.rx-select option {
+  background: var(--bg-elevated);
+  color: var(--ink-1);
 }
 .rx-input:focus, .rx-select:focus {
   border-color: var(--line-focus);
@@ -877,7 +895,16 @@ html, body, #app {
 .btn.primary:hover:not(:disabled) { background: var(--accent-solid-hover); border-color: var(--accent-solid-hover); }
 .btn.ghost { background: transparent; color: var(--ink-2); }
 .btn.ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink-1); }
-.btn.danger { background: var(--danger); color: #ffffff; }
+.btn.danger {
+  background: var(--danger-solid, var(--danger));
+  border-color: var(--danger-solid, var(--danger));
+  color: var(--danger-on, #ffffff);
+  box-shadow: var(--shadow-sm);
+}
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger-solid-hover, var(--danger));
+  border-color: var(--danger-solid-hover, var(--danger));
+}
 .btn.danger-ghost { background: transparent; color: var(--danger); padding: 0 6px; }
 .btn.danger-ghost:hover:not(:disabled) { background: var(--danger-soft); }
 
@@ -926,3 +953,26 @@ html, body, #app {
   animation: qi-toast-in var(--dur-fast) var(--ease-out);
 }
 .toast-pill.is-err { border-color: var(--danger-border); color: var(--danger); }
+
+/* ---------- Dark-Mode Optical & WCAG AA Contrast Refinements ---------- */
+:root[data-theme="dark"] .mono-badge,
+html.dark .mono-badge {
+  color: color-mix(in srgb, var(--badge-c) 76%, #ffffff);
+  background: color-mix(in srgb, var(--badge-c) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--badge-c) 34%, transparent);
+}
+:root[data-theme="dark"] .search-box,
+html.dark .search-box {
+  background: var(--bg-recessed);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(.light) .mono-badge {
+    color: color-mix(in srgb, var(--badge-c) 76%, #ffffff);
+    background: color-mix(in srgb, var(--badge-c) 18%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--badge-c) 34%, transparent);
+  }
+  :root:not([data-theme="light"]):not(.light) .search-box {
+    background: var(--bg-recessed);
+  }
+}

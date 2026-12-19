@@ -888,6 +888,7 @@ const DOMAIN_SIGNAL_RE =
  * Worker dispatches. Returns empty when no relevant skills match (zero noise for backend jobs).
  */
 export async function buildSkillHubDispatchContext({
+  query = '',
   goal = '',
   title = '',
   hubDir = DEFAULT_SKILL_HUB_DIR,
@@ -897,7 +898,10 @@ export async function buildSkillHubDispatchContext({
   requireDomainSignal = true,
   execFileFn = execFileAsync
 } = {}) {
-  const queryText = [String(title || '').trim(), String(goal || '').trim()].filter(Boolean).join(' ').slice(0, 320)
+  const explicitQuery = String(query || '').trim()
+  const queryText = (
+    explicitQuery || [String(title || '').trim(), String(goal || '').trim()].filter(Boolean).join(' ')
+  ).slice(0, 320)
   if (!queryText) {
     return { ok: true, matched: [], promptBlock: '', engine: 'skipped', latencyMs: 0 }
   }
@@ -905,7 +909,8 @@ export async function buildSkillHubDispatchContext({
   if (Object.keys(registry.skills || {}).length === 0) {
     return { ok: true, matched: [], promptBlock: '', engine: 'empty', latencyMs: 0 }
   }
-  if (requireDomainSignal && !DOMAIN_SIGNAL_RE.test(queryText)) {
+  const enforceDomain = requireDomainSignal && !explicitQuery
+  if (enforceDomain && !DOMAIN_SIGNAL_RE.test(queryText)) {
     return { ok: true, matched: [], promptBlock: '', engine: 'skipped_off_domain', latencyMs: 0 }
   }
 

@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   X
 } from 'lucide-react'
@@ -54,6 +55,7 @@ interface TopBarProps {
   onNewThread: () => void
   onDeleteThread: (id: string) => void
   onRenameThread?: (id: string, title: string) => void
+  onOpenSkillHub?: () => void
   onOpenMemory: (tab?: 'thread' | 'artifacts' | 'events' | 'memfw') => void
   showRail: boolean
   onToggleRail: () => void
@@ -71,6 +73,7 @@ export function TopBar({
   onNewThread,
   onDeleteThread,
   onRenameThread,
+  onOpenSkillHub,
   onOpenMemory,
   showRail,
   onToggleRail,
@@ -397,6 +400,16 @@ export function TopBar({
       </div>
 
       <div className="fd-topbar-right">
+        <button
+          type="button"
+          className="fd-topbar-ghost"
+          onClick={() => onOpenSkillHub?.()}
+          title="管理 Skill Hub 技能冷仓（启停、浏览、新建、同步外部包）"
+        >
+          <Sparkles size={13} />
+          <span>技能</span>
+        </button>
+
         <button
           type="button"
           className="fd-topbar-ghost"

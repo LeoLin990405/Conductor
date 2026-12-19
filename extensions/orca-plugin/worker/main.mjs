@@ -37,7 +37,10 @@ import {
   getSkillHubStatus,
   learnLocalSkill,
   listSkillHubSkills,
+  loadSkillHubRegistry,
   okfBundleDirFor,
+  parseSkillFrontmatter,
+  readSkillContent,
   recallSkillHub,
   removeSkillHubEntry,
   stageOkfToMemfwCandidates,
@@ -471,11 +474,66 @@ function createInitialState() {
   }
 }
 
+/**
+ * Sync all installed external GitHub skill packs (skipping the local authored pack)
+ * and return both per-pack sync results and the refreshed Skill Hub list.
+ */
+export async function syncSkillHubPacks({
+  target = null,
+  hubDir = undefined,
+  addPackFn = addSkillPack
+} = {}) {
+  const cleanTarget = typeof target === 'string' && target.trim() ? target.trim().toLowerCase() : null
+  const reg = loadSkillHubRegistry(hubDir)
+  const packs = Object.values(reg.packs || {}).filter(
+    (p) =>
+      p &&
+      p.packId !== 'local' &&
+      p.repo &&
+      (!cleanTarget ||
+        String(p.packId || '').toLowerCase() === cleanTarget ||
+        String(p.repo || '').toLowerCase() === cleanTarget)
+  )
+  const hubOpt = hubDir ? { hubDir } : {}
+  const synced = []
+  const failed = []
+  for (const p of packs) {
+    try {
+      const res = await addPackFn({ repo: p.repo, ...hubOpt })
+      if (res?.ok === false) {
+        failed.push({ packId: p.packId, repo: p.repo, error: sanitizeErrorText(res.error || 'Sync failed') })
+      } else {
+        synced.push(res)
+      }
+    } catch (err) {
+      failed.push({
+        packId: p.packId,
+        repo: p.repo,
+        error: sanitizeErrorText(err instanceof Error ? err.message : String(err))
+      })
+    }
+  }
+  const list = listSkillHubSkills({ includeDisabled: true, ...hubOpt })
+  return {
+    ...list,
+    ok: failed.length === 0,
+    syncedCount: synced.length,
+    failedCount: failed.length,
+    synced,
+    failed,
+    list
+  }
+}
+
 export function createWorkerRuntime(orca, options = {}) {
   let disposed = false
   const disposables = []
   const state = createInitialState()
   const notifiedAttentionKeys = new Set()
+  const skillHubDir =
+    typeof options.skillHubDir === 'string' && options.skillHubDir.trim() ? options.skillHubDir.trim() : undefined
+  const skillHubAddPackFn = typeof options.skillHubAddPackFn === 'function' ? options.skillHubAddPackFn : addSkillPack
+  const skillHubOpt = () => (skillHubDir ? { hubDir: skillHubDir } : {})
 
   const trackDisposable = (d) => {
     if (d && typeof d.dispose === 'function') disposables.push(d)
@@ -1746,23 +1804,25 @@ export function createWorkerRuntime(orca, options = {}) {
           query: String(input?.query || ''),
           limit: Number(input?.limit || 3),
           pack: typeof input?.pack === 'string' ? input.pack : null,
-          tag: typeof input?.tag === 'string' ? input.tag : null
+          tag: typeof input?.tag === 'string' ? input.tag : null,
+          ...skillHubOpt()
         })
       )
     )
 
     trackDisposable(
       orca.panels.handle('supervisor.skillHubAdd', async (input) =>
-        addSkillPack({
+        skillHubAddPackFn({
           repo: String(input?.repo || ''),
-          ref: typeof input?.ref === 'string' ? input.ref : null
+          ref: typeof input?.ref === 'string' ? input.ref : null,
+          ...skillHubOpt()
         })
       )
     )
 
     trackDisposable(
       orca.panels.handle('supervisor.skillHubList', async (input) =>
-        listSkillHubSkills({ includeDisabled: input?.includeDisabled !== false })
+        listSkillHubSkills({ includeDisabled: input?.includeDisabled !== false, ...skillHubOpt() })
       )
     )
 
@@ -1773,7 +1833,8 @@ export function createWorkerRuntime(orca, options = {}) {
           description: String(input?.description || ''),
           content: String(input?.content || ''),
           tags: Array.isArray(input?.tags) || typeof input?.tags === 'string' ? input.tags : [],
-          overwrite: Boolean(input?.overwrite)
+          overwrite: Boolean(input?.overwrite),
+          ...skillHubOpt()
         })
       )
     )
@@ -1786,7 +1847,8 @@ export function createWorkerRuntime(orca, options = {}) {
           content: String(input?.content || ''),
           lessons: Array.isArray(input?.lessons) ? input.lessons : [],
           tags: Array.isArray(input?.tags) || typeof input?.tags === 'string' ? input.tags : [],
-          source: String(input?.source || '')
+          source: String(input?.source || ''),
+          ...skillHubOpt()
         })
       )
     )
@@ -1799,7 +1861,8 @@ export function createWorkerRuntime(orca, options = {}) {
           content: input?.content !== undefined ? String(input.content) : undefined,
           tags: input?.tags !== undefined ? input.tags : undefined,
           append: Boolean(input?.append),
-          enabled: input?.enabled !== undefined ? Boolean(input.enabled) : undefined
+          enabled: input?.enabled !== undefined ? Boolean(input.enabled) : undefined,
+          ...skillHubOpt()
         })
       )
     )
@@ -1807,9 +1870,66 @@ export function createWorkerRuntime(orca, options = {}) {
     trackDisposable(
       orca.panels.handle('supervisor.skillHubRemove', async (input) =>
         removeSkillHubEntry({
-          target: String(input?.target || input?.skillId || '')
+          target: String(input?.target || input?.skillId || ''),
+          ...skillHubOpt()
         })
       )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubRead', async (input) => {
+        const res = readSkillContent({
+          skillId: String(input?.skillId || ''),
+          skillRef: String(input?.skillRef || ''),
+          file: typeof input?.file === 'string' && input.file.trim() ? input.file.trim() : 'SKILL.md',
+          maxChars: Number(input?.maxChars || 40000),
+          ...skillHubOpt()
+        })
+        if (!res?.ok) return res
+        const reg = loadSkillHubRegistry(skillHubDir)
+        const meta = reg.skills?.[res.skillId] || null
+        const parsed = parseSkillFrontmatter(res.content || '')
+        return {
+          ...res,
+          packId: meta?.packId || '',
+          isLocal: meta?.packId === 'local',
+          enabled: meta ? meta.enabled !== false : true,
+          origin: meta?.origin || (meta?.packId === 'local' ? 'local' : 'external'),
+          description: meta?.description || parsed.description || '',
+          tags: Array.isArray(meta?.tags) ? meta.tags : parsed.tags || [],
+          body: parsed.body || '',
+          updatedAt: meta?.updatedAt || null
+        }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubSync', async (input) =>
+        syncSkillHubPacks({
+          target: typeof input?.target === 'string' ? input.target : null,
+          hubDir: skillHubDir,
+          addPackFn: skillHubAddPackFn
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubAddPack', async (input) => {
+        try {
+          const res = await skillHubAddPackFn({
+            repo: String(input?.repo || ''),
+            ref: typeof input?.ref === 'string' && input.ref.trim() ? input.ref.trim() : null,
+            ...skillHubOpt()
+          })
+          const list = listSkillHubSkills({ includeDisabled: true, ...skillHubOpt() })
+          return { ...res, list }
+        } catch (err) {
+          return {
+            ok: false,
+            error: sanitizeErrorText(err instanceof Error ? err.message : String(err))
+          }
+        }
+      })
     )
 
     trackDisposable(

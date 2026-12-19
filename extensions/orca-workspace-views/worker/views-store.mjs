@@ -5,22 +5,22 @@ import path from 'node:path'
 export const DEFAULT_CONFIG_PATH = '~/.conductor/workspace-views.json'
 
 export const COLOR_PALETTE = [
-  '#2563eb', // blue
-  '#16a34a', // green
-  '#7c3aed', // violet
-  '#d97706', // amber
-  '#0891b2', // cyan
-  '#e11d48', // rose
-  '#0d9488', // teal
-  '#4f46e5', // indigo
-  '#ea580c', // orange
-  '#65a30d'  // lime
+  '#C6613F', // terracotta (brand accent)
+  '#2B6E47', // forest
+  '#7C5AA6', // plum
+  '#A95D14', // ochre
+  '#2E7D87', // mineral teal
+  '#B9382C', // brick rose
+  '#3B6FB6', // editorial steel
+  '#5E7A40', // olive moss
+  '#B06A3B', // sienna
+  '#6E6D68'  // warm stone
 ]
 
 export const BUILTIN_VIEWS = [
-  { id: 'all', name: '全部', kind: 'builtin', color: '#64748b', icon: 'layers' },
-  { id: 'active', name: '活跃', kind: 'builtin', color: '#16a34a', icon: 'zap' },
-  { id: 'dirty', name: '有改动', kind: 'builtin', color: '#d97706', icon: 'git' }
+  { id: 'all', name: '全部', kind: 'builtin', color: '#87867F', icon: 'layers' },
+  { id: 'active', name: '活跃', kind: 'builtin', color: '#2B6E47', icon: 'zap' },
+  { id: 'dirty', name: '有改动', kind: 'builtin', color: '#A95D14', icon: 'git' }
 ]
 
 export function expandHomePath(rawPath) {

@@ -1,5 +1,5 @@
 /* ============================================================================
-   Quiet Instrument — Shared Motion, Floating Surfaces & Primitives (v1.0)
+   Claude.app Editorial Alignment — Shared Motion, Floating Surfaces & Primitives (v9.6)
    Trigger-origin popovers · Tactile press feedback · Status dots · Vendor pills
    ============================================================================ */
 
@@ -167,7 +167,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
   flex-shrink: 0;
 }
@@ -176,7 +176,7 @@
   height: var(--tab-h);
   display: flex;
   align-items: stretch;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
   flex-shrink: 0;
 }
