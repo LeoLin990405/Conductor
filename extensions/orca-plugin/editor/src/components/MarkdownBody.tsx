@@ -1,8 +1,21 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { copyTextToClipboard } from '../../../ui-shared/ipc'
+import { healStreamingMarkdown } from '../lib/stream-markdown.mjs'
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+function StreamCaret() {
+  return <span className="fd-caret" aria-hidden="true" />
+}
+
+function CodeBlock({
+  lang,
+  code,
+  showCaret = false
+}: {
+  lang: string
+  code: string
+  showCaret?: boolean
+}) {
   const [copied, setCopied] = useState(false)
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(code)
@@ -21,7 +34,10 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         </button>
       </div>
       <pre className="md-pre mono">
-        <code>{code}</code>
+        <code>
+          {code}
+          {showCaret && <StreamCaret />}
+        </code>
       </pre>
     </div>
   )
@@ -31,7 +47,7 @@ function renderInline(text: string): React.ReactNode[] {
   const out: React.ReactNode[] = []
   let rest = String(text || '')
   let key = 0
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*(?!\s)[^*]+(?<!\s)\*|\[[^\]]+\]\([^)]+\))/
+  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+(?<!\s)\*|\[[^\]\n]+\]\([^)\n]+\))/
   while (rest.length > 0) {
     const m = rest.match(re)
     if (!m || m.index === undefined) {
@@ -77,14 +93,52 @@ function renderInline(text: string): React.ReactNode[] {
   return out
 }
 
-export function MarkdownBody({ text }: { text: string }) {
-  const raw = String(text || '').replace(/\r\n/g, '\n')
-  if (!raw.trim()) return null
+function splitTableCells(row: string): string[] {
+  const cleaned = row.trim().replace(/^\|/, '').replace(/\|$/, '')
+  const cells: string[] = []
+  let cur = ''
+  let inCode = false
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i]
+    if (ch === '\\' && cleaned[i + 1] === '|') {
+      cur += '|'
+      i += 1
+      continue
+    }
+    if (ch === '`') inCode = !inCode
+    if (ch === '|' && !inCode) {
+      cells.push(cur.trim())
+      cur = ''
+    } else {
+      cur += ch
+    }
+  }
+  cells.push(cur.trim())
+  return cells
+}
+
+type ParsedBlock =
+  | { kind: 'code'; lang: string; code: string }
+  | { kind: 'hr' }
+  | { kind: 'heading'; level: number; text: string }
+  | { kind: 'table'; header: string[]; rows: string[][] }
+  | { kind: 'quote'; lines: string[] }
+  | { kind: 'ul'; items: { text: string; depth: number }[] }
+  | { kind: 'ol'; items: { text: string; depth: number }[] }
+  | { kind: 'p'; text: string }
+
+function parseMarkdownBlocks(rawInput: string, streaming: boolean): ParsedBlock[] {
+  const raw = streaming ? healStreamingMarkdown(rawInput) : String(rawInput || '').replace(/\r\n/g, '\n')
+  if (!raw.trim()) return []
 
   const lines = raw.split('\n')
-  const blocks: React.ReactNode[] = []
+  const blocks: ParsedBlock[] = []
   let i = 0
-  let bk = 0
+
+  const isTableSep = (s: string) =>
+    streaming
+      ? /^\s*\|?[\s:-]+(?:\|[\s|:-]*)?$/.test(s) && s.includes('-')
+      : /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(s)
 
   while (i < lines.length) {
     const line = lines[i]
@@ -95,83 +149,49 @@ export function MarkdownBody({ text }: { text: string }) {
       continue
     }
 
-    // Fenced code block
-    const fence = trimmed.match(/^```([a-zA-Z0-9._-]*)/)
+    // Fenced code block (``` or ~~~, supports languages like c++, c#, tsx)
+    const fence = trimmed.match(/^(`{3,}|~{3,})\s*([^\s`~]*)/)
     if (fence) {
-      const lang = fence[1] || ''
+      const fenceChar = fence[1][0]
+      const fenceLen = fence[1].length
+      const lang = fence[2] || ''
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`)
       const codeLines: string[] = []
       i += 1
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+      while (i < lines.length && !closeRe.test(lines[i].trim())) {
         codeLines.push(lines[i])
         i += 1
       }
       if (i < lines.length) i += 1
-      blocks.push(<CodeBlock key={bk++} lang={lang} code={codeLines.join('\n')} />)
+      blocks.push({ kind: 'code', lang, code: codeLines.join('\n') })
       continue
     }
 
     // Horizontal rule
     if (/^(?:---|\*\*\*|___)\s*$/.test(trimmed)) {
-      blocks.push(<hr key={bk++} className="md-hr" />)
+      blocks.push({ kind: 'hr' })
       i += 1
       continue
     }
 
-    // Heading
-    const hm = trimmed.match(/^(#{1,4})\s+(.+)$/)
+    // Heading (# through ######)
+    const hm = trimmed.match(/^(#{1,6})\s+(.+)$/)
     if (hm) {
-      const level = hm[1].length
-      const content = renderInline(hm[2])
-      if (level === 1) blocks.push(<h1 key={bk++} className="md-h md-h1">{content}</h1>)
-      else if (level === 2) blocks.push(<h2 key={bk++} className="md-h md-h2">{content}</h2>)
-      else if (level === 3) blocks.push(<h3 key={bk++} className="md-h md-h3">{content}</h3>)
-      else blocks.push(<h4 key={bk++} className="md-h md-h4">{content}</h4>)
+      blocks.push({ kind: 'heading', level: Math.min(4, hm[1].length), text: hm[2] })
       i += 1
       continue
     }
 
     // GFM Table
-    if (
-      trimmed.startsWith('|') &&
-      i + 1 < lines.length &&
-      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1].trim())
-    ) {
-      const parseCells = (row: string) =>
-        row
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((c) => c.trim())
-      const header = parseCells(lines[i])
+    if (trimmed.startsWith('|') && i + 1 < lines.length && isTableSep(lines[i + 1].trim())) {
+      const header = splitTableCells(lines[i])
       i += 2
       const rows: string[][] = []
       while (i < lines.length && lines[i].trim().includes('|')) {
-        rows.push(parseCells(lines[i]))
+        rows.push(splitTableCells(lines[i]))
         i += 1
       }
-      blocks.push(
-        <div key={bk++} className="md-table-wrap">
-          <table className="md-table">
-            <thead>
-              <tr>
-                {header.map((h, ci) => (
-                  <th key={ci}>{renderInline(h)}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, ri) => (
-                <tr key={ri}>
-                  {header.map((_, ci) => (
-                    <td key={ci}>{renderInline(r[ci] || '')}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )
+      blocks.push({ kind: 'table', header, rows })
       continue
     }
 
@@ -182,45 +202,35 @@ export function MarkdownBody({ text }: { text: string }) {
         qLines.push(lines[i].trim().replace(/^>\s?/, ''))
         i += 1
       }
-      blocks.push(
-        <blockquote key={bk++} className="md-quote">
-          {renderInline(qLines.join(' '))}
-        </blockquote>
-      )
+      blocks.push({ kind: 'quote', lines: qLines })
       continue
     }
 
-    // Unordered list
+    // Unordered list (preserving nested indentation depth)
     if (/^[-*+]\s+/.test(trimmed)) {
-      const items: string[] = []
+      const items: { text: string; depth: number }[] = []
       while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*+]\s+/, ''))
+        const indentMatch = lines[i].match(/^(\s*)/)
+        const spaces = (indentMatch?.[1] || '').replace(/\t/g, '  ').length
+        const depth = Math.min(3, Math.floor(spaces / 2))
+        items.push({ text: lines[i].replace(/^\s*[-*+]\s+/, ''), depth })
         i += 1
       }
-      blocks.push(
-        <ul key={bk++} className="md-list">
-          {items.map((it, ii) => (
-            <li key={ii}>{renderInline(it)}</li>
-          ))}
-        </ul>
-      )
+      blocks.push({ kind: 'ul', items })
       continue
     }
 
     // Ordered list
     if (/^\d+\.\s+/.test(trimmed)) {
-      const items: string[] = []
+      const items: { text: string; depth: number }[] = []
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''))
+        const indentMatch = lines[i].match(/^(\s*)/)
+        const spaces = (indentMatch?.[1] || '').replace(/\t/g, '  ').length
+        const depth = Math.min(3, Math.floor(spaces / 2))
+        items.push({ text: lines[i].replace(/^\s*\d+\.\s+/, ''), depth })
         i += 1
       }
-      blocks.push(
-        <ol key={bk++} className="md-list md-list--ol">
-          {items.map((it, ii) => (
-            <li key={ii}>{renderInline(it)}</li>
-          ))}
-        </ol>
-      )
+      blocks.push({ kind: 'ol', items })
       continue
     }
 
@@ -229,22 +239,123 @@ export function MarkdownBody({ text }: { text: string }) {
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !lines[i].trim().startsWith('```') &&
-      !/^#{1,4}\s+/.test(lines[i].trim()) &&
+      !/^(`{3,}|~{3,})/.test(lines[i].trim()) &&
+      !/^#{1,6}\s+/.test(lines[i].trim()) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !lines[i].trim().startsWith('>') &&
-      !(lines[i].trim().startsWith('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1].trim()))
+      !(lines[i].trim().startsWith('|') && i + 1 < lines.length && isTableSep(lines[i + 1].trim()))
     ) {
       pLines.push(lines[i].trim())
       i += 1
     }
-    blocks.push(
-      <p key={bk++} className="md-p">
-        {renderInline(pLines.join('\n'))}
-      </p>
-    )
+    blocks.push({ kind: 'p', text: pLines.join('\n') })
   }
 
-  return <div className="md-body">{blocks}</div>
+  return blocks
 }
+
+export const MarkdownBody = React.memo(function MarkdownBody({
+  text,
+  streaming = false
+}: {
+  text: string
+  streaming?: boolean
+}) {
+  const blocks = useMemo(() => parseMarkdownBlocks(text, streaming), [text, streaming])
+  if (blocks.length === 0) return null
+
+  return (
+    <div className={`md-body${streaming ? ' is-streaming' : ''}`}>
+      {blocks.map((b, idx) => {
+        const isLastBlock = streaming && idx === blocks.length - 1
+        if (b.kind === 'code') {
+          return <CodeBlock key={idx} lang={b.lang} code={b.code} showCaret={isLastBlock} />
+        }
+        if (b.kind === 'hr') {
+          return <hr key={idx} className="md-hr" />
+        }
+        if (b.kind === 'heading') {
+          const content = (
+            <>
+              {renderInline(b.text)}
+              {isLastBlock && <StreamCaret />}
+            </>
+          )
+          if (b.level === 1) return <h1 key={idx} className="md-h md-h1">{content}</h1>
+          if (b.level === 2) return <h2 key={idx} className="md-h md-h2">{content}</h2>
+          if (b.level === 3) return <h3 key={idx} className="md-h md-h3">{content}</h3>
+          return <h4 key={idx} className="md-h md-h4">{content}</h4>
+        }
+        if (b.kind === 'table') {
+          return (
+            <div key={idx} className="md-table-wrap">
+              <table className="md-table">
+                <thead>
+                  <tr>
+                    {b.header.map((h, ci) => (
+                      <th key={ci}>{renderInline(h)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {b.rows.map((r, ri) => {
+                    const isLastRow = isLastBlock && ri === b.rows.length - 1
+                    return (
+                      <tr key={ri}>
+                        {b.header.map((_, ci) => (
+                          <td key={ci}>
+                            {renderInline(r[ci] || '')}
+                            {isLastRow && ci === b.header.length - 1 && <StreamCaret />}
+                          </td>
+                        ))}
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+        if (b.kind === 'quote') {
+          return (
+            <blockquote key={idx} className="md-quote">
+              {renderInline(b.lines.join(' '))}
+              {isLastBlock && <StreamCaret />}
+            </blockquote>
+          )
+        }
+        if (b.kind === 'ul') {
+          return (
+            <ul key={idx} className="md-list">
+              {b.items.map((it, ii) => (
+                <li key={ii} style={it.depth > 0 ? { marginLeft: `${it.depth * 16}px` } : undefined}>
+                  {renderInline(it.text)}
+                  {isLastBlock && ii === b.items.length - 1 && <StreamCaret />}
+                </li>
+              ))}
+            </ul>
+          )
+        }
+        if (b.kind === 'ol') {
+          return (
+            <ol key={idx} className="md-list md-list--ol">
+              {b.items.map((it, ii) => (
+                <li key={ii} style={it.depth > 0 ? { marginLeft: `${it.depth * 16}px` } : undefined}>
+                  {renderInline(it.text)}
+                  {isLastBlock && ii === b.items.length - 1 && <StreamCaret />}
+                </li>
+              ))}
+            </ol>
+          )
+        }
+        return (
+          <p key={idx} className="md-p">
+            {renderInline(b.text)}
+            {isLastBlock && <StreamCaret />}
+          </p>
+        )
+      })}
+    </div>
+  )
+})

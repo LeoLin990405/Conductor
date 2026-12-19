@@ -505,7 +505,10 @@ export function ChatPane({
   )
   const showPinnedAtt = Boolean(pendingAtt && pendingAttMsgId && (pinnedExpanded || !inlineCardVisible))
 
-  const lastLiveLen = lastMsg?.id ? liveStreams[lastMsg.id]?.content?.length || 0 : 0
+  const lastLive = lastMsg?.id ? liveStreams[lastMsg.id] : undefined
+  const lastLiveSig = lastLive
+    ? `${lastLive.phase}:${lastLive.content?.length || 0}:${lastLive.reasoningTail?.length || 0}`
+    : ''
 
   useEffect(() => {
     setScrolledUp(false)
@@ -566,10 +569,14 @@ export function ChatPane({
   }, [pinnedExpanded])
 
   useEffect(() => {
-    if (!scrolledUp && Date.now() >= scrollLockUntilRef.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-    }
-  }, [activeThread?.id, messages.length, lastMsg?.content?.length, lastLiveLen, optimisticTurn?.createdAt, scrolledUp])
+    if (scrolledUp || Date.now() < scrollLockUntilRef.current || !scrollRef.current) return
+    const rafId = window.requestAnimationFrame(() => {
+      if (scrollRef.current && Date.now() >= scrollLockUntilRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+      }
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [activeThread?.id, messages.length, lastMsg?.content?.length, lastLiveSig, optimisticTurn?.createdAt, scrolledUp])
 
   const handleScroll = () => {
     const el = scrollRef.current
@@ -888,13 +895,26 @@ export function ChatPane({
                       <div className="fd-stream-box">
                         {live?.phase === 'reply' && live.content ? (
                           <div className="fd-stream-reply">
-                            <MarkdownBody text={live.content} />
-                            <span className="fd-caret" />
+                            <MarkdownBody text={live.content} streaming />
+                          </div>
+                        ) : live?.phase === 'planning_bash' ? (
+                          <div className="fd-thinking-row">
+                            <Loader2 size={13} className="fd-accent-icon fd-spin" />
+                            <span className="fd-thinking-text">
+                              {live.content ? `准备派发：${live.content}` : '正在组装 Worker 调度命令…'}
+                            </span>
+                          </div>
+                        ) : live?.phase === 'asking' && live.content ? (
+                          <div className="fd-thinking-row">
+                            <Sparkles size={13} className="fd-accent-icon" />
+                            <span className="fd-thinking-text">正在起草拍板项：{live.content}</span>
                           </div>
                         ) : (
                           <div className="fd-thinking-row">
                             <Sparkles size={13} className="fd-accent-icon" />
-                            <span>{live?.reasoningTail ? `思考中：${live.reasoningTail.slice(-90)}` : '主管正在规划下一步调度…'}</span>
+                            <span className="fd-thinking-text">
+                              {live?.reasoningTail ? `思考中：${live.reasoningTail}` : '主管正在规划下一步调度…'}
+                            </span>
                           </div>
                         )}
                       </div>

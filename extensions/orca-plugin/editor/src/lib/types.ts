@@ -346,7 +346,8 @@ export interface LogSearchMatch {
 }
 
 export interface LiveStreamState {
-  phase: 'thinking' | 'reply' | string
+  step?: number
+  phase: 'thinking' | 'planning_bash' | 'asking' | 'reply' | string
   content: string
   reasoningTail: string
   intro?: string

@@ -1167,6 +1167,50 @@ export function computeTicketStage(thread, { isRunning = false, runningJobCount 
  * Incrementally extract readable reply text from a partially streamed JSON envelope
  * `{"action":"reply","content":"...` or plain prose so the UI can stream tokens live.
  */
+function decodePartialJsonString(trimmed, startQuote) {
+  let out = ''
+  let i = startQuote + 1
+  while (i < trimmed.length) {
+    const ch = trimmed[i]
+    if (ch === '\\') {
+      if (i + 1 >= trimmed.length) break
+      const nxt = trimmed[i + 1]
+      if (nxt === 'n') {
+        out += '\n'
+        i += 2
+      } else if (nxt === 'r') {
+        out += '\r'
+        i += 2
+      } else if (nxt === 't') {
+        out += '\t'
+        i += 2
+      } else if (nxt === '"' || nxt === '\\' || nxt === '/') {
+        out += nxt
+        i += 2
+      } else if (nxt === 'u') {
+        // Never swallow an incomplete \uXXXX escape split across SSE chunks
+        if (i + 5 >= trimmed.length) break
+        const hex = trimmed.slice(i + 2, i + 6)
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16))
+          i += 6
+        } else {
+          i += 2
+        }
+      } else {
+        out += nxt
+        i += 2
+      }
+    } else if (ch === '"') {
+      break
+    } else {
+      out += ch
+      i += 1
+    }
+  }
+  return out
+}
+
 export function extractPartialReplyStream(rawAccum) {
   const s = String(rawAccum || '')
   const trimmed = s.trimStart()
@@ -1187,8 +1231,15 @@ export function extractPartialReplyStream(rawAccum) {
     return safePrefix ? { phase: 'reply', content: safePrefix } : { phase: 'thinking', content: '' }
   }
 
-  // If model is emitting raw prose (not starting with `{`, ``` or `<`), stream directly
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('```') && !trimmed.startsWith('<')) {
+  // Distinguish fenced JSON protocol envelope (```json\n{...) from normal Markdown code-block replies (```ts\n...)
+  const looksLikeJsonFence =
+    /^```(?:json)?\s*$/i.test(trimmed) ||
+    /^```(?:json)?\s*\n\s*\{/i.test(trimmed) ||
+    /^```(?:json)?\s*\{/i.test(trimmed)
+  const looksLikeProtocolEnvelope = trimmed.startsWith('{') || looksLikeJsonFence
+
+  // If model is emitting raw prose or a non-JSON Markdown reply, stream directly
+  if (!looksLikeProtocolEnvelope && !trimmed.startsWith('<')) {
     return { phase: 'reply', content: trimmed }
   }
 
@@ -1204,47 +1255,23 @@ export function extractPartialReplyStream(rawAccum) {
     return { phase: 'planning_bash', content: label }
   }
   if (action === 'ask') {
-    const qMatch = trimmed.match(/"question"\s*:\s*"((?:[^"\\]|\\.)*)/)
-    if (qMatch) {
-      let q = qMatch[1]
-      try { q = JSON.parse(`"${q.replace(/\\$/, '')}"`) } catch {}
-      return { phase: 'asking', content: q }
+    const qIdx = trimmed.search(/"question"\s*:\s*"/)
+    if (qIdx >= 0) {
+      const startQuote = trimmed.indexOf('"', trimmed.indexOf(':', qIdx))
+      if (startQuote >= 0) {
+        return { phase: 'asking', content: decodePartialJsonString(trimmed, startQuote) }
+      }
     }
     return { phase: 'thinking', content: '' }
   }
-  if (action === 'reply') {
+  // Support both {"action":"reply","content":"..."} and key-reordered {"content":"...","action":"reply"}
+  if (action === 'reply' || (!action && /"content"\s*:\s*"/.test(trimmed) && !/"command"\s*:/.test(trimmed))) {
     const contentIdx = trimmed.search(/"content"\s*:\s*"/)
     if (contentIdx >= 0) {
       const startQuote = trimmed.indexOf('"', trimmed.indexOf(':', contentIdx))
       if (startQuote >= 0) {
-        let out = ''
-        let i = startQuote + 1
-        while (i < trimmed.length) {
-          const ch = trimmed[i]
-          if (ch === '\\') {
-            if (i + 1 >= trimmed.length) break
-            const nxt = trimmed[i + 1]
-            if (nxt === 'n') out += '\n'
-            else if (nxt === 'r') out += '\r'
-            else if (nxt === 't') out += '\t'
-            else if (nxt === '"' || nxt === '\\' || nxt === '/') out += nxt
-            else if (nxt === 'u' && i + 5 < trimmed.length) {
-              const hex = trimmed.slice(i + 2, i + 6)
-              if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-                out += String.fromCharCode(parseInt(hex, 16))
-                i += 6
-                continue
-              }
-            }
-            i += 2
-          } else if (ch === '"') {
-            break
-          } else {
-            out += ch
-            i += 1
-          }
-        }
-        return { phase: 'reply', content: out }
+        const out = decodePartialJsonString(trimmed, startQuote)
+        if (out) return { phase: 'reply', content: out }
       }
     }
   }

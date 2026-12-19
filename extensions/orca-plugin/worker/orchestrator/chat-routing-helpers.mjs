@@ -820,11 +820,19 @@ export async function callSupervisorBrain({
       const ct = String(resp.headers?.get?.('content-type') || '').toLowerCase()
       if (wantStream && ct.includes('text/event-stream') && typeof resp.body?.getReader === 'function') {
         let lastEmitAt = 0
-        const streamed = await readOpenAiSseStream(resp, ({ contentAccum, reasoningAccum }) => {
-          const now = Date.now()
-          if (now - lastEmitAt < 65) return
-          lastEmitAt = now
+        let lastPhase = ''
+        let lastEmittedLen = -1
+        let latestAccum = { contentAccum: '', reasoningAccum: '' }
+        const emitExtracted = ({ contentAccum, reasoningAccum }, { force = false } = {}) => {
           const extracted = extractPartialReplyStream(contentAccum)
+          const totalChars = contentAccum.length + reasoningAccum.length
+          const phaseChanged = extracted.phase !== lastPhase
+          const now = Date.now()
+          if (!force && !phaseChanged && now - lastEmitAt < 32) return
+          if (force && totalChars === lastEmittedLen && !phaseChanged) return
+          lastEmitAt = now
+          lastPhase = extracted.phase
+          lastEmittedLen = totalChars
           const reasoningTail = reasoningAccum
             ? reasoningAccum
                 .trim()
@@ -838,9 +846,18 @@ export async function callSupervisorBrain({
             phase: extracted.phase,
             content: extracted.content,
             reasoningTail,
-            chars: contentAccum.length + reasoningAccum.length
+            chars: totalChars,
+            force: force || phaseChanged
           })
+        }
+        const streamed = await readOpenAiSseStream(resp, (state) => {
+          latestAccum = state
+          emitExtracted(state, { force: false })
         })
+        // Flush final tail so short replies and final tokens never drop before completion
+        if (latestAccum.contentAccum || latestAccum.reasoningAccum) {
+          emitExtracted(latestAccum, { force: true })
+        }
         if (streamed.content) return streamed.content
         if (streamed.toolName === 'bash' && streamed.toolArgs) {
           try {

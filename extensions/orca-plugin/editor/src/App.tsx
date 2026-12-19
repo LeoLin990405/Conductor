@@ -254,16 +254,46 @@ export default function App() {
       if (activeThreadIdRef.current && delta.threadId && delta.threadId !== activeThreadIdRef.current) return
 
       if (delta.type === 'stream' && delta.msgId) {
-        setLiveStreams((prev) => ({
-          ...prev,
-          [delta.msgId]: {
-            ...(prev[delta.msgId] || {}),
-            phase: delta.phase || 'thinking',
-            content: delta.content || '',
-            reasoningTail: delta.reasoningTail || '',
-            chars: Number(delta.chars || 0)
+        setLiveStreams((prev) => {
+          const cur = prev[delta.msgId]
+          const nextStep = typeof delta.step === 'number' ? delta.step : cur?.step || 1
+          const curStep = cur?.step || 1
+          if (delta.reset || nextStep > curStep) {
+            return {
+              ...prev,
+              [delta.msgId]: {
+                step: nextStep,
+                phase: delta.phase || 'thinking',
+                content: delta.content || '',
+                reasoningTail: delta.reasoningTail || '',
+                chars: Number(delta.chars || 0)
+              }
+            }
           }
-        }))
+          if (nextStep < curStep) return prev
+          const nextPhase = delta.phase || 'thinking'
+          const nextContent = String(delta.content || '')
+          // Monotonic guard on same step: never regress streamed reply text back to empty/shorter stale frame
+          if (
+            cur?.phase === 'reply' &&
+            cur.content &&
+            (nextPhase === 'thinking' || (nextPhase === 'reply' && nextContent.length < cur.content.length))
+          ) {
+            return prev
+          }
+          return {
+            ...prev,
+            [delta.msgId]: {
+              ...(cur || {}),
+              step: nextStep,
+              phase: nextPhase,
+              content: nextContent,
+              reasoningTail: delta.reasoningTail || (nextPhase === 'reply' ? '' : cur?.reasoningTail || ''),
+              intro: nextPhase === 'reply' && nextContent ? '' : cur?.intro,
+              chars: Math.max(Number(delta.chars || 0), cur?.chars || 0)
+            }
+          }
+        })
       } else if (delta.type === 'intro' && delta.msgId) {
         setLiveStreams((prev) => ({
           ...prev,

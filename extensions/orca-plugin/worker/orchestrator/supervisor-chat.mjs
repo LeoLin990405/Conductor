@@ -428,13 +428,21 @@ export function createSupervisorChatManager({
   let persistTimer = null
   let persistDirty = false
   let lastNotifyAt = 0
-  let lastDeltaAt = 0
+  const lastDeltaAtByChannel = new Map()
 
   function emitDelta(payload, { force = false } = {}) {
     if (typeof onDelta !== 'function' || !payload) return
+    const channel = `${payload.type || 'delta'}:${payload.threadId || ''}:${payload.msgId || ''}:${payload.pillKey || ''}`
+    const minGapMs = payload.type === 'stream' ? 32 : 60
     const now = Date.now()
-    if (!force && now - lastDeltaAt < 60) return
-    lastDeltaAt = now
+    const prevAt = lastDeltaAtByChannel.get(channel) || 0
+    if (!force && now - prevAt < minGapMs) return
+    lastDeltaAtByChannel.set(channel, now)
+    if (lastDeltaAtByChannel.size > 128) {
+      for (const [k, ts] of lastDeltaAtByChannel.entries()) {
+        if (now - ts > 60_000) lastDeltaAtByChannel.delete(k)
+      }
+    }
     try {
       onDelta(payload)
     } catch {
@@ -1766,6 +1774,22 @@ export function createSupervisorChatManager({
         } else {
           const brainStartMs = Date.now()
           const brainPromptChars = totalCtxChars()
+          if (step > 1) {
+            emitDelta(
+              {
+                type: 'stream',
+                threadId: thread.id,
+                msgId: assistantMsg.id,
+                step,
+                phase: 'thinking',
+                content: '',
+                reasoningTail: '',
+                chars: 0,
+                reset: true
+              },
+              { force: true }
+            )
+          }
           try {
             raw = await callSupervisorBrain({
               brainId,
@@ -1776,17 +1800,20 @@ export function createSupervisorChatManager({
               headlessRunner,
               deepseekUrl,
               signal,
-              onStreamDelta: ({ phase, content, reasoningTail, chars }) => {
-                emitDelta({
-                  type: 'stream',
-                  threadId: thread.id,
-                  msgId: assistantMsg.id,
-                  step,
-                  phase,
-                  content,
-                  reasoningTail: reasoningTail || '',
-                  chars
-                })
+              onStreamDelta: ({ phase, content, reasoningTail, chars, force }) => {
+                emitDelta(
+                  {
+                    type: 'stream',
+                    threadId: thread.id,
+                    msgId: assistantMsg.id,
+                    step,
+                    phase,
+                    content,
+                    reasoningTail: reasoningTail || '',
+                    chars
+                  },
+                  { force: Boolean(force) }
+                )
               }
             })
           } catch (err) {
@@ -3275,7 +3302,22 @@ export function createSupervisorChatManager({
           fetchImpl,
           headlessRunner,
           deepseekUrl,
-          signal
+          signal,
+          onStreamDelta: ({ phase, content, reasoningTail, chars, force }) => {
+            emitDelta(
+              {
+                type: 'stream',
+                threadId: thread.id,
+                msgId: assistantMsg.id,
+                step: maxSteps,
+                phase,
+                content,
+                reasoningTail: reasoningTail || '',
+                chars
+              },
+              { force: Boolean(force) }
+            )
+          }
         })
         const endParsed = parseFreehandAction(rawEnd)
         if (endParsed?.action === 'reply' && endParsed.content) {
