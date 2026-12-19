@@ -1446,6 +1446,49 @@ export function createWorkerRuntime(orca, options = {}) {
     )
 
     trackDisposable(
+      orca.panels.handle('supervisor.memfwPropose', async (input) =>
+        supervisorChat.proposeMemfw({
+          threadId: input?.threadId || null,
+          msgId: input?.msgId || null,
+          items: Array.isArray(input?.items) ? input.items : null,
+          source: input?.source || 'user_click'
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.memfwConfirmProposal', async (input) =>
+        supervisorChat.confirmMemfwProposal({
+          threadId: input?.threadId || null,
+          msgId: input?.msgId || null,
+          proposalId: input?.proposalId || null,
+          items: Array.isArray(input?.items) ? input.items : null
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.memfwDismissProposal', async (input) =>
+        supervisorChat.dismissMemfwProposal({
+          threadId: input?.threadId || null,
+          msgId: input?.msgId || null,
+          proposalId: input?.proposalId || null
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.memfwUndoItem', async (input) =>
+        supervisorChat.undoMemfwProposalItem({
+          threadId: input?.threadId || null,
+          msgId: input?.msgId || null,
+          proposalId: input?.proposalId || null,
+          memoryId: input?.memoryId || ''
+        })
+      )
+    )
+
+    trackDisposable(
       orca.panels.handle('supervisor.memfwConversations', async (input) =>
         supervisorChat.listCrossAppConversations({
           projectHint: input?.projectHint || '',

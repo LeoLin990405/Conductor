@@ -72,6 +72,7 @@ const DEFAULT_SLASH_ITEMS: SlashCatalogItem[] = [
   { cmd: '/skill-create', category: 'skill', modeLabel: '造技能', desc: '派 Worker 编写新 SKILL.md 并通过 sa-skill-hub create 入冷仓建索引', keywords: 'skill-create 创建 创造 新建 编写 技能', vendorLabel: 'Skill Hub' },
   { cmd: '/learn', category: 'skill', modeLabel: '学技能', desc: '派 Worker 按证据三元组（cue/lesson/evidence）复盘并沉淀进 Skill Hub', keywords: 'learn 学习 沉淀 复盘 经验 教训 证据 技能', vendorLabel: 'Skill Hub' },
   { cmd: '/harness', category: 'skill', modeLabel: '领域进化', desc: '派 Worker 管理当前项目增量 Harness Profile（覆写/回滚/继承）', keywords: 'harness profile 领域 进化 配置 覆写 回滚', vendorLabel: 'Harness²' },
+  { cmd: '/remember', category: 'skill', modeLabel: '记入记忆', desc: '提炼当前对话长期记忆并在对话内弹出实时选定确认卡，经你确认后写入 memfw', keywords: 'remember 记忆 记住 沉淀 memfw 确认 归档', vendorLabel: 'memfw' },
   { cmd: '/skill-manage', category: 'skill', modeLabel: '管技能', desc: '派 Worker 管理 Skill Hub（列表/启停/更新/同步 GitHub 包/删除）', keywords: 'skill-manage 管理 列表 启用 禁用 删除 同步 技能', vendorLabel: 'Skill Hub' },
   { cmd: '/review', category: 'engineering', modeLabel: '只读', desc: '跨厂代码审查与风险定位', keywords: 'review 审查 评审 代码', vendorLabel: '跨厂' },
   { cmd: '/plan', category: 'engineering', modeLabel: '只读', desc: '架构拆解与分步实施计划', keywords: 'plan 规划 方案 架构', vendorLabel: '跨厂' },

@@ -34,6 +34,8 @@ import {
   addMemfwMemory,
   buildHarnessProfilePromptBlock,
   buildSkillHubDispatchContext,
+  createMemoryProposalHandlers,
+  deleteMemfwMemory,
   getMemfwHandoff,
   getMemfwHealth,
   getRelatedMemfwMemories,
@@ -273,6 +275,7 @@ export function createSupervisorChatManager({
     health: memfwBridge?.health || getMemfwHealth,
     add: memfwBridge?.add || addMemfwMemory,
     supersede: memfwBridge?.supersede || supersedeMemfwMemory,
+    delete: memfwBridge?.delete || deleteMemfwMemory,
     listConversations: memfwBridge?.listConversations || listMemfwConversations,
     getHandoff: memfwBridge?.getHandoff || getMemfwHandoff
   }
@@ -2120,6 +2123,17 @@ export function createSupervisorChatManager({
               })
             }
           }
+
+          // v9.8 Real-Time In-Chat `memfw` Write Confirmation Card (fail-closed: never auto-writes)
+          await memProposalHandlers.attachTurnMemoryProposals({
+            thread,
+            assistantMsg,
+            worktreeInfo,
+            scratchDir: ws.scratchDir,
+            brainProposals: parsed?.memoryProposals,
+            harnessCfg: replyHarnessCfg,
+            policy: replyPolicy
+          })
 
           assistantMsg.status = 'done'
           assistantMsg.content = finalContent
@@ -4258,6 +4272,23 @@ export function createSupervisorChatManager({
     return { ...res, ...(memoryGate ? { memoryGate } : {}), snapshot: getSnapshot(th?.id || threadId) }
   }
 
+  const memProposalHandlers = createMemoryProposalHandlers({
+    getThreads: () => threads,
+    getSnapshot,
+    persistAndNotify,
+    recordThreadEvent,
+    getPolicy: () => superAgent?.getSnapshot?.()?.policy || {},
+    sanitizeDecisionHarnessConfig,
+    evaluateMemoryGate,
+    bridge,
+    memfwVaultRoot,
+    fetchImpl,
+    invalidateMemfwHealth: () => {
+      cachedMemfwHealth = null
+    }
+  })
+  const { proposeMemfw, confirmMemfwProposal, dismissMemfwProposal, undoMemfwProposalItem } = memProposalHandlers
+
   async function listCrossAppConversations({ projectHint = '', limit = 8 } = {}) {
     return bridge.listConversations({ projectHint, limit, interactiveOnly: true, vaultRoot: memfwVaultRoot })
   }
@@ -4632,6 +4663,10 @@ export function createSupervisorChatManager({
     searchMemfw,
     showMemfw,
     saveToMemfw,
+    proposeMemfw,
+    confirmMemfwProposal,
+    dismissMemfwProposal,
+    undoMemfwProposalItem,
     listCrossAppConversations,
     handoffFromMemfw,
     findThreadForWorkspace,

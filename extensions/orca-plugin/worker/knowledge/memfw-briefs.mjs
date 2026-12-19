@@ -909,6 +909,47 @@ export async function supersedeMemfwMemory({
 }
 
 /**
+ * Undo/delete a freshly written memfw memory (`memfw delete <id> --apply`), retaining a hash-only tombstone.
+ */
+export async function deleteMemfwMemory({
+  memoryId,
+  vaultRoot = DEFAULT_MEMFW_VAULT,
+  dryRun = false,
+  timeoutMs = 12_000,
+  execRunner = null
+} = {}) {
+  const cleanId = String(memoryId || '').trim()
+  if (!SAFE_ID_RE.test(cleanId)) return { ok: false, error: '无效的 memfw 记忆 ID' }
+
+  const runExec = execRunner || execFileAsync
+  let bin = 'memfw'
+  if (!execRunner) {
+    bin = resolveMemfwBin()
+    if (!bin || !fs.existsSync(vaultRoot)) {
+      return { ok: false, error: 'memfw 不可用或 fleet-vault 不存在' }
+    }
+  }
+
+  const args = ['delete', cleanId, '-r', vaultRoot, dryRun ? '--dry-run' : '--apply']
+  try {
+    const { stdout } = await runExec(bin, args, {
+      env: { ...process.env, PATH: DEFAULT_PATH },
+      timeout: timeoutMs,
+      maxBuffer: 1024 * 1024
+    })
+    return {
+      ok: true,
+      id: cleanId,
+      dryRun: Boolean(dryRun),
+      output: String(stdout || '').trim().slice(0, 400)
+    }
+  } catch (err) {
+    const info = classifyMemfwError(err)
+    return { ok: false, errorCode: info.errorCode, error: info.message }
+  }
+}
+
+/**
  * Run read-only `memfw privacy audit --json` (introduced in memfw 0.8.3).
  * Returns `{ ok, supported, affectedCount, entries }` with counts only (never ids/bodies).
  */

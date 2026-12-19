@@ -162,6 +162,61 @@ export function slimDispatchApprovalForTransport(ap) {
   }
 }
 
+function slimMemoryProposalForTransport(mp) {
+  if (!mp || typeof mp !== 'object') return mp
+  const items = Array.isArray(mp.items)
+    ? mp.items.slice(0, 6).map((it) => ({
+        id: it.id,
+        title: String(it.title || '').slice(0, 120),
+        body: String(it.body || '').slice(0, 2400),
+        type: it.type || 'decision',
+        privacy: it.privacy || '',
+        reason: String(it.reason || '').slice(0, 180),
+        source: it.source || 'agent_propose',
+        recommendedAction: it.recommendedAction || 'add',
+        action: it.action || 'add',
+        selected: it.selected !== false,
+        suggestedTargetId: it.suggestedTargetId || null,
+        suggestedTargetTitle: it.suggestedTargetTitle ? String(it.suggestedTargetTitle).slice(0, 100) : null,
+        similarMemories: Array.isArray(it.similarMemories)
+          ? it.similarMemories.slice(0, 2).map((s) => ({
+              id: String(s?.id || ''),
+              title: String(s?.title || '').slice(0, 100),
+              excerpt: String(s?.excerpt || '').slice(0, 140)
+            }))
+          : [],
+        ...(it.memoryGate ? { memoryGate: it.memoryGate } : {})
+      }))
+    : []
+  const results = Array.isArray(mp.results)
+    ? mp.results.slice(0, 6).map((r) => ({
+        itemId: r.itemId,
+        ok: Boolean(r.ok),
+        action: r.action || 'add',
+        id: r.id || null,
+        supersededMemoryId: r.supersededMemoryId || null,
+        title: String(r.title || '').slice(0, 120),
+        type: r.type || 'decision',
+        privacy: r.privacy || null,
+        savedAt: r.savedAt || null,
+        undoneAt: r.undoneAt || null,
+        ...(r.error ? { error: String(r.error).slice(0, 220) } : {}),
+        ...(r.errorCode ? { errorCode: r.errorCode } : {}),
+        ...(r.tombstoned ? { tombstoned: true } : {})
+      }))
+    : []
+  return {
+    id: mp.id,
+    status: mp.status || 'pending',
+    source: mp.source || 'agent_propose',
+    createdAt: mp.createdAt || null,
+    resolvedAt: mp.resolvedAt || null,
+    vaultRoot: mp.vaultRoot || null,
+    items,
+    results
+  }
+}
+
 export function slimMessageForTransport(m, { isRecentMsg = false, contentCap = 6000 } = {}) {
   if (!m || typeof m !== 'object') return m
   const rawContent = String(m.content || '')
@@ -202,6 +257,7 @@ export function slimMessageForTransport(m, { isRecentMsg = false, contentCap = 6
   if (m.finishedAt) out.finishedAt = m.finishedAt
   if (recalled) out.recalledMemories = recalled
   if (m.savedToMemfw) out.savedToMemfw = m.savedToMemfw
+  if (m.memoryProposal) out.memoryProposal = slimMemoryProposalForTransport(m.memoryProposal)
   if (m.attention) out.attention = m.attention
   if (m.dispatchApproval) out.dispatchApproval = slimDispatchApprovalForTransport(m.dispatchApproval)
   if (m.groundingCheck) out.groundingCheck = m.groundingCheck

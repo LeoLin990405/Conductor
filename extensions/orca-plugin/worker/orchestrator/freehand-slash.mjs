@@ -136,6 +136,17 @@ export const FREEHAND_ORCHESTRATE_COMMANDS = Object.freeze({
     recommendedRole: 'implement',
     recommendedExecMode: 'build'
   }),
+  '/remember': Object.freeze({
+    cmd: '/remember',
+    category: 'skill',
+    modeLabel: '记入记忆',
+    composable: false,
+    control: false,
+    desc: '从当前对话提炼高价值长期记忆草案，并在对话内弹出实时选定确认卡，经你勾选确认后再正式写入 memfw',
+    keywords: 'remember 记忆 记住 沉淀 memfw 确认 归档 决策 踩坑',
+    recommendedRole: 'research',
+    recommendedExecMode: 'plan'
+  }),
   '/skill-manage': Object.freeze({
     cmd: '/skill-manage',
     category: 'skill',
@@ -474,6 +485,7 @@ export function resolveFreehandSlashPreflight({
       if (cmd === '/skill-create') modifiers.skillCreate = true
       if (cmd === '/learn') modifiers.learn = true
       if (cmd === '/harness') modifiers.harness = true
+      if (cmd === '/remember') modifiers.remember = true
       if (cmd === '/skill-manage') modifiers.skillManage = true
       remainder = parsed.args || ''
       if (!FREEHAND_ORCHESTRATE_COMMANDS[cmd].composable || cmd === '/skill') break
@@ -595,6 +607,11 @@ export function resolveFreehandSlashPreflight({
   if (modifiers.harness) {
     directiveLines.push(
       '[FREEHAND_HARNESS_PROFILE] User wants to inspect, evolve, or rollback a domain/project Harness Profile (Harness² `omitted-is-inherited` incremental overrides stored in `~/.conductor/harness-profiles/`). Dispatch a Worker (`sa-worker --agent auto --role implement --mode build`) to run `sa-harness-profile` (`list`, `show <domain>`, `save <domain> --addendum "..." --pinned-skills "a,b" --guard-json \'{"guard":"enforce"}\' --evidence "<proof>"`, `rollback <domain>`, `delete <domain>`) and report exact JSON results.'
+    )
+  }
+  if (modifiers.remember) {
+    directiveLines.push(
+      '[FREEHAND_REMEMBER] User wants to curate & save durable long-term memories to `memfw` via the real-time in-chat confirmation card. NEVER run `memfw add` directly. Distill 1–5 atomic, privacy-clean items (zero tokens/passwords/personal paths) from the recent discussion or user request, and return them in your final `reply` JSON as `"memoryProposals": [{"title":"<concise title>","body":"<concrete durable takeaway>","type":"decision|pitfall|preference|fact|open-question","privacy":"personal|shared|public|","reason":"<why worth keeping>"}]` (or stage via `sa-mem propose`). Briefly summarize what you proposed so the user can select, edit, and confirm writing in the live card.'
     )
   }
   if (modifiers.skillManage) {

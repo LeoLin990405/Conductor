@@ -17,6 +17,7 @@ import fs from 'node:fs'
 import {
   DEFAULT_MEMFW_VAULT,
   addMemfwMemory,
+  appendStagedMemoryProposal,
   auditMemfwPrivacy,
   getMemfwHandoff,
   listMemfwConversations,
@@ -25,7 +26,7 @@ import {
 } from '../worker/knowledge/index.mjs'
 
 function parseFlags(args) {
-  const out = { pos: [], n: 4, limit: 8, project: '', title: '', body: '', type: 'decision', privacy: '', vault: process.env.SA_MEMFW_VAULT || DEFAULT_MEMFW_VAULT }
+  const out = { pos: [], n: 4, limit: 8, project: '', title: '', body: '', type: 'decision', privacy: '', reason: '', vault: process.env.SA_MEMFW_VAULT || DEFAULT_MEMFW_VAULT }
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]
     if (a === '--') {
@@ -43,6 +44,7 @@ function parseFlags(args) {
     else if (a === '--body' || a === '-b') out.body = args[++i] || ''
     else if (a === '--type') out.type = args[++i] || 'decision'
     else if (a === '--privacy') out.privacy = args[++i] || ''
+    else if (a === '--reason') out.reason = args[++i] || ''
     else if (a === '-r' || a === '--vault') out.vault = args[++i] || out.vault
     else out.pos.push(a)
   }
@@ -147,7 +149,18 @@ async function main() {
         // non-fatal
       }
     }
-    console.log(`[sa-mem] 已通过 dry-run 校验并暂存候选提案：「${title}」（等待用户在界面点击「存入 memfw」确认落库）。`)
+    const scratchDir = process.env.SA_SCRATCH_DIR
+    if (scratchDir) {
+      appendStagedMemoryProposal({
+        scratchDir,
+        title,
+        body,
+        type: opts.type,
+        privacy: opts.privacy,
+        reason: opts.reason || 'sa-mem propose 实时提案'
+      })
+    }
+    console.log(`[sa-mem] 已通过 dry-run 校验并暂存候选提案：「${title}」（本轮回复结束将弹出实时记忆确认卡供用户勾选确认入库）。`)
     return
   }
 

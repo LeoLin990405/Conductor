@@ -36,6 +36,7 @@ import {
   SupervisorSnapshot
 } from '../lib/types'
 import { MarkdownBody } from './MarkdownBody'
+import { MemoryProposalCard } from './MemoryProposalCard'
 import { modelDisplayName, parseModelIdentity } from '../lib/model'
 
 const QUICK_STARTS = [
@@ -61,6 +62,10 @@ interface ChatPaneProps {
   onConfirmDispatch: (items: any[], rememberRole: boolean) => void
   onRejectDispatch: (reason: string) => void
   onSaveToMemfw: (msg: ChatMessage) => void
+  onConfirmMemfwProposal: (msgId: string, proposalId: string, items: any[]) => Promise<void>
+  onDismissMemfwProposal: (msgId: string, proposalId: string) => Promise<void>
+  onUndoMemfwItem: (msgId: string, proposalId: string, memoryId: string) => Promise<void>
+  memfwBusyMsgId?: string | null
   onRetry: (mode: 'resume' | 'restart') => void
   onOpenDiff: (wtPath?: string | null) => void
   onMarkReviewed: () => void
@@ -449,6 +454,10 @@ export function ChatPane({
   onConfirmDispatch,
   onRejectDispatch,
   onSaveToMemfw,
+  onConfirmMemfwProposal,
+  onDismissMemfwProposal,
+  onUndoMemfwItem,
+  memfwBusyMsgId = null,
   onRetry,
   onOpenDiff,
   onMarkReviewed,
@@ -962,6 +971,17 @@ export function ChatPane({
                       </div>
                     )}
 
+                    {msg.memoryProposal && (
+                      <MemoryProposalCard
+                        proposal={msg.memoryProposal}
+                        busy={memfwBusyMsgId === msg.id}
+                        onConfirm={(items) => onConfirmMemfwProposal(msg.id, msg.memoryProposal!.id, items)}
+                        onDismiss={() => onDismissMemfwProposal(msg.id, msg.memoryProposal!.id)}
+                        onUndoItem={(memoryId) => onUndoMemfwItem(msg.id, msg.memoryProposal!.id, memoryId)}
+                        onReopen={() => onSaveToMemfw(msg)}
+                      />
+                    )}
+
                     {!isBusy && (msg.content || isLast) && (
                       <div className="fd-msg-actions">
                         {msg.content && (
@@ -981,10 +1001,19 @@ export function ChatPane({
                           <button
                             type="button"
                             className={`fd-action-link${msg.savedToMemfw ? ' is-ok' : ''}`}
+                            disabled={memfwBusyMsgId === msg.id}
                             onClick={() => onSaveToMemfw(msg)}
                           >
                             <BookmarkPlus size={12} />
-                            <span>{msg.savedToMemfw ? '已存入 memfw' : '存入 memfw'}</span>
+                            <span>
+                              {memfwBusyMsgId === msg.id
+                                ? '提炼中…'
+                                : msg.savedToMemfw
+                                  ? '已存入 memfw'
+                                  : msg.memoryProposal?.status === 'pending'
+                                    ? '待确认 memfw'
+                                    : '存入 memfw'}
+                            </span>
                           </button>
                         )}
                         {msg.content && (

@@ -46,6 +46,7 @@ export default function App() {
   const [retrying, setRetrying] = useState(false)
   const [answering, setAnswering] = useState(false)
   const [confirmingDispatch, setConfirmingDispatch] = useState(false)
+  const [memfwBusyMsgId, setMemfwBusyMsgId] = useState<string | null>(null)
   const [probingFleet, setProbingFleet] = useState(false)
   const [optimisticTurn, setOptimisticTurn] = useState<OptimisticTurn | null>(null)
 
@@ -634,25 +635,84 @@ export default function App() {
   }
 
   const handleSaveToMemfw = async (msg: ChatMessage) => {
+    setMemfwBusyMsgId(msg.id)
     try {
-      const title = (msg.content || '').split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '').slice(0, 64) || 'Super-Agent 结论'
       const res = await callWorker(
-        'supervisor.memfwSave',
-        { threadId: activeThreadId, msgId: msg.id, title, body: msg.content || '', type: 'decision' },
+        'supervisor.memfwPropose',
+        { threadId: activeThreadId, msgId: msg.id, source: 'user_click' },
         12000
       )
       if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
-      toast(
-        res?.skippedByMemoryGate
-          ? 'MemoryGate 判定重复或低价值，已跳过写入'
-          : res?.supersededByMemoryGate
-            ? 'MemoryGate 已自动替换冲突旧记忆'
-            : res?.ok
-              ? '已存入 memfw 长期记忆'
-              : res?.error || '保存失败'
-      )
+      if (res?.ok) {
+        const n = res?.proposal?.items?.length || 1
+        toast(`已提炼 ${n} 条 memfw 记忆草案，请在对话卡片中勾选确认写入`)
+      } else {
+        toast(res?.error || '未能生成记忆确认草案')
+      }
     } catch (err: any) {
-      toast(`存入 memfw 失败：${err?.message || err}`)
+      toast(`提炼 memfw 草案失败：${err?.message || err}`)
+    } finally {
+      setMemfwBusyMsgId(null)
+    }
+  }
+
+  const handleConfirmMemfwProposal = async (msgId: string, proposalId: string, items: any[]) => {
+    setMemfwBusyMsgId(msgId)
+    try {
+      const res = await callWorker(
+        'supervisor.memfwConfirmProposal',
+        { threadId: activeThreadId, msgId, proposalId, items },
+        18000
+      )
+      if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+      if (res?.ok) {
+        const w = Number(res.writtenCount || 0)
+        const s = Number(res.supersededCount || 0)
+        const f = Number(res.failedCount || 0)
+        toast(
+          `已确认写入 memfw ${w} 条${s > 0 ? `（含替换 ${s} 条）` : ''}${f > 0 ? `，失败 ${f} 条` : ''}`
+        )
+      } else {
+        toast(res?.error || '写入 memfw 失败')
+      }
+    } catch (err: any) {
+      toast(`确认写入 memfw 失败：${err?.message || err}`)
+    } finally {
+      setMemfwBusyMsgId(null)
+    }
+  }
+
+  const handleDismissMemfwProposal = async (msgId: string, proposalId: string) => {
+    setMemfwBusyMsgId(msgId)
+    try {
+      const res = await callWorker(
+        'supervisor.memfwDismissProposal',
+        { threadId: activeThreadId, msgId, proposalId },
+        10000
+      )
+      if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+      toast('已跳过本次 memfw 记忆写入')
+    } catch (err: any) {
+      toast(`跳过失败：${err?.message || err}`)
+    } finally {
+      setMemfwBusyMsgId(null)
+    }
+  }
+
+  const handleUndoMemfwItem = async (msgId: string, proposalId: string, memoryId: string) => {
+    setMemfwBusyMsgId(msgId)
+    try {
+      const res = await callWorker(
+        'supervisor.memfwUndoItem',
+        { threadId: activeThreadId, msgId, proposalId, memoryId },
+        12000
+      )
+      if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+      toast(res?.ok ? `已撤销删除记忆 #${memoryId.slice(0, 10)}` : res?.error || '撤销失败')
+    } catch (err: any) {
+      toast(`撤销失败：${err?.message || err}`)
+    } finally {
+      setMemfwBusyMsgId(null)
     }
   }
 
@@ -799,6 +859,10 @@ export default function App() {
                   onConfirmDispatch={handleConfirmDispatch}
                   onRejectDispatch={handleRejectDispatch}
                   onSaveToMemfw={handleSaveToMemfw}
+                  onConfirmMemfwProposal={handleConfirmMemfwProposal}
+                  onDismissMemfwProposal={handleDismissMemfwProposal}
+                  onUndoMemfwItem={handleUndoMemfwItem}
+                  memfwBusyMsgId={memfwBusyMsgId}
                   onRetry={handleRetry}
                   onOpenDiff={handleOpenDiff}
                   onMarkReviewed={handleMarkReviewed}

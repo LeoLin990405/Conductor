@@ -126,6 +126,63 @@ export interface DispatchApproval {
   items: DispatchApprovalItem[]
 }
 
+export interface MemoryProposalSimilarHit {
+  id: string
+  title: string
+  excerpt?: string
+}
+
+export interface MemoryProposalItem {
+  id: string
+  title: string
+  body: string
+  type: 'decision' | 'pitfall' | 'preference' | 'fact' | 'open-question' | string
+  privacy?: string
+  reason?: string
+  source?: string
+  recommendedAction?: 'add' | 'supersede' | 'skip' | string
+  action?: 'add' | 'supersede' | string
+  selected?: boolean
+  suggestedTargetId?: string | null
+  suggestedTargetTitle?: string | null
+  similarMemories?: MemoryProposalSimilarHit[]
+  memoryGate?: {
+    status?: string
+    mode?: string
+    worthSavingProb?: number | null
+    action?: string | null
+    actionProb?: number | null
+    suggestedTargetId?: string | null
+  } | null
+}
+
+export interface MemoryProposalResult {
+  itemId: string
+  ok: boolean
+  action: 'add' | 'supersede' | string
+  id?: string | null
+  supersededMemoryId?: string | null
+  title: string
+  type?: string
+  privacy?: string | null
+  savedAt?: number
+  undoneAt?: number | null
+  error?: string | null
+  errorCode?: string | null
+  tombstoned?: boolean
+}
+
+export interface MemoryProposalPayload {
+  id: string
+  status: 'pending' | 'committed' | 'dismissed' | string
+  source: string
+  createdAt?: number
+  resolvedAt?: number | null
+  vaultRoot?: string | null
+  items: MemoryProposalItem[]
+  results?: MemoryProposalResult[]
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -155,7 +212,8 @@ export interface ChatMessage {
   error?: string | null
   finishedAt?: number | null
   recalledMemories?: Array<{ id: string; title: string; layer?: string; excerpt?: string }>
-  savedToMemfw?: boolean
+  savedToMemfw?: boolean | { id?: string | null; title?: string; count?: number; savedAt?: number } | null
+  memoryProposal?: MemoryProposalPayload | null
   attention?: AttentionPayload | null
   dispatchApproval?: DispatchApproval | null
   groundingCheck?: GroundingCheck | null
