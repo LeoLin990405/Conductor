@@ -25,6 +25,9 @@ export function OverviewView({
   const threads = snap.threads || []
   const needsPerson = threads.filter((t) => t.stage?.group === 'person')
   const working = threads.filter((t) => t.running || t.stage?.group === 'working')
+  const restThreads = threads.filter(
+    (t) => t.stage?.group !== 'person' && !(t.running || t.stage?.group === 'working')
+  )
   const activeWorkers = ov.activeWorkers || []
 
   return (
@@ -139,6 +142,34 @@ export function OverviewView({
             </div>
           )}
         </section>
+
+        <section className="fd-board-sec">
+          <h2 className="fd-board-title">已就绪 / 近期对话 ({restThreads.length})</h2>
+          {restThreads.length === 0 ? (
+            <div className="fd-rail-empty">暂无其他空闲或待追问工单。</div>
+          ) : (
+            <div className="fd-board-list">
+              {restThreads.map((t) => (
+                <button key={t.id} type="button" className="fd-board-row" onClick={() => onSelectThread(t.id)}>
+                  <span className="fd-live-dot tone-ok" />
+                  <div className="fd-board-row-body">
+                    <div className="fd-board-row-title">{t.title || '新协作对话'}</div>
+                    <div className="fd-board-row-sub">
+                      <FolderGit2 size={11} />
+                      <span className="fd-board-row-tag">{t.worktreeName || '活跃工作区'}</span>
+                      <span className="tnum">· {Math.ceil((t.messageCount || 0) / 2)} 轮</span>
+                      {t.updatedAt ? <span>· {formatRelativeTime(t.updatedAt)}</span> : null}
+                    </div>
+                  </div>
+                  <span className={`fd-status-pill tone-${t.stage?.tone || 'neutral'}`}>
+                    {t.stage?.label || '等待追问'}
+                  </span>
+                  <ArrowUpRight size={13} className="fd-muted-icon" />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
     </div>
   )
@@ -161,7 +192,7 @@ export function ExecutionView({
     if (filter === 'idle' && (t.running || t.stage?.group === 'person' || t.stage?.group === 'working')) return false
     if (query.trim()) {
       const q = query.trim().toLowerCase()
-      return `${t.title || ''} ${t.worktreeName || ''}`.toLowerCase().includes(q)
+      return `${t.title || ''} ${t.worktreeName || ''} ${t.worktreePath || ''} ${t.id || ''}`.toLowerCase().includes(q)
     }
     return true
   })
