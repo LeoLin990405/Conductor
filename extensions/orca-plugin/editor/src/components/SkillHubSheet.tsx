@@ -13,8 +13,10 @@ import {
   Package,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X
@@ -32,6 +34,20 @@ export interface SkillHubItem {
   origin: string
   description: string
   tags: string[]
+  experienceCount?: number
+  lastEvidenceAt?: string | null
+  updatedAt: string | null
+}
+
+interface HarnessProfileItem {
+  domain: string
+  version: number
+  systemPromptAddendum: string
+  pinnedSkills: string[]
+  guardOverrides: Record<string, string>
+  roleOverrides: Record<string, string>
+  evidence: string
+  hasRollback: boolean
   updatedAt: string | null
 }
 
@@ -65,7 +81,7 @@ interface SkillHubDetail {
 }
 
 type SourceFilter = 'all' | 'local' | 'external' | 'disabled'
-type SheetMode = 'list' | 'detail' | 'create'
+type SheetMode = 'list' | 'detail' | 'create' | 'profiles'
 type DetailSubMode = 'preview' | 'edit' | 'learn'
 
 function previewSlug(raw: string): string {
@@ -128,10 +144,24 @@ export function SkillHubSheet({ open, onOpenChange, onToast }: SkillHubSheetProp
   const [editBody, setEditBody] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
 
-  // Learn experience draft
-  const [learnText, setLearnText] = useState('')
+  // Learn experience draft (Harness² cue + lesson + evidence triplet)
+  const [learnCue, setLearnCue] = useState('')
+  const [learnLesson, setLearnLesson] = useState('')
+  const [learnEvidence, setLearnEvidence] = useState('')
   const [learnSource, setLearnSource] = useState('')
   const [savingLearn, setSavingLearn] = useState(false)
+
+  // Per-domain Harness Profiles (`omitted-is-inherited`)
+  const [profiles, setProfiles] = useState<HarnessProfileItem[]>([])
+  const [profilesLoading, setProfilesLoading] = useState(false)
+  const [hpDomain, setHpDomain] = useState('')
+  const [hpAddendum, setHpAddendum] = useState('')
+  const [hpPinnedSkills, setHpPinnedSkills] = useState('')
+  const [hpGrounding, setHpGrounding] = useState('')
+  const [hpGuard, setHpGuard] = useState('')
+  const [hpEvidence, setHpEvidence] = useState('')
+  const [savingProfile, setSavingProfile] = useState(false)
+  const [rollingBackDomain, setRollingBackDomain] = useState<string | null>(null)
 
   // Delete confirmation (skillId or packId)
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<string | null>(null)
@@ -455,15 +485,112 @@ export function SkillHubSheet({ open, onOpenChange, onToast }: SkillHubSheetProp
     }
   }
 
+  const loadProfiles = useCallback(async () => {
+    setProfilesLoading(true)
+    try {
+      const res = await callWorker('supervisor.harnessProfileList', {}, 10000)
+      if (Array.isArray(res?.profiles)) setProfiles(res.profiles)
+    } catch {
+      // non-fatal
+    } finally {
+      setProfilesLoading(false)
+    }
+  }, [])
+
+  const openProfilesTab = () => {
+    setMode('profiles')
+    loadProfiles()
+  }
+
+  const editExistingProfile = (p: HarnessProfileItem) => {
+    setHpDomain(p.domain)
+    setHpAddendum(p.systemPromptAddendum || '')
+    setHpPinnedSkills((p.pinnedSkills || []).join(', '))
+    setHpGuard(p.guardOverrides?.guard || '')
+    setHpGrounding(p.guardOverrides?.grounding || '')
+    setHpEvidence(p.evidence || '')
+  }
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (savingProfile) return
+    const domain = hpDomain.trim()
+    if (!domain) {
+      onToast('请输入项目或领域标识（如 conductor-dev / memfw）')
+      return
+    }
+    const guardOverrides: Record<string, string> = {}
+    if (hpGuard) guardOverrides.guard = hpGuard
+    if (hpGrounding) guardOverrides.grounding = hpGrounding
+    setSavingProfile(true)
+    try {
+      const res = await callWorker(
+        'supervisor.harnessProfileSave',
+        {
+          domain,
+          systemPromptAddendum: hpAddendum.trim(),
+          pinnedSkills: parseTagsInput(hpPinnedSkills),
+          guardOverrides: Object.keys(guardOverrides).length > 0 ? guardOverrides : null,
+          evidence: hpEvidence.trim()
+        },
+        15000
+      )
+      if (!res?.ok) {
+        onToast(`保存领域 Harness 失败：${res?.error || '未知错误'}`)
+        return
+      }
+      if (Array.isArray(res?.list?.profiles)) setProfiles(res.list.profiles)
+      else await loadProfiles()
+      onToast(`已保存领域 Harness Profile：${res.domain} (v${res.profile?.version || 1})`)
+    } catch (err: any) {
+      onToast(`保存领域 Harness 失败：${err?.message || err}`)
+    } finally {
+      setSavingProfile(false)
+    }
+  }
+
+  const handleRollbackProfile = async (domain: string) => {
+    if (rollingBackDomain) return
+    setRollingBackDomain(domain)
+    try {
+      const res = await callWorker('supervisor.harnessProfileRollback', { domain }, 12000)
+      if (!res?.ok) {
+        onToast(`回滚失败：${res?.error || '无历史快照'}`)
+        return
+      }
+      if (Array.isArray(res?.list?.profiles)) setProfiles(res.list.profiles)
+      else await loadProfiles()
+      onToast(`已回滚 ${domain} 到上一版本快照`)
+    } catch (err: any) {
+      onToast(`回滚失败：${err?.message || err}`)
+    } finally {
+      setRollingBackDomain(null)
+    }
+  }
+
+  const handleDeleteProfile = async (domain: string) => {
+    try {
+      const res = await callWorker('supervisor.harnessProfileDelete', { domain }, 12000)
+      if (!res?.ok) {
+        onToast(`删除失败：${res?.error || '未知错误'}`)
+        return
+      }
+      if (Array.isArray(res?.list?.profiles)) setProfiles(res.list.profiles)
+      else await loadProfiles()
+      onToast(`已删除领域 Harness Profile：${domain}`)
+    } catch (err: any) {
+      onToast(`删除失败：${err?.message || err}`)
+    }
+  }
+
   const handleAppendLesson = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!detail || !detail.isLocal || savingLearn) return
-    const rawLines = learnText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-    if (rawLines.length === 0) {
-      onToast('请输入至少一条要沉淀的学习经验')
+    const cue = learnCue.trim()
+    const lesson = learnLesson.trim()
+    const evidence = learnEvidence.trim()
+    if (!cue || !lesson || !evidence) {
+      onToast('请完整填写触发信号 (Cue)、规则教训 (Lesson) 与真实证据 (Evidence)')
       return
     }
     setSavingLearn(true)
@@ -472,7 +599,10 @@ export function SkillHubSheet({ open, onOpenChange, onToast }: SkillHubSheetProp
         'supervisor.skillHubLearn',
         {
           name: detail.name,
-          lessons: rawLines,
+          cue,
+          lesson,
+          evidence,
+          requireEvidence: true,
           source: learnSource.trim() || 'Skill Hub UI'
         },
         20000
@@ -481,11 +611,17 @@ export function SkillHubSheet({ open, onOpenChange, onToast }: SkillHubSheetProp
         onToast(`追加经验失败：${res?.error || '未知错误'}`)
         return
       }
-      setLearnText('')
+      setLearnCue('')
+      setLearnLesson('')
+      setLearnEvidence('')
       setLearnSource('')
       await Promise.all([loadList(), loadDetail(detail.skillId, 'SKILL.md')])
       setDetailSubMode('preview')
-      onToast(`已向 ${detail.skillId} 追加学习经验并重建索引`)
+      onToast(
+        res.action === 'deduped'
+          ? `${detail.skillId} 已存在相同证据经验，已自动幂等去重`
+          : `已向 ${detail.skillId} 沉淀证据三元组并重建索引`
+      )
     } catch (err: any) {
       onToast(`追加经验失败：${err?.message || err}`)
     } finally {
@@ -593,6 +729,15 @@ export function SkillHubSheet({ open, onOpenChange, onToast }: SkillHubSheetProp
               </span>
             </div>
             <div className="fd-skill-head-actions">
+              <button
+                type="button"
+                className={`fd-btn-ghost fd-btn-xs${mode === 'profiles' ? ' is-active' : ''}`}
+                onClick={mode === 'profiles' ? backToList : openProfilesTab}
+                title="管理按项目/领域增量继承的 Harness Profile（omitted-is-inherited）"
+              >
+                <SlidersHorizontal size={11} />
+                <span>{mode === 'profiles' ? '技能冷仓' : '领域 Harness'}</span>
+              </button>
               <button
                 type="button"
                 className="fd-btn-ghost fd-btn-xs"
@@ -1089,15 +1234,36 @@ export function SkillHubSheet({ open, onOpenChange, onToast }: SkillHubSheetProp
                   {detailSubMode === 'learn' && detail.isLocal && (
                     <form className="fd-skill-form" onSubmit={handleAppendLesson}>
                       <div className="fd-skill-learn-hint">
-                        将以带日期的 <code>## Learned Update</code> 段落幂等追加到 <code>{detail.skillId}</code> 末尾，并立即重建 memfw 检索索引。
+                        遵循 Harness² 证据三元组契约（<strong>Cue + Lesson + Evidence</strong>）：缺真实证据的空泛结论将被拦截，命中重复经验自动幂等去重。
                       </div>
-                      <label className="fd-skill-field fd-skill-field--grow">
-                        <span className="fd-skill-label">新学习经验（每行一条规则）</span>
+                      <label className="fd-skill-field">
+                        <span className="fd-skill-label">触发信号 (Cue) *</span>
+                        <input
+                          type="text"
+                          className="fd-input"
+                          value={learnCue}
+                          onChange={(e) => setLearnCue(e.target.value)}
+                          placeholder="如：流式输出包含 ```ts 代码块，在流结束瞬间坍塌成纯文本"
+                          disabled={savingLearn}
+                        />
+                      </label>
+                      <label className="fd-skill-field">
+                        <span className="fd-skill-label">规则教训 (Lesson) *</span>
                         <textarea
                           className="fd-skill-textarea fd-skill-textarea--sm"
-                          value={learnText}
-                          onChange={(e) => setLearnText(e.target.value)}
-                          placeholder="例如：&#10;禁止在 CSS 中使用 transition: all，必须显式列出过渡属性&#10;窄宽度下卡片名称需设置 min-width: 0 与 text-overflow: ellipsis"
+                          value={learnLesson}
+                          onChange={(e) => setLearnLesson(e.target.value)}
+                          placeholder="如：extractTopLevelJsonObjects 严禁全局 strip ```，仅在 depth > 0 时进入字符串状态机"
+                          disabled={savingLearn}
+                        />
+                      </label>
+                      <label className="fd-skill-field">
+                        <span className="fd-skill-label">真实证据 (Evidence：命令/测试/日志) *</span>
+                        <textarea
+                          className="fd-skill-textarea fd-skill-textarea--sm mono"
+                          value={learnEvidence}
+                          onChange={(e) => setLearnEvidence(e.target.value)}
+                          placeholder="如：实机测试 verify-v951-live-settled.png 验证 HAS_TS_FENCE=true，单测 v95-streaming-render.test.mjs 4/4 pass"
                           disabled={savingLearn}
                         />
                       </label>
@@ -1108,7 +1274,7 @@ export function SkillHubSheet({ open, onOpenChange, onToast }: SkillHubSheetProp
                           className="fd-input"
                           value={learnSource}
                           onChange={(e) => setLearnSource(e.target.value)}
-                          placeholder="如 v9.6 视觉复盘 / 生产排障"
+                          placeholder="如 v9.7 实机复盘 / PR #346"
                           disabled={savingLearn}
                         />
                       </label>
@@ -1124,16 +1290,184 @@ export function SkillHubSheet({ open, onOpenChange, onToast }: SkillHubSheetProp
                         <button
                           type="submit"
                           className="fd-btn-primary fd-btn-sm"
-                          disabled={savingLearn || !learnText.trim()}
+                          disabled={savingLearn || !learnCue.trim() || !learnLesson.trim() || !learnEvidence.trim()}
                         >
                           <Lightbulb size={12} />
-                          <span>{savingLearn ? '沉淀中…' : '追加学习经验'}</span>
+                          <span>{savingLearn ? '沉淀中…' : '沉淀证据经验'}</span>
                         </button>
                       </div>
                     </form>
                   )}
                 </>
               ) : null}
+            </div>
+          )}
+
+          {mode === 'profiles' && (
+            <div className="fd-sheet-body fd-skill-body">
+              <div className="fd-skill-learn-hint">
+                按项目/领域存储增量 <strong>Harness Profile</strong>（<code>omitted-is-inherited</code>：留空项自动继承全局默认；每次保存自动保留上一版快照，支持一键回滚）。
+              </div>
+
+              {profilesLoading && profiles.length === 0 ? (
+                <div className="fd-inspector-empty">正在读取领域 Harness Profiles…</div>
+              ) : profiles.length > 0 ? (
+                <div className="fd-skill-list">
+                  {profiles.map((p) => (
+                    <div key={p.domain} className="fd-skill-card">
+                      <div className="fd-skill-card-head">
+                        <div className="fd-skill-card-main">
+                          <span className="fd-skill-card-name mono">{p.domain}</span>
+                          <span className="fd-chip-meta mono tnum">v{p.version}</span>
+                          {Object.keys(p.guardOverrides || {}).length > 0 && (
+                            <span className="fd-chip-meta tone-warn">
+                              护栏覆写 {Object.keys(p.guardOverrides).length}
+                            </span>
+                          )}
+                          {p.pinnedSkills.length > 0 && (
+                            <span className="fd-chip-meta tone-accent">
+                              固定技能 {p.pinnedSkills.length}
+                            </span>
+                          )}
+                        </div>
+                        <div className="fd-row-gap">
+                          <button
+                            type="button"
+                            className="fd-btn-ghost fd-btn-xs"
+                            onClick={() => editExistingProfile(p)}
+                          >
+                            编辑
+                          </button>
+                          {p.hasRollback && (
+                            <button
+                              type="button"
+                              className="fd-btn-ghost fd-btn-xs"
+                              disabled={rollingBackDomain === p.domain}
+                              onClick={() => handleRollbackProfile(p.domain)}
+                              title="回滚到上一版本快照"
+                            >
+                              <RotateCcw size={11} />
+                              <span>回滚</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="fd-icon-btn is-danger"
+                            onClick={() => handleDeleteProfile(p.domain)}
+                            title={`删除 ${p.domain}`}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                      {p.systemPromptAddendum && (
+                        <div className="fd-skill-card-desc">{p.systemPromptAddendum}</div>
+                      )}
+                      {p.pinnedSkills.length > 0 && (
+                        <div className="fd-skill-tags">
+                          {p.pinnedSkills.map((sk) => (
+                            <span key={sk} className="fd-skill-tag mono">
+                              {sk}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="fd-skill-empty">
+                  <SlidersHorizontal size={16} className="fd-muted-icon" />
+                  <div className="fd-skill-empty-text">暂无领域 Harness Profile，可在下方按项目名新建增量覆写。</div>
+                </div>
+              )}
+
+              <form className="fd-skill-form" onSubmit={handleSaveProfile}>
+                <label className="fd-skill-field">
+                  <span className="fd-skill-label">项目 / 领域标识 (domain) *</span>
+                  <input
+                    type="text"
+                    className="fd-input mono"
+                    value={hpDomain}
+                    onChange={(e) => setHpDomain(e.target.value)}
+                    placeholder="如 conductor-dev / memfw / alphacn"
+                    disabled={savingProfile}
+                  />
+                </label>
+                <label className="fd-skill-field">
+                  <span className="fd-skill-label">项目专属调度补充规则 (systemPromptAddendum，留空继承全局)</span>
+                  <textarea
+                    className="fd-skill-textarea fd-skill-textarea--sm"
+                    value={hpAddendum}
+                    onChange={(e) => setHpAddendum(e.target.value)}
+                    placeholder="如：改完前端必须跑 npm run build:panels 与 260px 窄栏截图验证，严禁提交根目录未跟踪文件。"
+                    disabled={savingProfile}
+                  />
+                </label>
+                <label className="fd-skill-field">
+                  <span className="fd-skill-label">固定注入技能 (pinnedSkills，逗号分隔 skillId)</span>
+                  <input
+                    type="text"
+                    className="fd-input mono"
+                    value={hpPinnedSkills}
+                    onChange={(e) => setHpPinnedSkills(e.target.value)}
+                    placeholder="如 emilkowalski/apple-design, local/sqlite-busy-guard"
+                    disabled={savingProfile}
+                  />
+                </label>
+                <div className="fd-skill-profile-guards">
+                  <label className="fd-skill-field">
+                    <span className="fd-skill-label">执行防护覆写</span>
+                    <select
+                      className="fd-select"
+                      value={hpGuard}
+                      onChange={(e) => setHpGuard(e.target.value)}
+                      disabled={savingProfile}
+                    >
+                      <option value="">继承全局</option>
+                      <option value="off">关 (off)</option>
+                      <option value="shadow">观察 (shadow)</option>
+                      <option value="enforce">拦截 (enforce)</option>
+                    </select>
+                  </label>
+                  <label className="fd-skill-field">
+                    <span className="fd-skill-label">汇报核实覆写</span>
+                    <select
+                      className="fd-select"
+                      value={hpGrounding}
+                      onChange={(e) => setHpGrounding(e.target.value)}
+                      disabled={savingProfile}
+                    >
+                      <option value="">继承全局</option>
+                      <option value="off">关 (off)</option>
+                      <option value="shadow">观察 (shadow)</option>
+                      <option value="enforce">拦截 (enforce)</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="fd-skill-field">
+                  <span className="fd-skill-label">采纳依据 (evidence，可选)</span>
+                  <input
+                    type="text"
+                    className="fd-input"
+                    value={hpEvidence}
+                    onChange={(e) => setHpEvidence(e.target.value)}
+                    placeholder="如：/probe 双探针对比发现开启 grounding=enforce 后零虚报"
+                    disabled={savingProfile}
+                  />
+                </label>
+                <div className="fd-sheet-foot">
+                  <span className="fd-subtle-meta">保存自动留快照 · 支持一键回滚</span>
+                  <button
+                    type="submit"
+                    className="fd-btn-primary fd-btn-sm"
+                    disabled={savingProfile || !hpDomain.trim()}
+                  >
+                    <Save size={12} />
+                    <span>{savingProfile ? '保存中…' : '保存领域 Harness'}</span>
+                  </button>
+                </div>
+              </form>
             </div>
           )}
 

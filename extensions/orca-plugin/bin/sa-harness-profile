@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+/**
+ * bin/sa-harness-profile
+ *
+ * Manage per-domain incremental Harness Profiles (`omitted-is-inherited` contract, Conductor v9.7).
+ * Usage:
+ *   sa-harness-profile list [--json]
+ *   sa-harness-profile show <domain>
+ *   sa-harness-profile save <domain> [--addendum "<rules>"] [--pinned-skills "a,b"] [--guard-json '{"guard":"enforce"}'] [--role-json '{"review":"claude"}'] [--evidence "<proof>"]
+ *   sa-harness-profile rollback <domain>
+ *   sa-harness-profile delete <domain>
+ */
+
+import {
+  DEFAULT_HARNESS_PROFILES_DIR,
+  deleteHarnessProfile,
+  listHarnessProfiles,
+  loadHarnessProfile,
+  rollbackHarnessProfile,
+  saveHarnessProfile
+} from '../worker/knowledge/harness-profile.mjs'
+
+function parseArgs(argv) {
+  const positionals = []
+  const flags = {}
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]
+    if (!tok.startsWith('--')) {
+      positionals.push(tok)
+      continue
+    }
+    const eq = tok.indexOf('=')
+    if (eq !== -1) {
+      flags[tok.slice(2, eq)] = tok.slice(eq + 1)
+      continue
+    }
+    const key = tok.slice(2)
+    const next = argv[i + 1]
+    if (next !== undefined && !next.startsWith('--')) {
+      flags[key] = next
+      i += 1
+    } else {
+      flags[key] = true
+    }
+  }
+  return { command: positionals[0] || 'help', positionals: positionals.slice(1), flags }
+}
+
+function parseJsonFlag(val, label) {
+  if (val === undefined) return undefined
+  if (val === '' || val === 'null') return null
+  try {
+    return JSON.parse(String(val))
+  } catch (err) {
+    console.error(`[sa-harness-profile] Invalid JSON for --${label}: ${err.message}`)
+    process.exit(2)
+  }
+}
+
+function main() {
+  const { command, positionals, flags } = parseArgs(process.argv.slice(2))
+  const profilesDir =
+    (typeof flags['profiles-dir'] === 'string' && flags['profiles-dir'].trim()) ||
+    process.env.HARNESS_PROFILES_DIR ||
+    DEFAULT_HARNESS_PROFILES_DIR
+
+  if (command === 'help' || command === '--help' || command === '-h' || flags.help) {
+    console.log(`sa-harness-profile — Per-domain incremental Harness Profiles (omitted-is-inherited)
+
+Usage:
+  sa-harness-profile list [--profiles-dir <dir>]
+  sa-harness-profile show <domain>
+  sa-harness-profile save <domain> [--addendum "<rules>"] [--pinned-skills "a,b"] [--guard-json '<json>'] [--role-json '<json>'] [--evidence "<proof>"]
+  sa-harness-profile rollback <domain>
+  sa-harness-profile delete <domain>
+`)
+    process.exit(0)
+  }
+
+  if (command === 'list') {
+    const res = listHarnessProfiles({ profilesDir })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  const domain = positionals[0]
+  if (!domain) {
+    console.error(`[sa-harness-profile] Missing <domain> for "${command}".`)
+    process.exit(2)
+  }
+
+  if (command === 'show' || command === 'get') {
+    const profile = loadHarnessProfile({ domain, profilesDir })
+    console.log(JSON.stringify({ ok: Boolean(profile), domain, profile }, null, 2))
+    process.exit(profile ? 0 : 1)
+  }
+
+  if (command === 'save' || command === 'set') {
+    const res = saveHarnessProfile({
+      domain,
+      systemPromptAddendum: typeof flags.addendum === 'string' ? flags.addendum : undefined,
+      pinnedSkills: typeof flags['pinned-skills'] === 'string' ? flags['pinned-skills'] : undefined,
+      guardOverrides: parseJsonFlag(flags['guard-json'], 'guard-json'),
+      roleOverrides: parseJsonFlag(flags['role-json'], 'role-json'),
+      evidence: typeof flags.evidence === 'string' ? flags.evidence : '',
+      profilesDir
+    })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  if (command === 'rollback') {
+    const res = rollbackHarnessProfile({ domain, profilesDir })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  if (command === 'delete' || command === 'rm') {
+    const res = deleteHarnessProfile({ domain, profilesDir })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  console.error(`[sa-harness-profile] Unknown command: ${command}`)
+  process.exit(2)
+}
+
+main()

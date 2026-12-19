@@ -1,0 +1,461 @@
+/**
+ * Per-Domain / Per-Project Incremental Harness Profile Engine (Conductor v9.7, inspired by Harness²).
+ *
+ * Contract: `omitted-is-inherited`
+ * - Each profile stored at `~/.conductor/harness-profiles/<domainSlug>.json` only records
+ *   explicit incremental overrides on top of Conductor's global defaults.
+ * - Omitted keys automatically inherit global policy / roleBindings / default prompt.
+ * - Every mutation snapshots the previous active state into `previousSnapshot` so any bad
+ *   harness evolution supports deterministic 1-click rollback (`fell_back` semantics).
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { DEFAULT_SKILL_HUB_DIR, loadSkillHubRegistry, readSkillContent } from './skill-hub.mjs'
+
+export const DEFAULT_HARNESS_PROFILES_DIR = path.join(os.homedir(), '.conductor', 'harness-profiles')
+
+const VALID_GUARD_KEYS = new Set(['contextReadiness', 'guard', 'supervision', 'grounding', 'memoryGate'])
+const VALID_GUARD_MODES = new Set(['off', 'shadow', 'enforce'])
+const MAX_ADDENDUM_CHARS = 1500
+const MAX_PINNED_SKILLS = 8
+const MAX_PINNED_SKILL_PREVIEW_CHARS = 1600
+
+function writeJsonAtomicPrivate(filePath, obj) {
+  const dir = path.dirname(filePath)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+  fs.renameSync(tmp, filePath)
+}
+
+export function normalizeDomainKey(raw) {
+  const clean = String(raw || '')
+    .trim()
+    .split(/\s*[·•]\s*/)[0]
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '')
+  if (!clean || clean.length > 64 || clean.includes('..')) {
+    throw new Error(`Invalid harness profile domain: "${raw}"`)
+  }
+  return clean
+}
+
+export function deriveProjectDomainKey({ worktreeName = '', worktreePath = '' } = {}) {
+  const wn = String(worktreeName || '').trim()
+  if (wn) {
+    const head = wn.split(/\s*[·•]\s*/)[0].trim()
+    if (head && !/^(main|master|head|dev|default)$/i.test(head)) {
+      try {
+        return normalizeDomainKey(head)
+      } catch {
+        // fallback to path
+      }
+    }
+  }
+  const wp = String(worktreePath || '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  if (wp) {
+    const segs = wp.split('/').filter(Boolean)
+    const last = segs.at(-1) || ''
+    const pick = /^(main|master|head|worktree)$/i.test(last) && segs.length >= 2 ? segs.at(-2) || last : last
+    if (pick) {
+      try {
+        return normalizeDomainKey(pick)
+      } catch {
+        return ''
+      }
+    }
+  }
+  return ''
+}
+
+function sanitizeGuardOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (!VALID_GUARD_KEYS.has(k)) continue
+    const mode = String(v || '').trim().toLowerCase()
+    if (!VALID_GUARD_MODES.has(mode)) continue
+    // Supervision gate is shadow/off only (never auto-halts tasks)
+    out[k] = k === 'supervision' && mode === 'enforce' ? 'shadow' : mode
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function sanitizeRoleOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = {}
+  for (const [role, agentId] of Object.entries(raw)) {
+    const r = String(role || '').trim().toLowerCase()
+    const a = String(agentId || '').trim()
+    if (!r || !/^[a-z0-9_-]{2,24}$/.test(r) || !a || a.length > 48) continue
+    out[r] = a
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function sanitizePinnedSkills(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[,，\n]+/)
+      : []
+  const cleaned = Array.from(
+    new Set(
+      list
+        .map((s) => String(s || '').trim())
+        .filter((s) => s && !s.includes('..') && s.length <= 96)
+    )
+  ).slice(0, MAX_PINNED_SKILLS)
+  return cleaned.length > 0 ? cleaned : undefined
+}
+
+function profileFilePath(domain, profilesDir = DEFAULT_HARNESS_PROFILES_DIR) {
+  const slug = normalizeDomainKey(domain)
+  const root = path.resolve(profilesDir)
+  const file = path.resolve(root, `${slug}.json`)
+  if (!file.startsWith(`${root}${path.sep}`)) {
+    throw new Error(`Profile path escaped root: ${domain}`)
+  }
+  return { slug, file }
+}
+
+function extractActiveFields(profile) {
+  const snap = {}
+  if (typeof profile?.systemPromptAddendum === 'string' && profile.systemPromptAddendum.trim()) {
+    snap.systemPromptAddendum = profile.systemPromptAddendum.trim()
+  }
+  if (Array.isArray(profile?.pinnedSkills) && profile.pinnedSkills.length > 0) {
+    snap.pinnedSkills = [...profile.pinnedSkills]
+  }
+  if (profile?.guardOverrides && Object.keys(profile.guardOverrides).length > 0) {
+    snap.guardOverrides = { ...profile.guardOverrides }
+  }
+  if (profile?.roleOverrides && Object.keys(profile.roleOverrides).length > 0) {
+    snap.roleOverrides = { ...profile.roleOverrides }
+  }
+  return snap
+}
+
+export function loadHarnessProfile({ domain, profilesDir = DEFAULT_HARNESS_PROFILES_DIR } = {}) {
+  try {
+    const { slug, file } = profileFilePath(domain, profilesDir)
+    if (!fs.existsSync(file)) return null
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object') return null
+    return { ...parsed, domain: parsed.domain || slug }
+  } catch {
+    return null
+  }
+}
+
+export function listHarnessProfiles({ profilesDir = DEFAULT_HARNESS_PROFILES_DIR } = {}) {
+  try {
+    if (!fs.existsSync(profilesDir)) return { ok: true, total: 0, profiles: [] }
+    const profiles = []
+    for (const ent of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+      if (!ent.isFile() || !ent.name.endsWith('.json')) continue
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(profilesDir, ent.name), 'utf8'))
+        if (parsed && typeof parsed === 'object' && parsed.domain) {
+          profiles.push({
+            domain: parsed.domain,
+            version: Number(parsed.version || 1),
+            systemPromptAddendum: parsed.systemPromptAddendum || '',
+            pinnedSkills: Array.isArray(parsed.pinnedSkills) ? parsed.pinnedSkills : [],
+            guardOverrides: parsed.guardOverrides || {},
+            roleOverrides: parsed.roleOverrides || {},
+            evidence: parsed.evidence || '',
+            adoptedFrom: parsed.adoptedFrom || null,
+            hasRollback: Boolean(parsed.previousSnapshot),
+            updatedAt: parsed.updatedAt || null
+          })
+        }
+      } catch {
+        // skip corrupted file
+      }
+    }
+    profiles.sort((a, b) => String(a.domain).localeCompare(String(b.domain)))
+    return { ok: true, total: profiles.length, profiles }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err), total: 0, profiles: [] }
+  }
+}
+
+/**
+ * Create or incrementally update a domain Harness Profile (`omitted-is-inherited`).
+ * Passing `null` or empty explicitly clears a field back to global inheritance;
+ * passing `undefined` preserves the existing profile field.
+ */
+export function saveHarnessProfile({
+  domain,
+  systemPromptAddendum = undefined,
+  pinnedSkills = undefined,
+  guardOverrides = undefined,
+  roleOverrides = undefined,
+  evidence = '',
+  adoptedFrom = null,
+  profilesDir = DEFAULT_HARNESS_PROFILES_DIR
+} = {}) {
+  let slug
+  let file
+  try {
+    ;({ slug, file } = profileFilePath(domain, profilesDir))
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+
+  const prev = loadHarnessProfile({ domain: slug, profilesDir })
+  const prevActive = prev ? extractActiveFields(prev) : null
+
+  const next = {
+    version: prev ? Number(prev.version || 1) + 1 : 1,
+    domain: slug,
+    updatedAt: new Date().toISOString()
+  }
+
+  // Merge each editable surface under omitted-is-inherited semantics
+  if (systemPromptAddendum !== undefined) {
+    const clean = String(systemPromptAddendum || '').trim().slice(0, MAX_ADDENDUM_CHARS)
+    if (clean) next.systemPromptAddendum = clean
+  } else if (prev?.systemPromptAddendum) {
+    next.systemPromptAddendum = prev.systemPromptAddendum
+  }
+
+  if (pinnedSkills !== undefined) {
+    const clean = sanitizePinnedSkills(pinnedSkills)
+    if (clean) next.pinnedSkills = clean
+  } else if (Array.isArray(prev?.pinnedSkills) && prev.pinnedSkills.length > 0) {
+    next.pinnedSkills = prev.pinnedSkills
+  }
+
+  if (guardOverrides !== undefined) {
+    const clean = sanitizeGuardOverrides(guardOverrides)
+    if (clean) next.guardOverrides = clean
+  } else if (prev?.guardOverrides && Object.keys(prev.guardOverrides).length > 0) {
+    next.guardOverrides = prev.guardOverrides
+  }
+
+  if (roleOverrides !== undefined) {
+    const clean = sanitizeRoleOverrides(roleOverrides)
+    if (clean) next.roleOverrides = clean
+  } else if (prev?.roleOverrides && Object.keys(prev.roleOverrides).length > 0) {
+    next.roleOverrides = prev.roleOverrides
+  }
+
+  const cleanEvidence = String(evidence || '').trim().slice(0, 600)
+  if (cleanEvidence) next.evidence = cleanEvidence
+  else if (prev?.evidence) next.evidence = prev.evidence
+
+  if (adoptedFrom && typeof adoptedFrom === 'object') {
+    next.adoptedFrom = {
+      threadId: String(adoptedFrom.threadId || '').slice(0, 64),
+      note: String(adoptedFrom.note || '').slice(0, 240),
+      adoptedAt: next.updatedAt
+    }
+  } else if (prev?.adoptedFrom) {
+    next.adoptedFrom = prev.adoptedFrom
+  }
+
+  if (prevActive) {
+    next.previousSnapshot = {
+      version: Number(prev.version || 1),
+      updatedAt: prev.updatedAt || null,
+      evidence: prev.evidence || '',
+      ...prevActive
+    }
+  }
+
+  writeJsonAtomicPrivate(file, next)
+  return {
+    ok: true,
+    action: prev ? 'updated' : 'created',
+    domain: slug,
+    filePath: file,
+    profile: next
+  }
+}
+
+/**
+ * Deterministic 1-click rollback to `previousSnapshot` (Harness² `fell_back` safety).
+ */
+export function rollbackHarnessProfile({ domain, profilesDir = DEFAULT_HARNESS_PROFILES_DIR } = {}) {
+  let slug
+  let file
+  try {
+    ;({ slug, file } = profileFilePath(domain, profilesDir))
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+  const cur = loadHarnessProfile({ domain: slug, profilesDir })
+  if (!cur) return { ok: false, error: `Harness profile "${slug}" not found.` }
+  if (!cur.previousSnapshot || typeof cur.previousSnapshot !== 'object') {
+    return { ok: false, error: `Harness profile "${slug}" has no previous snapshot to rollback to.` }
+  }
+
+  const snap = cur.previousSnapshot
+  const restored = {
+    version: Number(cur.version || 1) + 1,
+    domain: slug,
+    updatedAt: new Date().toISOString(),
+    rolledBackFromVersion: Number(cur.version || 1),
+    ...(snap.systemPromptAddendum ? { systemPromptAddendum: snap.systemPromptAddendum } : {}),
+    ...(Array.isArray(snap.pinnedSkills) && snap.pinnedSkills.length > 0 ? { pinnedSkills: snap.pinnedSkills } : {}),
+    ...(snap.guardOverrides && Object.keys(snap.guardOverrides).length > 0 ? { guardOverrides: snap.guardOverrides } : {}),
+    ...(snap.roleOverrides && Object.keys(snap.roleOverrides).length > 0 ? { roleOverrides: snap.roleOverrides } : {}),
+    ...(snap.evidence ? { evidence: snap.evidence } : {})
+  }
+  writeJsonAtomicPrivate(file, restored)
+  return { ok: true, action: 'rolled_back', domain: slug, profile: restored }
+}
+
+export function deleteHarnessProfile({ domain, profilesDir = DEFAULT_HARNESS_PROFILES_DIR } = {}) {
+  let slug
+  let file
+  try {
+    ;({ slug, file } = profileFilePath(domain, profilesDir))
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+  if (!fs.existsSync(file)) {
+    return { ok: false, error: `Harness profile "${slug}" not found.` }
+  }
+  fs.unlinkSync(file)
+  return { ok: true, action: 'deleted', domain: slug }
+}
+
+/**
+ * Pure `omitted-is-inherited` merger: combines global policy with optional domain Harness Profile.
+ */
+export function resolveEffectiveHarness({ globalPolicy = {}, profile = null } = {}) {
+  const baseHarness =
+    globalPolicy?.decisionHarness && typeof globalPolicy.decisionHarness === 'object'
+      ? { ...globalPolicy.decisionHarness }
+      : {}
+  const baseRoles =
+    globalPolicy?.roleBindings && typeof globalPolicy.roleBindings === 'object'
+      ? { ...globalPolicy.roleBindings }
+      : {}
+  if (!profile || typeof profile !== 'object') {
+    return {
+      domain: null,
+      decisionHarness: baseHarness,
+      roleBindings: baseRoles,
+      systemPromptAddendum: '',
+      pinnedSkills: [],
+      appliedKeys: []
+    }
+  }
+  const appliedKeys = []
+  const decisionHarness = { ...baseHarness }
+  if (profile.guardOverrides && typeof profile.guardOverrides === 'object') {
+    for (const [k, v] of Object.entries(profile.guardOverrides)) {
+      if (VALID_GUARD_KEYS.has(k) && VALID_GUARD_MODES.has(v)) {
+        decisionHarness[k] = k === 'supervision' && v === 'enforce' ? 'shadow' : v
+        appliedKeys.push(`guard.${k}`)
+      }
+    }
+  }
+  const roleBindings = { ...baseRoles }
+  if (profile.roleOverrides && typeof profile.roleOverrides === 'object') {
+    for (const [r, a] of Object.entries(profile.roleOverrides)) {
+      if (a) {
+        roleBindings[r] = a
+        appliedKeys.push(`role.${r}`)
+      }
+    }
+  }
+  const systemPromptAddendum = String(profile.systemPromptAddendum || '').trim()
+  if (systemPromptAddendum) appliedKeys.push('systemPromptAddendum')
+  const pinnedSkills = Array.isArray(profile.pinnedSkills) ? profile.pinnedSkills.filter(Boolean) : []
+  if (pinnedSkills.length > 0) appliedKeys.push('pinnedSkills')
+
+  return {
+    domain: profile.domain || null,
+    decisionHarness,
+    roleBindings,
+    systemPromptAddendum,
+    pinnedSkills,
+    appliedKeys
+  }
+}
+
+/**
+ * Resolve matching project Harness Profile and build a compact prompt injection block
+ * (including enabled pinned skills from Skill Hub).
+ */
+export function buildHarnessProfilePromptBlock({
+  domain = '',
+  worktreeName = '',
+  worktreePath = '',
+  globalPolicy = {},
+  profilesDir = DEFAULT_HARNESS_PROFILES_DIR,
+  hubDir = DEFAULT_SKILL_HUB_DIR
+} = {}) {
+  const resolvedDomain = domain
+    ? (() => {
+        try {
+          return normalizeDomainKey(domain)
+        } catch {
+          return ''
+        }
+      })()
+    : deriveProjectDomainKey({ worktreeName, worktreePath })
+
+  if (!resolvedDomain) {
+    return { matched: false, domain: '', profile: null, effective: resolveEffectiveHarness({ globalPolicy }), promptBlock: '' }
+  }
+
+  const profile = loadHarnessProfile({ domain: resolvedDomain, profilesDir })
+  const effective = resolveEffectiveHarness({ globalPolicy, profile })
+  if (!profile || effective.appliedKeys.length === 0) {
+    return { matched: false, domain: resolvedDomain, profile, effective, promptBlock: '' }
+  }
+
+  const sections = [
+    `[Domain Harness Profile: ${resolvedDomain} (v${profile.version || 1}, omitted-is-inherited)]`
+  ]
+  if (effective.systemPromptAddendum) {
+    sections.push(`Domain Rules:\n${effective.systemPromptAddendum}`)
+  }
+  if (Object.keys(profile.guardOverrides || {}).length > 0) {
+    const pairs = Object.entries(profile.guardOverrides)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', ')
+    sections.push(`Active Guard Overrides: ${pairs}`)
+  }
+  if (Object.keys(profile.roleOverrides || {}).length > 0) {
+    const pairs = Object.entries(profile.roleOverrides)
+      .map(([k, v]) => `${k}->${v}`)
+      .join(', ')
+    sections.push(`Active Role Overrides: ${pairs}`)
+  }
+  if (effective.pinnedSkills.length > 0) {
+    const reg = loadSkillHubRegistry(hubDir)
+    const skillBlocks = []
+    for (const sid of effective.pinnedSkills) {
+      const meta = reg.skills?.[sid] || Object.values(reg.skills || {}).find((s) => s.name === sid)
+      if (!meta || meta.enabled === false) continue
+      const read = readSkillContent({ skillId: meta.skillId, hubDir, maxChars: MAX_PINNED_SKILL_PREVIEW_CHARS })
+      if (read.ok && read.content) {
+        skillBlocks.push(`### Pinned Skill: ${meta.skillId}\n${read.content.trim()}`)
+      }
+    }
+    if (skillBlocks.length > 0) {
+      sections.push(skillBlocks.join('\n\n'))
+    }
+  }
+
+  return {
+    matched: true,
+    domain: resolvedDomain,
+    profile,
+    effective,
+    promptBlock: sections.join('\n\n')
+  }
+}

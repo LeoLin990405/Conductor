@@ -1060,7 +1060,17 @@ function refreshLocalPackSummary(registry, nowIso) {
   registry.updatedAt = nowIso
 }
 
-function writeLocalSkillAndCard({ hubDir, slug, description, body, tags, origin, enabled = true }) {
+function writeLocalSkillAndCard({
+  hubDir,
+  slug,
+  description,
+  body,
+  tags,
+  origin,
+  enabled = true,
+  experienceCount = undefined,
+  lastEvidenceAt = undefined
+}) {
   const nowIso = new Date().toISOString()
   const skillId = `${LOCAL_PACK_ID}/${slug}`
   const relDir = `packs/${LOCAL_PACK_ID}/${slug}`
@@ -1096,6 +1106,15 @@ function writeLocalSkillAndCard({ hubDir, slug, description, body, tags, origin,
   fs.writeFileSync(path.join(hubDir, cardRelPath), cardMd, { encoding: 'utf8', mode: 0o600 })
 
   const registry = loadSkillHubRegistry(hubDir)
+  const prevMeta = registry.skills[skillId] || null
+  const nextExpCount =
+    typeof experienceCount === 'number'
+      ? experienceCount
+      : Number(prevMeta?.experienceCount || 0)
+  const nextEvidenceAt =
+    lastEvidenceAt !== undefined
+      ? lastEvidenceAt
+      : prevMeta?.lastEvidenceAt || null
   registry.skills[skillId] = {
     skillId,
     name: slug,
@@ -1111,6 +1130,8 @@ function writeLocalSkillAndCard({ hubDir, slug, description, body, tags, origin,
     cardRelPath,
     extraFiles: [],
     bytes: Buffer.byteLength(fullMd, 'utf8'),
+    experienceCount: nextExpCount,
+    lastEvidenceAt: nextEvidenceAt,
     updatedAt: nowIso
   }
   refreshLocalPackSummary(registry, nowIso)
@@ -1168,14 +1189,65 @@ export async function createLocalSkill({
 }
 
 /**
- * Distill learned lessons from a completed run, bugfix, or user correction into a durable Skill Hub skill.
- * Idempotent: if `local/<name>` already exists, appends a dated learned section instead of overwriting.
+ * Harness² Experience Triplet contract (`cue` + `lesson` + `evidence`):
+ * Every evidence-backed experience MUST carry all three non-empty fields so speculative
+ * platitudes without real execution proof are rejected before entering Skill Hub.
+ */
+export function validateExperienceTriplet(exp) {
+  if (!exp || typeof exp !== 'object') {
+    return { ok: false, missing: ['cue', 'lesson', 'evidence'], value: null }
+  }
+  const cue = String(exp.cue || '').trim()
+  const lesson = String(exp.lesson || '').trim()
+  const evidence = String(exp.evidence || '').trim()
+  const missing = []
+  if (!cue) missing.push('cue')
+  if (!lesson) missing.push('lesson')
+  if (!evidence) missing.push('evidence')
+  if (missing.length > 0) {
+    return { ok: false, missing, value: null }
+  }
+  return {
+    ok: true,
+    missing: [],
+    value: {
+      cue: cue.slice(0, 400),
+      lesson: lesson.slice(0, 800),
+      evidence: evidence.slice(0, 800)
+    }
+  }
+}
+
+function normalizeTextForDedup(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function formatExperienceBlock(exp) {
+  return [
+    `- **Cue**: ${exp.cue}`,
+    `- **Lesson**: ${exp.lesson}`,
+    `- **Evidence**: ${exp.evidence}`
+  ].join('\n')
+}
+
+/**
+ * Distill learned lessons or Harness² evidence-backed experience triplets (`cue + lesson + evidence`)
+ * from a completed run, bugfix, or user correction into a durable Skill Hub skill.
+ * Idempotent: deduplicates identical lessons/triplets and appends a dated section instead of overwriting.
  */
 export async function learnLocalSkill({
   name,
   description = '',
   content = '',
   lessons = [],
+  cue = '',
+  lesson = '',
+  evidence = '',
+  experiences = [],
+  requireEvidence = false,
   tags = [],
   source = '',
   hubDir = DEFAULT_SKILL_HUB_DIR,
@@ -1186,27 +1258,44 @@ export async function learnLocalSkill({
   const skillId = `${LOCAL_PACK_ID}/${slug}`
   const reg = loadSkillHubRegistry(hubDir)
   const existing = reg.skills?.[skillId] || null
+
+  const candidateExperiences = []
+  if (Array.isArray(experiences) && experiences.length > 0) {
+    for (const item of experiences) candidateExperiences.push(item)
+  }
+  if (cue || lesson || evidence) {
+    candidateExperiences.push({ cue, lesson, evidence })
+  }
+
+  const validExperiences = []
+  for (const cand of candidateExperiences) {
+    const checked = validateExperienceTriplet(cand)
+    if (!checked.ok) {
+      return {
+        ok: false,
+        error: `Experience triplet missing required field(s): ${checked.missing.join(', ')}. Every evidence-backed experience requires non-empty cue, lesson, and evidence.`
+      }
+    }
+    validExperiences.push(checked.value)
+  }
+
+  if (requireEvidence && validExperiences.length === 0) {
+    return {
+      ok: false,
+      error: 'requireEvidence is enabled: provide non-empty cue, lesson, and evidence (Harness² experience triplet).'
+    }
+  }
+
   const lessonList = (Array.isArray(lessons) ? lessons : [])
     .map((l) => String(l || '').trim())
     .filter(Boolean)
   const rawContent = String(content || '').trim()
-  if (!rawContent && lessonList.length === 0) {
-    return { ok: false, error: 'Provide either `content` or non-empty `lessons` to learn a skill.' }
+  if (!rawContent && lessonList.length === 0 && validExperiences.length === 0) {
+    return { ok: false, error: 'Provide either `cue/lesson/evidence`, `content`, or non-empty `lessons` to learn a skill.' }
   }
 
-  const today = new Date().toISOString().slice(0, 10)
-  const learnedBlock = [
-    rawContent || null,
-    lessonList.length > 0 ? lessonList.map((l) => `- ${l.replace(/^[-*]\s*/, '')}`).join('\n') : null,
-    source ? `\n_Source: ${String(source).trim().slice(0, 180)}_` : null
-  ]
-    .filter(Boolean)
-    .join('\n\n')
-
-  let finalBody = ''
-  let finalDesc = String(description || '').trim()
-  let mergedTags = normalizeSkillTags(tags)
-
+  let prevBody = ''
+  let prevFmDesc = ''
   if (existing) {
     let prevRaw = ''
     try {
@@ -1215,15 +1304,83 @@ export async function learnLocalSkill({
       prevRaw = ''
     }
     const prevFm = parseSkillFrontmatter(prevRaw)
-    finalDesc = finalDesc || existing.description || prevFm.description || `Learned skill ${slug}`
-    mergedTags = Array.from(new Set([...(existing.tags || []), ...mergedTags, 'learned']))
-    const prevBody = (prevFm.body || prevRaw || '').trim()
-    finalBody = `${prevBody}\n\n## Learned Update (${today})\n\n${learnedBlock}`
-  } else {
-    finalDesc = finalDesc || `Learned operational skill for ${slug}`
-    mergedTags = Array.from(new Set([...mergedTags, 'learned']))
-    finalBody = `# ${slug}\n\n## Learned Rules (${today})\n\n${learnedBlock}`
+    prevFmDesc = prevFm.description || ''
+    prevBody = (prevFm.body || prevRaw || '').trim()
   }
+  const prevNorm = normalizeTextForDedup(prevBody)
+
+  // Deduplicate structured experience triplets & plain lessons idempotently
+  const freshExperiences = validExperiences.filter((exp) => {
+    if (!prevNorm) return true
+    const cueHit = prevNorm.includes(normalizeTextForDedup(exp.cue))
+    const lessonHit = prevNorm.includes(normalizeTextForDedup(exp.lesson))
+    return !(cueHit && lessonHit)
+  })
+  const freshLessons = lessonList.filter((l) => {
+    if (!prevNorm) return true
+    return !prevNorm.includes(normalizeTextForDedup(l.replace(/^[-*]\s*/, '')))
+  })
+  const freshRawContent =
+    rawContent && (!prevNorm || !prevNorm.includes(normalizeTextForDedup(rawContent))) ? rawContent : ''
+
+  const skippedDuplicates =
+    validExperiences.length -
+    freshExperiences.length +
+    (lessonList.length - freshLessons.length) +
+    (rawContent && !freshRawContent ? 1 : 0)
+
+  if (existing && freshExperiences.length === 0 && freshLessons.length === 0 && !freshRawContent) {
+    return {
+      ok: true,
+      action: 'deduped',
+      skippedDuplicates,
+      skillId,
+      skillPath: path.join(hubDir, existing.skillRelPath),
+      meta: existing
+    }
+  }
+
+  const today = new Date().toISOString().slice(0, 10)
+  const learnedBlock = [
+    freshExperiences.length > 0 ? freshExperiences.map(formatExperienceBlock).join('\n\n') : null,
+    freshRawContent || null,
+    freshLessons.length > 0 ? freshLessons.map((l) => `- ${l.replace(/^[-*]\s*/, '')}`).join('\n') : null,
+    source ? `_Source: ${String(source).trim().slice(0, 180)}_` : null
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  let finalBody = ''
+  let finalDesc = String(description || '').trim()
+  let mergedTags = normalizeSkillTags(tags)
+  const headingKind = freshExperiences.length > 0 ? 'Learned Experience' : 'Learned Update'
+
+  if (existing) {
+    finalDesc = finalDesc || existing.description || prevFmDesc || `Learned skill ${slug}`
+    mergedTags = Array.from(
+      new Set([
+        ...(existing.tags || []),
+        ...mergedTags,
+        'learned',
+        ...(freshExperiences.length > 0 ? ['evidence-backed'] : [])
+      ])
+    )
+    finalBody = `${prevBody}\n\n## ${headingKind} (${today})\n\n${learnedBlock}`
+  } else {
+    finalDesc =
+      finalDesc ||
+      (freshExperiences.length > 0
+        ? freshExperiences[0].cue.slice(0, 120)
+        : `Learned operational skill for ${slug}`)
+    mergedTags = Array.from(
+      new Set([...mergedTags, 'learned', ...(freshExperiences.length > 0 ? ['evidence-backed'] : [])])
+    )
+    const initHeading = freshExperiences.length > 0 ? `Learned Experience (${today})` : `Learned Rules (${today})`
+    finalBody = `# ${slug}\n\n## ${initHeading}\n\n${learnedBlock}`
+  }
+
+  const nextExpCount = Number(existing?.experienceCount || 0) + freshExperiences.length
+  const nextEvidenceAt = freshExperiences.length > 0 ? new Date().toISOString() : existing?.lastEvidenceAt || null
 
   const written = writeLocalSkillAndCard({
     hubDir,
@@ -1232,12 +1389,16 @@ export async function learnLocalSkill({
     body: finalBody,
     tags: mergedTags,
     origin: 'local-learned',
-    enabled: existing ? existing.enabled !== false : true
+    enabled: existing ? existing.enabled !== false : true,
+    experienceCount: nextExpCount,
+    lastEvidenceAt: nextEvidenceAt
   })
   const indexResult = await indexSkillHubWithMemfw({ hubDir, memfwBin, execFileFn })
   return {
     ok: true,
     action: existing ? 'appended' : 'learned',
+    addedExperiences: freshExperiences.length,
+    skippedDuplicates,
     skillId: written.skillId,
     skillPath: written.skillPath,
     meta: written.meta,
@@ -1403,6 +1564,8 @@ export function listSkillHubSkills({ hubDir = DEFAULT_SKILL_HUB_DIR, includeDisa
       origin: s.origin || (s.packId === LOCAL_PACK_ID ? 'local' : 'external'),
       description: s.description || '',
       tags: s.tags || [],
+      experienceCount: Number(s.experienceCount || 0),
+      lastEvidenceAt: s.lastEvidenceAt || null,
       updatedAt: s.updatedAt || null
     }))
   }

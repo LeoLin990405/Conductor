@@ -66,10 +66,12 @@ const DEFAULT_SLASH_ITEMS: SlashCatalogItem[] = [
   { cmd: '/goal', category: 'freehand', modeLabel: '编排', desc: '长程自动推进：解除唤醒上限、分阶段验证直至达成目标', keywords: 'goal 目标 自动推进 持续', vendorLabel: '纯调度', composable: true },
   { cmd: '/swarm', category: 'freehand', modeLabel: '并行', desc: '多厂蜂群并发：按子任务并发派发多路 Worker（改码自动隔离）', keywords: 'swarm 蜂群 并行 并发 多厂', vendorLabel: '纯调度', composable: true },
   { cmd: '/audit', category: 'freehand', modeLabel: '跨厂审查', desc: '双厂独立只读审计：同时派发两家不同厂商 Worker 交叉核查', keywords: 'audit 审计 复核 交叉', vendorLabel: '纯调度', composable: true },
+  { cmd: '/probe', category: 'freehand', modeLabel: '双探针', desc: 'Harness² 双探针对比融合：同一高难任务探测 2 条正交策略并对比实跑结果融合', keywords: 'probe 探针 对比 融合 harness2 propose compose', vendorLabel: '纯调度', composable: true },
   { cmd: '/stop', category: 'freehand', modeLabel: '控制', desc: '中断控制信号：立即停止当前主管回合与本对话全部后台 Worker', keywords: 'stop 停止 取消 中断', vendorLabel: '控制信号', control: true },
   { cmd: '/skill', category: 'skill', modeLabel: '技能召回', desc: '按需召回 Skill Hub 规范并随调度指令注入给 Worker 执行', keywords: 'skill 技能 动效 前端 设计 召回', vendorLabel: 'Skill Hub', composable: true },
   { cmd: '/skill-create', category: 'skill', modeLabel: '造技能', desc: '派 Worker 编写新 SKILL.md 并通过 sa-skill-hub create 入冷仓建索引', keywords: 'skill-create 创建 创造 新建 编写 技能', vendorLabel: 'Skill Hub' },
-  { cmd: '/learn', category: 'skill', modeLabel: '学技能', desc: '派 Worker 复盘轨迹/踩坑并通过 sa-skill-hub learn 沉淀为可召回技能', keywords: 'learn 学习 沉淀 复盘 经验 教训 技能', vendorLabel: 'Skill Hub' },
+  { cmd: '/learn', category: 'skill', modeLabel: '学技能', desc: '派 Worker 按证据三元组（cue/lesson/evidence）复盘并沉淀进 Skill Hub', keywords: 'learn 学习 沉淀 复盘 经验 教训 证据 技能', vendorLabel: 'Skill Hub' },
+  { cmd: '/harness', category: 'skill', modeLabel: '领域进化', desc: '派 Worker 管理当前项目增量 Harness Profile（覆写/回滚/继承）', keywords: 'harness profile 领域 进化 配置 覆写 回滚', vendorLabel: 'Harness²' },
   { cmd: '/skill-manage', category: 'skill', modeLabel: '管技能', desc: '派 Worker 管理 Skill Hub（列表/启停/更新/同步 GitHub 包/删除）', keywords: 'skill-manage 管理 列表 启用 禁用 删除 同步 技能', vendorLabel: 'Skill Hub' },
   { cmd: '/review', category: 'engineering', modeLabel: '只读', desc: '跨厂代码审查与风险定位', keywords: 'review 审查 评审 代码', vendorLabel: '跨厂' },
   { cmd: '/plan', category: 'engineering', modeLabel: '只读', desc: '架构拆解与分步实施计划', keywords: 'plan 规划 方案 架构', vendorLabel: '跨厂' },
@@ -359,9 +361,11 @@ export function ComposerDock({
       if (it.cmd === '/goal') parts.push('自动推进不限轮')
       else if (it.cmd === '/swarm') parts.push('多厂并发 Worktree 隔离')
       else if (it.cmd === '/audit') parts.push('双厂独立只读审计')
+      else if (it.cmd === '/probe') parts.push('双探针对比融合（Propose–Probe–Compose）')
       else if (it.cmd === '/skill') parts.push('按需召回 Skill Hub 规范')
       else if (it.cmd === '/skill-create') parts.push('派 Worker 造技能并入冷仓索引')
-      else if (it.cmd === '/learn') parts.push('派 Worker 复盘学技能并沉淀')
+      else if (it.cmd === '/learn') parts.push('派 Worker 按 cue/lesson/evidence 沉淀经验')
+      else if (it.cmd === '/harness') parts.push('派 Worker 管理领域 Harness Profile')
       else if (it.cmd === '/skill-manage') parts.push('派 Worker 管理 Skill Hub 技能库')
       else if (it.vendorLabel) parts.push(`${it.vendorLabel} · ${it.modeLabel}`)
       else parts.push(it.modeLabel)

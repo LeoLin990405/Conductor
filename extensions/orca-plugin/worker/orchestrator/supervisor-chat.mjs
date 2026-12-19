@@ -29,8 +29,10 @@ import {
   sanitizeDecisionHarnessConfig
 } from '../decision/index.mjs'
 import {
+  DEFAULT_HARNESS_PROFILES_DIR,
   DEFAULT_MEMFW_VAULT,
   addMemfwMemory,
+  buildHarnessProfilePromptBlock,
   buildSkillHubDispatchContext,
   getMemfwHandoff,
   getMemfwHealth,
@@ -223,6 +225,7 @@ export function createSupervisorChatManager({
   experiencePath = undefined,
   playbookPath = undefined,
   datasetPath = undefined,
+  harnessProfilesDir = undefined,
   decisionRunner = runDecisionModel,
   decisionProber = probeDecisionEndpoint,
   deepseekUrl = DEFAULT_BRIDGE_BASE,
@@ -231,6 +234,12 @@ export function createSupervisorChatManager({
 } = {}) {
   const isolatedStoreDir =
     storePath && storePath !== DEFAULT_THREADS_PATH ? path.dirname(storePath) : null
+  const resolvedHarnessProfilesDir =
+    harnessProfilesDir !== undefined
+      ? harnessProfilesDir
+      : isolatedStoreDir
+        ? path.join(isolatedStoreDir, 'harness-profiles')
+        : DEFAULT_HARNESS_PROFILES_DIR
   const resolvedExperiencePath =
     experiencePath !== undefined
       ? experiencePath
@@ -1525,6 +1534,7 @@ export function createSupervisorChatManager({
       let recalledMemoryBlock = resumeState?.recalledMemoryBlock || ''
       const recalledMemFile = path.join(ws.dir, 'recalled-memfw.md')
       let loopMessages = resumeState?.loopMessages || null
+      let domainHarnessEffective = null
 
       if (!loopMessages) {
         const initialMem = readThreadMemoryFile(thread.id, threadsBaseDir)
@@ -1633,6 +1643,35 @@ export function createSupervisorChatManager({
         }
         if (signal?.aborted) throw new Error('已取消')
 
+        let domainHarnessBlock = ''
+        try {
+          const hp = buildHarnessProfilePromptBlock({
+            worktreeName: worktreeInfo.displayName,
+            worktreePath: worktreeInfo.path,
+            globalPolicy: saSnap?.policy || {},
+            profilesDir: resolvedHarnessProfilesDir
+          })
+          if (hp?.matched) {
+            domainHarnessEffective = hp.effective || null
+            if (hp.promptBlock) {
+              domainHarnessBlock = hp.promptBlock
+              recordThreadEvent(thread.id, {
+                turnId: assistantMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: 'knowledge.harness_profile',
+                payload: {
+                  domain: hp.domain,
+                  version: Number(hp.profile?.version || 1),
+                  appliedKeys: hp.effective?.appliedKeys || []
+                }
+              })
+            }
+          }
+        } catch {
+          // strict fail-open
+        }
+
         const historyMsgs = thread.messages
           .filter((m) => m.id !== assistantMsg.id && (m.role === 'user' || (m.role === 'assistant' && m.content)))
           .slice(-6)
@@ -1659,6 +1698,9 @@ export function createSupervisorChatManager({
         }
         if (recalledSkillBlock) {
           groundingParts.push(recalledSkillBlock)
+        }
+        if (domainHarnessBlock) {
+          groundingParts.push(domainHarnessBlock)
         }
         if (initialMem.content.trim()) {
           groundingParts.push(`[Editable Memory File: ${ws.memoryFile}]\n${initialMem.content.trim()}`)
@@ -1702,6 +1744,18 @@ export function createSupervisorChatManager({
           if (lastMsg?.role === 'user' && lastMsg.content !== userText) {
             lastMsg.content = userText
           }
+        }
+      } else {
+        try {
+          const hp = buildHarnessProfilePromptBlock({
+            worktreeName: worktreeInfo.displayName,
+            worktreePath: worktreeInfo.path,
+            globalPolicy: saSnap?.policy || {},
+            profilesDir: resolvedHarnessProfilesDir
+          })
+          if (hp?.matched) domainHarnessEffective = hp.effective || null
+        } catch {
+          // strict fail-open
         }
       }
 
@@ -1973,7 +2027,11 @@ export function createSupervisorChatManager({
           // Checks whether final prose truthfully reflects executed Worker facts; in ENFORCE mode,
           // runs at most 1 pure-text revision (NEVER re-runs Workers or tools).
           const replyPolicy = (superAgent?.getSnapshot?.() || saSnap).policy || {}
-          const replyHarnessCfg = sanitizeDecisionHarnessConfig(replyPolicy?.decisionHarness)
+          const mergedDecisionHarness = {
+            ...(replyPolicy?.decisionHarness || {}),
+            ...(domainHarnessEffective?.decisionHarness || {})
+          }
+          const replyHarnessCfg = sanitizeDecisionHarnessConfig(mergedDecisionHarness)
           const executedFacts = buildGroundingExecutionFacts(assistantMsg, extractReadableOutput, { thread })
           if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent) {
             let groundingRes = await evaluateResponseGrounding({

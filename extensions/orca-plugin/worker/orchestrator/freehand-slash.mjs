@@ -81,6 +81,17 @@ export const FREEHAND_ORCHESTRATE_COMMANDS = Object.freeze({
     recommendedRole: 'review',
     recommendedExecMode: 'plan'
   }),
+  '/probe': Object.freeze({
+    cmd: '/probe',
+    category: 'freehand',
+    modeLabel: '双探针',
+    composable: true,
+    control: false,
+    desc: 'Harness² 双探针对比融合：同一高难任务并发探测 2 条正交策略（通用稳健 vs 领域专精），对比真实轨迹与单测后再融合交付',
+    keywords: 'probe 探针 对比 融合 harness2 propose compose 方案对比 双路',
+    recommendedRole: 'implement',
+    recommendedExecMode: 'build'
+  }),
   '/skill': Object.freeze({
     cmd: '/skill',
     category: 'skill',
@@ -109,8 +120,19 @@ export const FREEHAND_ORCHESTRATE_COMMANDS = Object.freeze({
     modeLabel: '学技能',
     composable: false,
     control: false,
-    desc: '派发 Worker 复盘当前轨迹/踩坑经验并通过 sa-skill-hub learn 沉淀为可召回技能',
-    keywords: 'learn 学习 沉淀 复盘 经验 教训 技能 skill distill',
+    desc: '派发 Worker 按 Harness² 证据三元组（cue/lesson/evidence）复盘轨迹并沉淀进 Skill Hub',
+    keywords: 'learn 学习 沉淀 复盘 经验 教训 证据 技能 skill distill experience',
+    recommendedRole: 'implement',
+    recommendedExecMode: 'build'
+  }),
+  '/harness': Object.freeze({
+    cmd: '/harness',
+    category: 'skill',
+    modeLabel: '领域进化',
+    composable: false,
+    control: false,
+    desc: '派发 Worker 管理当前项目的增量 Harness Profile（omitted-is-inherited 覆写/回滚/复用）',
+    keywords: 'harness profile 领域 进化 配置 覆写 回滚 继承',
     recommendedRole: 'implement',
     recommendedExecMode: 'build'
   }),
@@ -417,9 +439,11 @@ export function resolveFreehandSlashPreflight({
     goal: false,
     swarm: false,
     audit: false,
+    probe: false,
     skill: false,
     skillCreate: false,
     learn: false,
+    harness: false,
     skillManage: false
   }
 
@@ -445,9 +469,11 @@ export function resolveFreehandSlashPreflight({
       if (cmd === '/goal') modifiers.goal = true
       if (cmd === '/swarm') modifiers.swarm = true
       if (cmd === '/audit') modifiers.audit = true
+      if (cmd === '/probe') modifiers.probe = true
       if (cmd === '/skill') modifiers.skill = true
       if (cmd === '/skill-create') modifiers.skillCreate = true
       if (cmd === '/learn') modifiers.learn = true
+      if (cmd === '/harness') modifiers.harness = true
       if (cmd === '/skill-manage') modifiers.skillManage = true
       remainder = parsed.args || ''
       if (!FREEHAND_ORCHESTRATE_COMMANDS[cmd].composable || cmd === '/skill') break
@@ -513,7 +539,15 @@ export function resolveFreehandSlashPreflight({
   } else if (modifiers.audit) {
     role = 'review'
     execMode = 'plan'
-  } else if (modifiers.goal || modifiers.swarm || modifiers.skillCreate || modifiers.learn || modifiers.skillManage) {
+  } else if (
+    modifiers.goal ||
+    modifiers.swarm ||
+    modifiers.probe ||
+    modifiers.skillCreate ||
+    modifiers.learn ||
+    modifiers.harness ||
+    modifiers.skillManage
+  ) {
     role = 'implement'
     execMode = 'build'
   }
@@ -538,6 +572,11 @@ export function resolveFreehandSlashPreflight({
       '[FREEHAND_AUDIT] Cross-vendor `/audit` mode: dispatch 2 independent vendors in parallel (`--role review --mode plan`) with distinct scratch outputs and reconcile verified findings.'
     )
   }
+  if (modifiers.probe) {
+    directiveLines.push(
+      '[FREEHAND_PROBE] Contrastive Propose–Probe–Compose mode (Harness² k=1, capped at 2 parallel probes): (1) PROPOSE 2 orthogonal strategies for the SAME task — Probe A (invariant/conservative baseline) vs Probe B (domain-specialized/alternative architecture), using distinct vendors/skills where available; (2) PROBE both in parallel via 2 `sa-worker` calls with distinct `--output-file "$SA_SCRATCH_DIR/probe-a.md"` and `"$SA_SCRATCH_DIR/probe-b.md"` (read-only `--mode plan` first, or Strategy-B isolated worktrees if comparing code edits); (3) COMPOSE by contrasting real execution evidence, diffs, and test outputs from Probe A vs Probe B — adopt proven strengths, drop weaker paths, verify final build/tests, and include an explicit Contrast Summary (Probe A vs Probe B -> Composed Choice).'
+    )
+  }
   if (modifiers.skill) {
     directiveLines.push(
       `[FREEHAND_SKILL] User requested on-demand Skill Hub recall (query: ${cleanArgs.slice(0, 140) || '(general)'}). Pass the recalled rules below to the dispatched Worker(s) strictly.`
@@ -550,7 +589,12 @@ export function resolveFreehandSlashPreflight({
   }
   if (modifiers.learn) {
     directiveLines.push(
-      '[FREEHAND_SKILL_LEARN] User wants to LEARN/DISTILL operational lessons from recent trajectory (`$SA_MEMORY_FILE`, `$SA_SCRATCH_DIR`, recent git commits, or `sa-mem`) into a durable Skill Hub skill. Dispatch a Worker (`sa-worker --agent auto --role implement --mode build`) to extract concrete pitfalls, root causes, and checklists, then persist/upgrade via `sa-skill-hub learn <slug> --desc "<concise description>" --tags "<tags>" --file "$SA_SCRATCH_DIR/<slug>-learned.md"` and verify recall via `sa-skill-hub recall`.'
+      '[FREEHAND_SKILL_LEARN] User wants to LEARN/DISTILL evidence-backed operational experience (Harness² triplet contract: `cue` + `lesson` + `evidence`) from recent trajectory (`$SA_MEMORY_FILE`, `$SA_SCRATCH_DIR`, recent git commits, or `sa-mem`) into Skill Hub. Dispatch a Worker (`sa-worker --agent auto --role implement --mode build`) to extract concrete trigger signal (`--cue`), actionable rule (`--lesson`), and verbatim execution proof/error/test output (`--evidence`), then persist via `sa-skill-hub learn <slug> --cue "<trigger>" --lesson "<rule>" --evidence "<real command/error/test proof>" --require-evidence --desc "<concise description>" --tags "<tags>"`. Speculative lessons without real evidence are forbidden. Verify recall via `sa-skill-hub recall`.'
+    )
+  }
+  if (modifiers.harness) {
+    directiveLines.push(
+      '[FREEHAND_HARNESS_PROFILE] User wants to inspect, evolve, or rollback a domain/project Harness Profile (Harness² `omitted-is-inherited` incremental overrides stored in `~/.conductor/harness-profiles/`). Dispatch a Worker (`sa-worker --agent auto --role implement --mode build`) to run `sa-harness-profile` (`list`, `show <domain>`, `save <domain> --addendum "..." --pinned-skills "a,b" --guard-json \'{"guard":"enforce"}\' --evidence "<proof>"`, `rollback <domain>`, `delete <domain>`) and report exact JSON results.'
     )
   }
   if (modifiers.skillManage) {
@@ -595,9 +639,11 @@ export function resolveFreehandSlashPreflight({
         goal: modifiers.goal,
         swarm: modifiers.swarm,
         audit: modifiers.audit,
+        probe: modifiers.probe,
         skill: modifiers.skill,
         skillCreate: modifiers.skillCreate,
         learn: modifiers.learn,
+        harness: modifiers.harness,
         skillManage: modifiers.skillManage
       },
       mode,

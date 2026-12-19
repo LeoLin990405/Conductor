@@ -32,17 +32,22 @@ import {
   addSkillPack,
   compileProjectOkfBundle,
   createLocalSkill,
+  deleteHarnessProfile,
   exportOkfGraphHtml,
   getProjectOkfStatus,
   getSkillHubStatus,
   learnLocalSkill,
+  listHarnessProfiles,
   listSkillHubSkills,
+  loadHarnessProfile,
   loadSkillHubRegistry,
   okfBundleDirFor,
   parseSkillFrontmatter,
   readSkillContent,
   recallSkillHub,
   removeSkillHubEntry,
+  rollbackHarnessProfile,
+  saveHarnessProfile,
   stageOkfToMemfwCandidates,
   updateSkillHubEntry
 } from './knowledge/index.mjs'
@@ -534,6 +539,11 @@ export function createWorkerRuntime(orca, options = {}) {
     typeof options.skillHubDir === 'string' && options.skillHubDir.trim() ? options.skillHubDir.trim() : undefined
   const skillHubAddPackFn = typeof options.skillHubAddPackFn === 'function' ? options.skillHubAddPackFn : addSkillPack
   const skillHubOpt = () => (skillHubDir ? { hubDir: skillHubDir } : {})
+  const harnessProfilesDir =
+    typeof options.harnessProfilesDir === 'string' && options.harnessProfilesDir.trim()
+      ? options.harnessProfilesDir.trim()
+      : undefined
+  const harnessProfileOpt = () => (harnessProfilesDir ? { profilesDir: harnessProfilesDir } : {})
 
   const trackDisposable = (d) => {
     if (d && typeof d.dispose === 'function') disposables.push(d)
@@ -1846,6 +1856,11 @@ export function createWorkerRuntime(orca, options = {}) {
           description: String(input?.description || ''),
           content: String(input?.content || ''),
           lessons: Array.isArray(input?.lessons) ? input.lessons : [],
+          cue: typeof input?.cue === 'string' ? input.cue : '',
+          lesson: typeof input?.lesson === 'string' ? input.lesson : '',
+          evidence: typeof input?.evidence === 'string' ? input.evidence : '',
+          experiences: Array.isArray(input?.experiences) ? input.experiences : [],
+          requireEvidence: Boolean(input?.requireEvidence),
           tags: Array.isArray(input?.tags) || typeof input?.tags === 'string' ? input.tags : [],
           source: String(input?.source || ''),
           ...skillHubOpt()
@@ -1929,6 +1944,59 @@ export function createWorkerRuntime(orca, options = {}) {
             error: sanitizeErrorText(err instanceof Error ? err.message : String(err))
           }
         }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.harnessProfileList', async () =>
+        listHarnessProfiles({ ...harnessProfileOpt() })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.harnessProfileGet', async (input) => {
+        const domain = String(input?.domain || '').trim()
+        const profile = domain ? loadHarnessProfile({ domain, ...harnessProfileOpt() }) : null
+        return { ok: Boolean(profile), domain, profile }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.harnessProfileSave', async (input) => {
+        const res = saveHarnessProfile({
+          domain: String(input?.domain || ''),
+          systemPromptAddendum: input?.systemPromptAddendum,
+          pinnedSkills: input?.pinnedSkills,
+          guardOverrides: input?.guardOverrides,
+          roleOverrides: input?.roleOverrides,
+          evidence: typeof input?.evidence === 'string' ? input.evidence : '',
+          adoptedFrom: input?.adoptedFrom || null,
+          ...harnessProfileOpt()
+        })
+        const list = listHarnessProfiles({ ...harnessProfileOpt() })
+        return { ...res, list }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.harnessProfileRollback', async (input) => {
+        const res = rollbackHarnessProfile({
+          domain: String(input?.domain || ''),
+          ...harnessProfileOpt()
+        })
+        const list = listHarnessProfiles({ ...harnessProfileOpt() })
+        return { ...res, list }
+      })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.harnessProfileDelete', async (input) => {
+        const res = deleteHarnessProfile({
+          domain: String(input?.domain || ''),
+          ...harnessProfileOpt()
+        })
+        const list = listHarnessProfiles({ ...harnessProfileOpt() })
+        return { ...res, list }
       })
     )
 

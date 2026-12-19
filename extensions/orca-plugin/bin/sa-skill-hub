@@ -66,6 +66,7 @@ function printHelp() {
 
 Usage:
   skill-hub create <name> --desc "<d>" [--tags "a,b"] (--file <md> | --content "<md>" | --stdin) [--overwrite]
+  skill-hub learn <name> --cue "<trigger>" --lesson "<rule>" --evidence "<proof>" [--require-evidence] [--desc "<d>"] [--tags "a,b"] [--source "<s>"]
   skill-hub learn <name> [--desc "<d>"] [--tags "a,b"] (--file <md> | --content "<md>" | --stdin) [--source "<s>"]
   skill-hub update <skillId> [--desc "<d>"] [--tags "a,b"] [--file <md> | --content "<md>"] [--append] [--enable|--disable]
   skill-hub toggle <skillId> (--enable | --disable)
@@ -117,13 +118,17 @@ async function main() {
   if (command === 'learn') {
     const name = positionals[0]
     if (!name) {
-      console.error('[skill-hub] Missing <name>, e.g. skill-hub learn sqlite-busy-recovery --desc "..." --content "..."')
+      console.error('[skill-hub] Missing <name>, e.g. skill-hub learn sqlite-busy-recovery --cue "..." --lesson "..." --evidence "..."')
       process.exit(2)
     }
     const res = await learnLocalSkill({
       name,
       description: typeof flags.desc === 'string' ? flags.desc : '',
       content: readContentFromFlags(flags),
+      cue: typeof flags.cue === 'string' ? flags.cue : '',
+      lesson: typeof flags.lesson === 'string' ? flags.lesson : '',
+      evidence: typeof flags.evidence === 'string' ? flags.evidence : '',
+      requireEvidence: Boolean(flags['require-evidence']),
       tags: typeof flags.tags === 'string' ? flags.tags : [],
       source: typeof flags.source === 'string' ? flags.source : '',
       hubDir
