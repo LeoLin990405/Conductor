@@ -3,25 +3,23 @@
  * bin/sa-skill-hub (symlinked to ~/bin/skill-hub)
  *
  * On-demand Cold Skill Hub CLI powered by `memfw notes` retrieval engine.
- *
- * Usage:
- *   skill-hub add <owner/repo> [--ref <branch|tag>]
- *   skill-hub sync [packId|owner/repo]
- *   skill-hub reindex
- *   skill-hub recall "<query>" [--limit 3] [--pack <id>] [--tag <tag>] [--json]
- *   skill-hub read <skillId> [--file SKILL.md]
- *   skill-hub list [--json]
- *   skill-hub status [--json]
+ * Supports full skill lifecycle: add · sync · create · learn · update · toggle · remove · recall · read · list · status.
  */
 
+import fs from 'node:fs'
 import {
   DEFAULT_SKILL_HUB_DIR,
   addSkillPack,
+  createLocalSkill,
   getSkillHubStatus,
   indexSkillHubWithMemfw,
+  learnLocalSkill,
+  listSkillHubSkills,
   loadSkillHubRegistry,
   readSkillContent,
-  recallSkillHub
+  recallSkillHub,
+  removeSkillHubEntry,
+  updateSkillHubEntry
 } from '../worker/knowledge/skill-hub.mjs'
 
 function parseArgs(argv) {
@@ -50,17 +48,35 @@ function parseArgs(argv) {
   return { command: positionals[0] || 'help', positionals: positionals.slice(1), flags }
 }
 
+function readContentFromFlags(flags) {
+  if (typeof flags.file === 'string' && flags.file.trim()) {
+    return fs.readFileSync(flags.file.trim(), 'utf8')
+  }
+  if (typeof flags.content === 'string') {
+    return flags.content
+  }
+  if (flags.stdin) {
+    return fs.readFileSync(0, 'utf8')
+  }
+  return ''
+}
+
 function printHelp() {
   console.log(`skill-hub — On-demand Cold Skill Hub powered by memfw notes engine
 
 Usage:
-  skill-hub add <owner/repo> [--ref <branch>]   Clone & index all skills from a GitHub repo
-  skill-hub sync [owner/repo]                   Re-fetch & re-index installed skill pack(s)
-  skill-hub reindex                             Rebuild memfw notes SQLite index
-  skill-hub recall "<query>" [--limit 3]        Recall top matching skills via memfw engine
-  skill-hub read <skillId> [--file SKILL.md]    Read a specific skill's full Markdown
-  skill-hub list [--json]                       List all installed cold-store skills
-  skill-hub status [--json]                     Show Skill Hub & memfw index health
+  skill-hub create <name> --desc "<d>" [--tags "a,b"] (--file <md> | --content "<md>" | --stdin) [--overwrite]
+  skill-hub learn <name> [--desc "<d>"] [--tags "a,b"] (--file <md> | --content "<md>" | --stdin) [--source "<s>"]
+  skill-hub update <skillId> [--desc "<d>"] [--tags "a,b"] [--file <md> | --content "<md>"] [--append] [--enable|--disable]
+  skill-hub toggle <skillId> (--enable | --disable)
+  skill-hub remove <skillId|packId>
+  skill-hub add <owner/repo> [--ref <branch>]
+  skill-hub sync [owner/repo]
+  skill-hub reindex
+  skill-hub recall "<query>" [--limit 3] [--pack <id>] [--tag <tag>] [--json]
+  skill-hub read <skillId> [--file SKILL.md] [--max-chars 24000]
+  skill-hub list [--enabled-only] [--json]
+  skill-hub status [--json]
 
 Options:
   --hub-dir <path>   Override cold-store dir (default: ${DEFAULT_SKILL_HUB_DIR})
@@ -79,6 +95,89 @@ async function main() {
     (typeof flags['hub-dir'] === 'string' && flags['hub-dir'].trim()) ||
     process.env.SKILL_HUB_DIR ||
     DEFAULT_SKILL_HUB_DIR
+
+  if (command === 'create') {
+    const name = positionals[0]
+    if (!name) {
+      console.error('[skill-hub] Missing <name>, e.g. skill-hub create api-contract-guard --desc "..." --file rule.md')
+      process.exit(2)
+    }
+    const res = await createLocalSkill({
+      name,
+      description: typeof flags.desc === 'string' ? flags.desc : '',
+      content: readContentFromFlags(flags),
+      tags: typeof flags.tags === 'string' ? flags.tags : [],
+      overwrite: Boolean(flags.overwrite),
+      hubDir
+    })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  if (command === 'learn') {
+    const name = positionals[0]
+    if (!name) {
+      console.error('[skill-hub] Missing <name>, e.g. skill-hub learn sqlite-busy-recovery --desc "..." --content "..."')
+      process.exit(2)
+    }
+    const res = await learnLocalSkill({
+      name,
+      description: typeof flags.desc === 'string' ? flags.desc : '',
+      content: readContentFromFlags(flags),
+      tags: typeof flags.tags === 'string' ? flags.tags : [],
+      source: typeof flags.source === 'string' ? flags.source : '',
+      hubDir
+    })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  if (command === 'update') {
+    const skillId = positionals[0]
+    if (!skillId) {
+      console.error('[skill-hub] Missing <skillId>, e.g. skill-hub update local/my-skill --content "..." --append')
+      process.exit(2)
+    }
+    const hasContent = Boolean(flags.file || flags.content !== undefined || flags.stdin)
+    const enabled = flags.enable ? true : flags.disable ? false : undefined
+    const res = await updateSkillHubEntry({
+      skillId,
+      description: typeof flags.desc === 'string' ? flags.desc : undefined,
+      content: hasContent ? readContentFromFlags(flags) : undefined,
+      tags: typeof flags.tags === 'string' ? flags.tags : undefined,
+      append: Boolean(flags.append),
+      enabled,
+      hubDir
+    })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  if (command === 'toggle') {
+    const skillId = positionals[0]
+    if (!skillId || (!flags.enable && !flags.disable)) {
+      console.error('[skill-hub] Usage: skill-hub toggle <skillId> (--enable | --disable)')
+      process.exit(2)
+    }
+    const res = await updateSkillHubEntry({
+      skillId,
+      enabled: Boolean(flags.enable),
+      hubDir
+    })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  if (command === 'remove' || command === 'rm' || command === 'delete') {
+    const target = positionals[0]
+    if (!target) {
+      console.error('[skill-hub] Missing <skillId|packId>, e.g. skill-hub remove local/my-skill')
+      process.exit(2)
+    }
+    const res = await removeSkillHubEntry({ target, hubDir })
+    console.log(JSON.stringify(res, null, 2))
+    process.exit(res.ok ? 0 : 1)
+  }
 
   if (command === 'add') {
     const repo = positionals[0]
@@ -99,10 +198,10 @@ async function main() {
     const target = positionals[0] || null
     const reg = loadSkillHubRegistry(hubDir)
     const packs = Object.values(reg.packs || {}).filter(
-      (p) => !target || p.packId === target || p.repo === target
+      (p) => p.packId !== 'local' && (!target || p.packId === target || p.repo === target)
     )
     if (packs.length === 0) {
-      console.error('[skill-hub] No matching installed packs to sync.')
+      console.error('[skill-hub] No matching external packs to sync.')
       process.exit(1)
     }
     const results = []
@@ -176,15 +275,17 @@ async function main() {
   }
 
   if (command === 'list') {
-    const reg = loadSkillHubRegistry(hubDir)
-    const skills = Object.values(reg.skills || {})
+    const res = listSkillHubSkills({ hubDir, includeDisabled: !flags['enabled-only'] })
     if (flags.json) {
-      console.log(JSON.stringify({ ok: true, count: skills.length, packs: reg.packs, skills }, null, 2))
+      console.log(JSON.stringify(res, null, 2))
       return
     }
-    console.log(`Skill Hub (${skills.length} skills across ${Object.keys(reg.packs || {}).length} pack(s))`)
-    for (const s of skills) {
-      console.log(`  ${s.skillId}  [${(s.tags || []).slice(0, 3).join(', ')}]  —  ${(s.description || '').slice(0, 96)}`)
+    console.log(
+      `Skill Hub (${res.enabledCount}/${res.total} enabled across ${res.packs.length} pack(s))`
+    )
+    for (const s of res.skills) {
+      const flag = s.enabled ? '●' : '○'
+      console.log(`  ${flag} ${s.skillId}  [${(s.tags || []).slice(0, 3).join(', ')}]  —  ${(s.description || '').slice(0, 96)}`)
     }
     return
   }

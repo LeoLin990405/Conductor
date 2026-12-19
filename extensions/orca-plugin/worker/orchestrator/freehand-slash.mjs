@@ -1,21 +1,27 @@
 /**
- * Freehand Slash Command Registry, Local Skill/Command Discovery, and Composable Preflight Engine (v9.2).
+ * Freehand Pure-Dispatcher Slash Command Registry, Skill Discovery & Composable Preflight Engine (v9.3).
  *
- * Supports three tiers of `/` commands inside Conductor's Freehand Super-Agent:
- *   1. Freehand Orchestration Modifiers (composable chains, e.g. `/goal /swarm ...`):
- *      - `/goal`  : Relentless auto-advance mode (raises wakeup cap, forces async auto-continue + verification contract)
- *      - `/swarm` : Multi-vendor parallel fan-out contract (distinct scratch files + Strategy-B worktree isolation)
- *      - `/audit` : Cross-vendor independent read-only dual audit
- *      - `/skill` : On-demand Skill Hub (memfw) or local skill recall injected directly into Brain + Worker context
- *   2. Instant Freehand Runtime Commands (zero LLM cost when invoked standalone):
- *      - `/stop`    : Immediately cancel current Freehand turn + all running background Worker jobs
- *      - `/brief`   : Instant workspace brief + git diff summary on pinned worktree
- *      - `/status`  : Instant thread/jobs/quota/harness snapshot (or Brain-routed when extra args given)
- *      - `/compact` : Instant thread memory/history hygiene report (or Brain-routed focus compaction with args)
- *   3. Canonical 9 Cross-Vendor Engineering Commands + Dynamically Discovered Local Commands & Skills:
- *      - `/review`, `/plan`, `/security`, `/test`, `/fix`, `/explain`, `/diff`, `/status`, `/compact`
- *      - Project & user `.claude/commands/*.md`, `.agents/commands/*.md`, `~/.codex/prompts/*.md`
- *      - Installed `~/.agents/skills/<name>/SKILL.md` and Skill Hub cold-storage packs (`~/.conductor/skill-hub/`)
+ * Pure-Dispatcher Invariant:
+ *   Freehand NEVER executes repository tasks, file writes, or skill mutations itself.
+ *   Every task slash command compiles into a structured dispatch directive so Freehand
+ *   delegates 100% of execution to `sa-worker` / `sa-fleet` / `sa-skill-hub` workers.
+ *   Only `/stop` acts as a pure runtime cancellation control signal (`controlAction: 'stop'`).
+ *
+ * Three-Tier Command Taxonomy:
+ *   1. Freehand Orchestration & Skill Lifecycle (composable chains up to 3, e.g. `/goal /swarm ...`):
+ *      - `/goal`         : Relentless auto-advance mode (raises wakeup cap + milestone verification contract)
+ *      - `/swarm`        : Multi-vendor parallel fan-out contract (distinct scratch files + Strategy-B worktree isolation)
+ *      - `/audit`        : Cross-vendor independent read-only dual audit
+ *      - `/skill`        : On-demand Skill Hub (memfw) recall injected into Freehand dispatch context
+ *      - `/skill-create` : Dispatch Worker to author & index a new skill in Skill Hub (`sa-skill-hub create`)
+ *      - `/learn`        : Dispatch Worker to distill lessons/pitfalls into Skill Hub (`sa-skill-hub learn`)
+ *      - `/skill-manage` : Dispatch Worker to list/toggle/update/sync/add/remove skills (`sa-skill-hub`)
+ *      - `/stop`         : Pure runtime cancellation signal (abort running turn & background workers)
+ *   2. Canonical 9 Cross-Vendor Engineering Commands (`/review`, `/plan`, `/security`, `/test`, `/fix`,
+ *      `/explain`, `/diff`, `/status`, `/compact`) routed via `cli-slash-adapter`.
+ *   3. Dynamically Discovered Local Commands & Enabled Skill Hub Skills:
+ *      - Project/user `.claude/commands`, `.agents/commands`, `.codex/prompts`, `~/.agents/skills/<name>/SKILL.md`
+ *      - Enabled Skill Hub cold-storage skills (`~/.conductor/skill-hub/registry.json`).
  */
 
 import fs from 'node:fs'
@@ -47,7 +53,7 @@ export const FREEHAND_ORCHESTRATE_COMMANDS = Object.freeze({
     category: 'freehand',
     modeLabel: '编排',
     composable: true,
-    instant: false,
+    control: false,
     desc: '长程自动推进：解除连续唤醒上限、分阶段验证直至完全达成目标',
     keywords: 'goal 目标 自动推进 持续 彻底 验收',
     recommendedRole: 'implement',
@@ -58,7 +64,7 @@ export const FREEHAND_ORCHESTRATE_COMMANDS = Object.freeze({
     category: 'freehand',
     modeLabel: '并行',
     composable: true,
-    instant: false,
+    control: false,
     desc: '多厂蜂群并发：按子任务并发派发多路 Worker（改码自动 Worktree 隔离）',
     keywords: 'swarm 蜂群 并行 并发 多厂 提速',
     recommendedRole: 'implement',
@@ -69,7 +75,7 @@ export const FREEHAND_ORCHESTRATE_COMMANDS = Object.freeze({
     category: 'freehand',
     modeLabel: '跨厂审查',
     composable: true,
-    instant: false,
+    control: false,
     desc: '双厂独立只读审计：并发派发两个不同厂商 Worker 交叉核查风险',
     keywords: 'audit 审计 复核 交叉 审查 只读',
     recommendedRole: 'review',
@@ -77,33 +83,55 @@ export const FREEHAND_ORCHESTRATE_COMMANDS = Object.freeze({
   }),
   '/skill': Object.freeze({
     cmd: '/skill',
-    category: 'freehand',
+    category: 'skill',
     modeLabel: '技能召回',
     composable: true,
-    instant: false,
-    desc: '按需召回 Skill Hub / 本机技能规范并注入当前任务上下文',
+    control: false,
+    desc: '按需召回 Skill Hub 规范并随调度指令注入给 Worker 执行',
     keywords: 'skill 技能 动效 前端 设计 规范 召回 hub',
     recommendedRole: 'research',
     recommendedExecMode: 'plan'
   }),
-  '/brief': Object.freeze({
-    cmd: '/brief',
-    category: 'freehand',
-    modeLabel: '即时',
+  '/skill-create': Object.freeze({
+    cmd: '/skill-create',
+    category: 'skill',
+    modeLabel: '造技能',
     composable: false,
-    instant: true,
-    desc: '即时生成当前仓库 Git 状态、改动文件与任务简报（0 Token）',
-    keywords: 'brief 简报 概览 git 状态 改动',
-    recommendedRole: 'research',
-    recommendedExecMode: 'plan'
+    control: false,
+    desc: '派发 Worker 编写新 SKILL.md 并通过 sa-skill-hub create 入冷仓建索引',
+    keywords: 'skill-create 创建 创造 新建 编写 技能 skill author',
+    recommendedRole: 'implement',
+    recommendedExecMode: 'build'
+  }),
+  '/learn': Object.freeze({
+    cmd: '/learn',
+    category: 'skill',
+    modeLabel: '学技能',
+    composable: false,
+    control: false,
+    desc: '派发 Worker 复盘当前轨迹/踩坑经验并通过 sa-skill-hub learn 沉淀为可召回技能',
+    keywords: 'learn 学习 沉淀 复盘 经验 教训 技能 skill distill',
+    recommendedRole: 'implement',
+    recommendedExecMode: 'build'
+  }),
+  '/skill-manage': Object.freeze({
+    cmd: '/skill-manage',
+    category: 'skill',
+    modeLabel: '管技能',
+    composable: false,
+    control: false,
+    desc: '派发 Worker 管理 Skill Hub（列出/启停/更新/同步 GitHub 技能包/删除）',
+    keywords: 'skill-manage 管理 列表 启用 禁用 删除 同步 技能 skill manage',
+    recommendedRole: 'implement',
+    recommendedExecMode: 'build'
   }),
   '/stop': Object.freeze({
     cmd: '/stop',
     category: 'freehand',
-    modeLabel: '即时',
+    modeLabel: '控制',
     composable: false,
-    instant: true,
-    desc: '立即停止当前主管回合及本对话全部后台 Worker 任务',
+    control: true,
+    desc: '中断控制信号：立即停止当前主管回合及本对话全部后台 Worker',
     keywords: 'stop 停止 取消 中断 停机',
     recommendedRole: 'research',
     recommendedExecMode: 'plan'
@@ -118,8 +146,8 @@ const ENGINEERING_META = Object.freeze({
   '/fix': { modeLabel: '改码', desc: '定位根因并做最小化缺陷修复', keywords: 'fix 修复 bug 排障 报错' },
   '/explain': { modeLabel: '只读', desc: '梳理模块调用链、数据流与状态', keywords: 'explain 解释 原理 调用链 梳理' },
   '/diff': { modeLabel: '只读', desc: '总结当前工作树改动与影响面', keywords: 'diff 变更 差异 改动 影响' },
-  '/status': { modeLabel: '即时', desc: '即时盘点仓库、后台任务与额度护栏（带参数则交主管分析）', keywords: 'status 状态 进度 额度 盘点' },
-  '/compact': { modeLabel: '整理', desc: '压缩整理上下文与工作记忆（带参数则定向精简）', keywords: 'compact 压缩 记忆 清理 上下文' }
+  '/status': { modeLabel: '只读', desc: '派发只读查探盘点仓库、分支与改动状态', keywords: 'status 状态 进度 盘点' },
+  '/compact': { modeLabel: '整理', desc: '整理提炼当前对话上下文与工作记忆', keywords: 'compact 压缩 记忆 清理 上下文' }
 })
 
 function extractFirstSummaryLine(markdown) {
@@ -165,7 +193,7 @@ function scanMarkdownCommandsDir(dir, sourceLabel, outMap) {
         vendorLabel: sourceLabel,
         source: fullPath,
         composable: false,
-        instant: false
+        control: false
       })
     }
   } catch {
@@ -200,7 +228,7 @@ function scanInstalledSkillsDir(dir, sourceLabel, outMap, limit = 24) {
           vendorLabel: sourceLabel,
           source: skillFile,
           composable: false,
-          instant: false
+          control: false
         })
         added += 1
       } catch {
@@ -212,33 +240,39 @@ function scanInstalledSkillsDir(dir, sourceLabel, outMap, limit = 24) {
   }
 }
 
-function scanSkillHubEntries(hubDir, outMap, limit = 30) {
+function scanSkillHubEntries(hubDir, outMap, limit = 36) {
   try {
     const reg = loadSkillHubRegistry(hubDir)
-    const packs = Object.values(reg?.packs || {})
+    const allSkills = Object.values(reg?.skills || {}).sort((a, b) => {
+      // Prioritize locally authored/learned skills first
+      const aLoc = a.packId === 'local' ? 0 : 1
+      const bLoc = b.packId === 'local' ? 0 : 1
+      if (aLoc !== bLoc) return aLoc - bLoc
+      return String(a.name || '').localeCompare(String(b.name || ''))
+    })
     let added = 0
-    for (const pack of packs) {
-      for (const sk of pack?.skills || []) {
-        if (added >= limit) break
-        const shortName = String(sk?.name || '').trim()
-        if (!shortName || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(shortName)) continue
-        const cmd = `/${shortName.toLowerCase()}`
-        if (outMap.has(cmd)) continue
-        const desc = String(sk?.description || `Skill Hub 冷仓技能 (${pack.packId})`).replace(/\s+/g, ' ').trim().slice(0, 96)
-        outMap.set(cmd, {
-          cmd,
-          category: 'skill-hub',
-          modeLabel: '冷仓技能',
-          desc,
-          keywords: `${shortName} ${sk?.id || ''} ${(sk?.tags || []).join(' ')} ${desc}`,
-          vendorLabel: 'Skill Hub',
-          source: sk?.skillPath || sk?.id || '',
-          skillId: sk?.id || shortName,
-          composable: false,
-          instant: false
-        })
-        added += 1
-      }
+    for (const sk of allSkills) {
+      if (added >= limit) break
+      if (sk?.enabled === false) continue
+      const shortName = String(sk?.name || '').trim()
+      if (!shortName || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(shortName)) continue
+      const cmd = `/${shortName.toLowerCase()}`
+      if (outMap.has(cmd)) continue
+      const desc = String(sk?.description || `Skill Hub 冷仓技能 (${sk.packId})`).replace(/\s+/g, ' ').trim().slice(0, 96)
+      const isLocal = sk.packId === 'local'
+      outMap.set(cmd, {
+        cmd,
+        category: 'skill-hub',
+        modeLabel: isLocal ? '自建技能' : '冷仓技能',
+        desc,
+        keywords: `${shortName} ${sk?.skillId || ''} ${(sk?.tags || []).join(' ')} ${desc}`,
+        vendorLabel: isLocal ? 'Local Hub' : 'Skill Hub',
+        source: sk?.skillRelPath || sk?.skillId || '',
+        skillId: sk?.skillId || shortName,
+        composable: false,
+        control: false
+      })
+      added += 1
     }
   } catch {
     // non-fatal when Skill Hub not initialized
@@ -246,8 +280,8 @@ function scanSkillHubEntries(hubDir, outMap, limit = 30) {
 }
 
 /**
- * Discover all Freehand slash commands (Freehand orchestration, 9 canonical cross-vendor commands,
- * project/user markdown commands, installed skills, and Skill Hub cold-storage skills).
+ * Discover all Freehand slash commands (Freehand orchestration, skill lifecycle, 9 canonical
+ * cross-vendor commands, project/user markdown templates, installed skills, and enabled Skill Hub skills).
  */
 export function discoverFreehandSlashCommands({
   cwd = '',
@@ -257,11 +291,11 @@ export function discoverFreehandSlashCommands({
 } = {}) {
   const byCmd = new Map()
 
-  // 1. Freehand orchestration & instant commands
+  // 1. Freehand orchestration, skill lifecycle & /stop control
   for (const spec of Object.values(FREEHAND_ORCHESTRATE_COMMANDS)) {
     byCmd.set(spec.cmd, {
       ...spec,
-      vendorLabel: spec.instant ? '0 Token' : 'Freehand'
+      vendorLabel: spec.control ? '控制信号' : spec.category === 'skill' ? 'Skill Hub' : '纯调度'
     })
   }
 
@@ -273,12 +307,9 @@ export function discoverFreehandSlashCommands({
       keywords: cmd
     }
     const picked = selectBestVendorForSlash({ slashCommand: cmd, roster, headless: true })
-    const vendorLabel =
-      cmd === '/status' || cmd === '/compact'
-        ? '即时 / 主管'
-        : picked?.agent?.label
-          ? `${picked.agent.label}${picked?.dispatch?.mode === 'native_slash' ? ' · 原生' : ''}`
-          : '自动选厂'
+    const vendorLabel = picked?.agent?.label
+      ? `${picked.agent.label}${picked?.dispatch?.mode === 'native_slash' ? ' · 原生' : ''}`
+      : '自动选厂'
     byCmd.set(cmd, {
       cmd,
       category: 'engineering',
@@ -287,13 +318,16 @@ export function discoverFreehandSlashCommands({
       keywords: `${cmd} ${meta.keywords}`,
       vendorLabel,
       composable: false,
-      instant: cmd === '/status' || cmd === '/compact',
+      control: false,
       recommendedRole: spec.recommendedRole,
       recommendedExecMode: spec.recommendedExecMode
     })
   }
 
-  // 3. Project & user local command templates + installed skills
+  // 3. Enabled Skill Hub cold-storage packs (local authored/learned skills + external packs)
+  scanSkillHubEntries(hubDir, byCmd, 36)
+
+  // 4. Project & user local command templates + installed skills
   if (cwd) {
     scanMarkdownCommandsDir(path.join(cwd, '.claude', 'commands'), '项目命令', byCmd)
     scanMarkdownCommandsDir(path.join(cwd, '.agents', 'commands'), '项目命令', byCmd)
@@ -306,9 +340,6 @@ export function discoverFreehandSlashCommands({
     scanInstalledSkillsDir(path.join(homeDir, '.agents', 'skills'), '本机技能', byCmd, 24)
   }
 
-  // 4. Skill Hub cold-storage packs (indexed by memfw)
-  scanSkillHubEntries(hubDir, byCmd, 32)
-
   return Array.from(byCmd.values())
 }
 
@@ -316,11 +347,35 @@ function resolveLocalSkillOrTemplate(cmdToken, argsText, { cwd = '', homeDir = o
   const m = String(cmdToken || '').match(SAFE_LOCAL_CMD_RE)
   if (!m) return null
   const name = m[1]
-  // Skip canonical or Freehand commands here
   const lowerCmd = `/${name.toLowerCase()}`
   if (SLASH_COMMAND_CATALOG[lowerCmd] || FREEHAND_ORCHESTRATE_COMMANDS[lowerCmd]) return null
 
-  // 1. Check project/user templates & installed skills via expandSlashCommandPrompt
+  // 1. Check Skill Hub cold-storage registry (skipping disabled skills)
+  try {
+    const reg = loadSkillHubRegistry(hubDir)
+    for (const sk of Object.values(reg?.skills || {})) {
+      if (sk?.enabled === false) continue
+      const skName = String(sk?.name || '').toLowerCase()
+      const skId = String(sk?.skillId || '').toLowerCase()
+      if (skName === name.toLowerCase() || skId === name.toLowerCase()) {
+        const loaded = readSkillContent({ skillId: sk.skillId, hubDir, maxChars: MAX_LOCAL_TEMPLATE_CHARS })
+        if (loaded?.ok && loaded.content) {
+          return {
+            cmd: lowerCmd,
+            name: sk.name,
+            skillId: sk.skillId,
+            mode: 'skill_hub',
+            source: loaded.skillPath || sk.skillId,
+            promptBody: `[Skill Hub /${sk.name} (${sk.skillId})]\n${loaded.content}`
+          }
+        }
+      }
+    }
+  } catch {
+    // fall through to local templates
+  }
+
+  // 2. Check project/user templates & installed skills via expandSlashCommandPrompt
   const expanded = expandSlashCommandPrompt(`${cmdToken}${argsText ? ` ${argsText}` : ''}`, { cwd, homeDir })
   if (expanded?.expanded && expanded.prompt) {
     return {
@@ -332,42 +387,15 @@ function resolveLocalSkillOrTemplate(cmdToken, argsText, { cwd = '', homeDir = o
     }
   }
 
-  // 2. Check Skill Hub cold-storage registry by exact short name or full pack/name
-  try {
-    const reg = loadSkillHubRegistry(hubDir)
-    for (const pack of Object.values(reg?.packs || {})) {
-      for (const sk of pack?.skills || []) {
-        const skName = String(sk?.name || '').toLowerCase()
-        const skId = String(sk?.id || '').toLowerCase()
-        if (skName === name.toLowerCase() || skId === name.toLowerCase()) {
-          const loaded = readSkillContent({ skillRef: sk.id, hubDir, maxChars: MAX_LOCAL_TEMPLATE_CHARS })
-          if (loaded?.ok && loaded.content) {
-            return {
-              cmd: lowerCmd,
-              name: sk.name,
-              skillId: sk.id,
-              mode: 'skill_hub',
-              source: loaded.skillPath || sk.id,
-              promptBody: `[Skill Hub /${sk.name} (${sk.id})]\n${loaded.content}`
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    // Skill Hub unavailable — treat as unrecognized
-  }
   return null
 }
 
 /**
- * Parse and preflight Freehand slash commands (including composable chains like `/goal /swarm ...`,
- * instant local runtime commands `/stop` `/brief` `/status` `/compact`, canonical 9 cross-vendor
- * commands, and local markdown commands / Skill Hub skills).
- *
- * Preserves 100% backwards compatibility with v8.4 `resolveChatSlashPreflight` contracts:
+ * Pure-Dispatcher Freehand Slash Preflight:
  * - Normal text, POSIX paths (`/tmp/a/b.log`), and unknown `/cmd` tokens return `{ active: false }`.
- * - Shell-injected slash tokens (`/review;rm -rf /`) fail closed (`active: true, ok: false`).
+ * - Shell-injected slash tokens (`/review;rm -rf /`, `/goal /review;id`) fail closed (`active: true, ok: false`).
+ * - Only `/stop` yields `controlAction: 'stop'` (pure cancellation signal). All task commands compile
+ *   into pure-dispatcher directives for Freehand Brain → `sa-worker` / `sa-skill-hub`.
  */
 export function resolveFreehandSlashPreflight({
   text = '',
@@ -381,12 +409,19 @@ export function resolveFreehandSlashPreflight({
   const firstTok = raw.split(/\s+/, 1)[0] || ''
   if (PURE_POSIX_PATH_RE.test(firstTok)) return { active: false }
 
-  // Walk up to MAX_CHAIN_DEPTH leading `/cmd` tokens
   const chainTokens = []
   let remainder = raw
   let primaryCanonical = null
   let localTemplate = null
-  const modifiers = { goal: false, swarm: false, audit: false, skill: false }
+  const modifiers = {
+    goal: false,
+    swarm: false,
+    audit: false,
+    skill: false,
+    skillCreate: false,
+    learn: false,
+    skillManage: false
+  }
 
   for (let depth = 0; depth < MAX_CHAIN_DEPTH; depth += 1) {
     const curTrim = remainder.trimStart()
@@ -399,7 +434,7 @@ export function resolveFreehandSlashPreflight({
       return {
         active: true,
         ok: false,
-        error: '非法斜杠命令语法：已拦截潜在命令注入，请使用受支持的斜杠命令（如 /goal、/swarm、/review、/plan、/security）。'
+        error: '非法斜杠命令语法：已拦截潜在命令注入，请使用受支持的斜杠命令（如 /goal、/swarm、/review、/skill-create、/learn）。'
       }
     }
     if (!parsed.isSlash || !parsed.command) break
@@ -411,9 +446,11 @@ export function resolveFreehandSlashPreflight({
       if (cmd === '/swarm') modifiers.swarm = true
       if (cmd === '/audit') modifiers.audit = true
       if (cmd === '/skill') modifiers.skill = true
+      if (cmd === '/skill-create') modifiers.skillCreate = true
+      if (cmd === '/learn') modifiers.learn = true
+      if (cmd === '/skill-manage') modifiers.skillManage = true
       remainder = parsed.args || ''
-      // Instant commands (/stop, /brief) or /skill consume the rest as arguments
-      if (FREEHAND_ORCHESTRATE_COMMANDS[cmd].instant || cmd === '/skill') break
+      if (!FREEHAND_ORCHESTRATE_COMMANDS[cmd].composable || cmd === '/skill') break
       continue
     }
 
@@ -424,7 +461,6 @@ export function resolveFreehandSlashPreflight({
       break
     }
 
-    // Try local template or Skill Hub match (only if explicit cwd/homeDir/hubDir contains it)
     const loc = resolveLocalSkillOrTemplate(cmd, parsed.args || '', { cwd, homeDir, hubDir })
     if (loc) {
       chainTokens.push(loc.cmd)
@@ -433,7 +469,6 @@ export function resolveFreehandSlashPreflight({
       break
     }
 
-    // Unknown leading slash token: stop chain
     break
   }
 
@@ -443,20 +478,11 @@ export function resolveFreehandSlashPreflight({
 
   const cleanArgs = String(remainder || '').trim()
   const primaryCmd = primaryCanonical || localTemplate?.cmd || chainTokens[0]
+  const controlAction = chainTokens.length === 1 && primaryCmd === '/stop' ? 'stop' : null
 
-  // Check instant local runtime commands (zero LLM cost when standalone)
-  let instantAction = null
-  if (chainTokens.length === 1) {
-    if (primaryCmd === '/stop') instantAction = 'stop'
-    else if (primaryCmd === '/brief') instantAction = 'brief'
-    else if (primaryCmd === '/status' && !cleanArgs) instantAction = 'status'
-    else if (primaryCmd === '/compact' && !cleanArgs) instantAction = 'compact'
-  }
-
-  // Resolve optimal vendor via cli-slash-adapter when a canonical engineering command is present
   let agentId = 'auto'
   let vendor = ''
-  let mode = localTemplate ? localTemplate.mode : instantAction ? 'freehand_instant' : 'freehand_orchestrate'
+  let mode = localTemplate ? localTemplate.mode : controlAction ? 'freehand_control' : 'freehand_orchestrate'
   let role = 'research'
   let execMode = 'plan'
   let cliArgs = []
@@ -487,33 +513,49 @@ export function resolveFreehandSlashPreflight({
   } else if (modifiers.audit) {
     role = 'review'
     execMode = 'plan'
-  } else if (modifiers.goal || modifiers.swarm) {
+  } else if (modifiers.goal || modifiers.swarm || modifiers.skillCreate || modifiers.learn || modifiers.skillManage) {
     role = 'implement'
     execMode = 'build'
   }
 
   const directiveLines = [
-    `[SLASH_DISPATCH command=${primaryCmd} chain=${chainTokens.join('+')} mode=${mode} recommendedAgent=${agentId} recommendedRole=${role} recommendedExecMode=${execMode}]`
+    `[SLASH_DISPATCH command=${primaryCmd} chain=${chainTokens.join('+')} mode=${mode} recommendedAgent=${agentId} recommendedRole=${role} recommendedExecMode=${execMode}]`,
+    '[PURE_DISPATCHER] Freehand must NOT run repo reads, git commands, or file writes directly; delegate all execution via `sa-worker`.'
   ]
 
   if (modifiers.goal) {
     directiveLines.push(
-      '[FREEHAND_GOAL] User activated relentless `/goal` mode: decompose into concrete verifiable milestones, keep advancing automatically on worker completion until all acceptance checks pass, never stop at a partial plan unless a high-impact decision genuinely requires human approval.'
+      '[FREEHAND_GOAL] Relentless `/goal` mode: decompose into verifiable milestones, dispatch Workers, and keep advancing on worker completion until all checks pass.'
     )
   }
   if (modifiers.swarm) {
     directiveLines.push(
-      '[FREEHAND_SWARM] User activated `/swarm` parallel mode: split independent streams and emit multiple `{"action":"bash",...}` lines in one turn with distinct `--output-file "$SA_SCRATCH_DIR/<stream>.md"` names (parallel repo builds auto-isolate into temp git worktrees), then synthesize and run cross-vendor review.'
+      '[FREEHAND_SWARM] Parallel `/swarm` mode: split independent streams and emit multiple `{"action":"bash",...}` lines with distinct `--output-file "$SA_SCRATCH_DIR/<stream>.md"` names (parallel repo builds auto-isolate into temp git worktrees), then run cross-vendor review.'
     )
   }
   if (modifiers.audit) {
     directiveLines.push(
-      '[FREEHAND_AUDIT] User activated `/audit` cross-vendor read-only audit: dispatch 2 independent vendors in parallel (`--role review --mode plan`, distinct `--exclude-vendor` or vendors) with separate scratch outputs, reconcile findings, and report verified evidence with exact file:line citations.'
+      '[FREEHAND_AUDIT] Cross-vendor `/audit` mode: dispatch 2 independent vendors in parallel (`--role review --mode plan`) with distinct scratch outputs and reconcile verified findings.'
     )
   }
   if (modifiers.skill) {
     directiveLines.push(
-      `[FREEHAND_SKILL] User explicitly requested on-demand skill guidance via \`/skill\`. Follow the recalled skill rules below strictly when instructing Workers (query: ${cleanArgs.slice(0, 140) || '(general)'}).`
+      `[FREEHAND_SKILL] User requested on-demand Skill Hub recall (query: ${cleanArgs.slice(0, 140) || '(general)'}). Pass the recalled rules below to the dispatched Worker(s) strictly.`
+    )
+  }
+  if (modifiers.skillCreate) {
+    directiveLines.push(
+      '[FREEHAND_SKILL_CREATE] User wants to CREATE a new reusable skill in Skill Hub cold store (`~/.conductor/skill-hub/packs/local/`). Dispatch a Worker (`sa-worker --agent auto --role implement --mode build`) to author a high-signal Markdown skill (triggers, concrete rules, verification checklist, zero secrets/personal paths) into a temp scratch file and register it via `sa-skill-hub create <slug> --desc "<concise bilingual description>" --tags "<tags>" --file "$SA_SCRATCH_DIR/<slug>.md"`. Verify `sa-skill-hub recall "<keywords>"` hits the new skill.'
+    )
+  }
+  if (modifiers.learn) {
+    directiveLines.push(
+      '[FREEHAND_SKILL_LEARN] User wants to LEARN/DISTILL operational lessons from recent trajectory (`$SA_MEMORY_FILE`, `$SA_SCRATCH_DIR`, recent git commits, or `sa-mem`) into a durable Skill Hub skill. Dispatch a Worker (`sa-worker --agent auto --role implement --mode build`) to extract concrete pitfalls, root causes, and checklists, then persist/upgrade via `sa-skill-hub learn <slug> --desc "<concise description>" --tags "<tags>" --file "$SA_SCRATCH_DIR/<slug>-learned.md"` and verify recall via `sa-skill-hub recall`.'
+    )
+  }
+  if (modifiers.skillManage) {
+    directiveLines.push(
+      '[FREEHAND_SKILL_MANAGE] User wants to MANAGE Skill Hub skills/packs. Dispatch a Worker (`sa-worker --agent auto --role implement --mode build`) to execute the requested management action via `sa-skill-hub` (`list --json`, `status --json`, `toggle <skillId> --enable|--disable`, `update <skillId> ...`, `add <owner/repo>`, `sync`, `remove <skillId|packId>`, `reindex`) and report exact JSON results.'
     )
   }
   if (promptDirective) {
@@ -530,7 +572,7 @@ export function resolveFreehandSlashPreflight({
     command: primaryCmd,
     commands: chainTokens,
     args: cleanArgs,
-    instantAction,
+    controlAction,
     modifiers: {
       ...modifiers,
       skillQuery: modifiers.skill ? cleanArgs : null
@@ -548,8 +590,16 @@ export function resolveFreehandSlashPreflight({
     eventPayload: {
       command: primaryCmd,
       commands: chainTokens,
-      instantAction,
-      modifiers: { goal: modifiers.goal, swarm: modifiers.swarm, audit: modifiers.audit, skill: modifiers.skill },
+      controlAction,
+      modifiers: {
+        goal: modifiers.goal,
+        swarm: modifiers.swarm,
+        audit: modifiers.audit,
+        skill: modifiers.skill,
+        skillCreate: modifiers.skillCreate,
+        learn: modifiers.learn,
+        skillManage: modifiers.skillManage
+      },
       mode,
       agentId,
       vendor,

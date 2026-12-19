@@ -3380,7 +3380,7 @@ export function createSupervisorChatManager({
       fallbackName: thread.worktreeName
     })
 
-    // v9.2: Freehand composable slash preflight (fail-closed on shell injection, instant local actions, /goal /swarm /audit /skill & local templates)
+    // v9.3: Pure-dispatcher Freehand slash preflight (fail-closed on shell injection, /goal /swarm /audit /skill* & local templates)
     const slashPlan = resolveChatSlashPreflight({
       text: clean,
       roster: saSnap.roster || [],
@@ -3389,7 +3389,7 @@ export function createSupervisorChatManager({
     if (slashPlan.active && !slashPlan.ok) {
       throw new Error(slashPlan.error || '非法斜杠命令')
     }
-    if (slashPlan.instantAction !== 'stop' && !isThreadAsyncEnabled(thread) && activeAborts.has(thread.id)) {
+    if (slashPlan.controlAction !== 'stop' && !isThreadAsyncEnabled(thread) && activeAborts.has(thread.id)) {
       throw new Error('当前对话正在执行中，请等待完成或先点击「停止」')
     }
     let brainUserText = slashPlan.active && slashPlan.ok ? slashPlan.brainPrompt : clean
@@ -3400,12 +3400,13 @@ export function createSupervisorChatManager({
     }
     if (slashPlan.active && slashPlan.ok && slashPlan.modifiers?.skill && effectiveSkillHubRecaller) {
       try {
-        const recalled = await effectiveSkillHubRecaller(slashPlan.modifiers.skillQuery || clean, {
-          force: true,
+        const recalled = await effectiveSkillHubRecaller({
+          query: slashPlan.modifiers.skillQuery || clean,
           limit: 3
         })
-        if (recalled?.context) {
-          brainUserText = `${brainUserText}\n\n${recalled.context}`
+        const block = recalled?.promptBlock || recalled?.context || ''
+        if (block) {
+          brainUserText = `${brainUserText}\n\n${block}`
         }
       } catch {
         // non-fatal when Skill Hub unavailable
@@ -3535,68 +3536,15 @@ export function createSupervisorChatManager({
     consecutiveFailedWakeupsByThread.set(thread.id, 0)
     threads = [thread, ...threads.filter((t) => t.id !== thread.id)]
 
-    // v9.2: Execute instant Freehand local commands (/stop, /brief, standalone /status, standalone /compact) at 0 LLM cost
-    if (slashPlan.active && slashPlan.ok && slashPlan.instantAction) {
-      const action = slashPlan.instantAction
-      let replyMd = ''
-      if (action === 'stop') {
-        const turnRes = cancelTurn(thread.id)
-        const jobsRes = cancelAllJobs(thread.id)
-        const stoppedJobs = Array.isArray(jobsRes?.cancelledIds) ? jobsRes.cancelledIds.length : 0
-        replyMd =
-          stoppedJobs > 0 || turnRes?.cancelled
-            ? `已立即停止本对话执行（取消主管回合：${turnRes?.cancelled ? '是' : '无运行中'}，停止后台 Worker：**${stoppedJobs}** 个）。`
-            : '当前对话没有正在运行的主管回合或后台 Worker。'
-      } else if (action === 'brief') {
-        const brief = worktreeInfo.path ? await Promise.resolve(workspaceBriefReader(worktreeInfo.path)).catch(() => '') : ''
-        const diff = worktreeInfo.path ? await Promise.resolve(diffStatReader(worktreeInfo.path)).catch(() => '') : ''
-        replyMd = [
-          `### 仓库即时简报 · \`${worktreeInfo.displayName || '当前工作区'}\``,
-          brief ? String(brief).trim() : '_暂无可读仓库摘要_',
-          diff ? `\n#### 未提交改动 (\`git diff --stat\`)\n\`\`\`\n${String(diff).trim().slice(0, 1800)}\n\`\`\`` : '\n工作树干净（无未提交 diff）。'
-        ].join('\n')
-      } else if (action === 'status') {
-        const liveJobs = Array.from(activeJobs.values()).filter((j) => j.threadId === thread.id && j.status === 'running')
-        const rosterReady = (saSnap.roster || []).filter((a) => a.available && !a.depleted)
-        const topVendors = [...rosterReady]
-          .sort((a, b) => Number(b.remainingPct ?? 65) - Number(a.remainingPct ?? 65))
-          .slice(0, 6)
-          .map((a) => `${a.label || a.id} ${a.remainingPct !== null && a.remainingPct !== undefined ? `${a.remainingPct}%` : '可用'}`)
-          .join(' · ')
-        const memStat = statThreadMemoryFile(thread.id, threadsBaseDir)
-        const pol = saSnap.policy || {}
-        const dh = pol.decisionHarness || {}
-        replyMd = [
-          `### Freehand 运行态盘点 · \`${worktreeInfo.displayName || '当前工作区'}\``,
-          `- **执行模式**：${isThreadAsyncEnabled(thread) ? '异步并行' : '同步直等'} · 自动推进：${thread.autoContinueOnWakeup === false ? '关闭' : thread.unlimitedAutoWakeups ? '不限轮次 (`/goal`)' : `上限 ${pol.maxConsecutiveAutoWakeups ?? 5} 轮`}`,
-          `- **后台并行 Worker**：${liveJobs.length > 0 ? `${liveJobs.length} 个运行中（${liveJobs.map((j) => j.title).slice(0, 4).join('、')}）` : '0 个运行中'}`,
-          `- **对话与记忆**：共 ${Math.ceil(thread.messages.length / 2)} 轮 · \`$SA_MEMORY_FILE\` ${memStat.bytes >= 1024 ? `${(memStat.bytes / 1024).toFixed(1)} KB` : `${memStat.bytes} B`}`,
-          `- **可用额度池 (${rosterReady.length}/${(saSnap.roster || []).filter((a) => a.available).length})**：${topVendors || '暂无可用厂商'}`,
-          `- **SystemOne 护栏**：资料=${dh.contextReadiness || 'shadow'} · 防护=${dh.guard || 'shadow'} · 核实=${dh.grounding || 'shadow'} · 记忆=${dh.memoryGate || 'shadow'}`
-        ].join('\n')
-      } else if (action === 'compact') {
-        let trimmedDelegations = 0
-        const keepRecent = 6
-        const cutoff = Math.max(0, thread.messages.length - keepRecent)
-        for (let i = 0; i < cutoff; i += 1) {
-          const msg = thread.messages[i]
-          if (msg?.role === 'assistant' && Array.isArray(msg.delegations)) {
-            for (const d of msg.delegations) {
-              if (d?.output && d.output.length > 480) {
-                d.output = `${d.output.slice(0, 420)}\n…[已由 /compact 压缩，完整日志保留在任务台]`
-                trimmedDelegations += 1
-              }
-            }
-          }
-        }
-        const memStat = statThreadMemoryFile(thread.id, threadsBaseDir)
-        replyMd = [
-          '### 上下文与工作记忆整理完成（`/compact`）',
-          `- 已压缩历史轮次中 **${trimmedDelegations}** 条冗长 Worker 中间输出（保留最近 ${keepRecent} 条完整上下文与全部最终结论）。`,
-          `- 持久记忆文件 \`$SA_MEMORY_FILE\` 当前大小：**${memStat.bytes >= 1024 ? `${(memStat.bytes / 1024).toFixed(1)} KB` : `${memStat.bytes} B`}**。`,
-          '- 如需按主题重写工作记忆，可输入 `/compact 重点保留 <主题>` 交由主管提炼。'
-        ].join('\n')
-      }
+    // v9.3: Pure Dispatcher — Freehand executes ZERO local tasks. Only `/stop` acts as an abort control signal.
+    if (slashPlan.active && slashPlan.ok && slashPlan.controlAction === 'stop') {
+      const turnRes = cancelTurn(thread.id)
+      const jobsRes = cancelAllJobs(thread.id)
+      const stoppedJobs = Array.isArray(jobsRes?.cancelledIds) ? jobsRes.cancelledIds.length : 0
+      const replyMd =
+        stoppedJobs > 0 || turnRes?.cancelled
+          ? `已立即停止本对话执行（取消主管回合：${turnRes?.cancelled ? '是' : '无运行中'}，停止后台 Worker：**${stoppedJobs}** 个）。`
+          : '当前对话没有正在运行的主管回合或后台 Worker。'
 
       assistantMsg.status = 'done'
       assistantMsg.content = replyMd
@@ -3613,10 +3561,10 @@ export function createSupervisorChatManager({
         worktreePath: worktreeInfo.path,
         worktreeName: worktreeInfo.displayName,
         type: 'turn.finished',
-        payload: { status: 'done', instantAction: action, zeroToken: true }
+        payload: { status: 'done', controlAction: 'stop' }
       })
       persistAndNotify()
-      return { ok: true, threadId: thread.id, messageId: assistantMsg.id, instantAction: action, snapshot: getSnapshot(thread.id) }
+      return { ok: true, threadId: thread.id, messageId: assistantMsg.id, controlAction: 'stop', snapshot: getSnapshot(thread.id) }
     }
 
     const startThisTurn = async () => {

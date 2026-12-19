@@ -31,12 +31,17 @@ import {
 import {
   addSkillPack,
   compileProjectOkfBundle,
+  createLocalSkill,
   exportOkfGraphHtml,
   getProjectOkfStatus,
   getSkillHubStatus,
+  learnLocalSkill,
+  listSkillHubSkills,
   okfBundleDirFor,
   recallSkillHub,
-  stageOkfToMemfwCandidates
+  removeSkillHubEntry,
+  stageOkfToMemfwCandidates,
+  updateSkillHubEntry
 } from './knowledge/index.mjs'
 import {
   DEFAULT_CONTROL_SOCKET_PATH,
@@ -1751,6 +1756,58 @@ export function createWorkerRuntime(orca, options = {}) {
         addSkillPack({
           repo: String(input?.repo || ''),
           ref: typeof input?.ref === 'string' ? input.ref : null
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubList', async (input) =>
+        listSkillHubSkills({ includeDisabled: input?.includeDisabled !== false })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubCreate', async (input) =>
+        createLocalSkill({
+          name: String(input?.name || ''),
+          description: String(input?.description || ''),
+          content: String(input?.content || ''),
+          tags: Array.isArray(input?.tags) || typeof input?.tags === 'string' ? input.tags : [],
+          overwrite: Boolean(input?.overwrite)
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubLearn', async (input) =>
+        learnLocalSkill({
+          name: String(input?.name || ''),
+          description: String(input?.description || ''),
+          content: String(input?.content || ''),
+          lessons: Array.isArray(input?.lessons) ? input.lessons : [],
+          tags: Array.isArray(input?.tags) || typeof input?.tags === 'string' ? input.tags : [],
+          source: String(input?.source || '')
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubUpdate', async (input) =>
+        updateSkillHubEntry({
+          skillId: String(input?.skillId || ''),
+          description: input?.description !== undefined ? String(input.description) : undefined,
+          content: input?.content !== undefined ? String(input.content) : undefined,
+          tags: input?.tags !== undefined ? input.tags : undefined,
+          append: Boolean(input?.append),
+          enabled: input?.enabled !== undefined ? Boolean(input.enabled) : undefined
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.skillHubRemove', async (input) =>
+        removeSkillHubEntry({
+          target: String(input?.target || input?.skillId || '')
         })
       )
     )

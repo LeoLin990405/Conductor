@@ -610,6 +610,7 @@ function localLexicalRecall(query, registry, hubDir, { limit = 3, pack = null, t
   if (terms.length === 0) return []
   const scored = []
   for (const meta of Object.values(registry.skills || {})) {
+    if (meta.enabled === false) continue
     if (pack && meta.packId !== pack && meta.repo !== pack) continue
     if (tag && !(meta.tags || []).some((t) => t.toLowerCase() === String(tag).toLowerCase())) continue
     let cardText = ''
@@ -724,7 +725,7 @@ export async function recallSkillHub({
           const sid = mapNotePathToSkillId(row?.path, registry)
           if (!sid) continue
           const meta = registry.skills[sid]
-          if (!meta) continue
+          if (!meta || meta.enabled === false) continue
           if (pack && meta.packId !== pack && meta.repo !== pack) continue
           const score = Number(row?.score || 0)
           const isCard = String(row?.path || '').startsWith('cards/')
@@ -794,11 +795,12 @@ export async function recallSkillHub({
  */
 export function readSkillContent({
   skillId,
+  skillRef = '',
   file = 'SKILL.md',
   hubDir = DEFAULT_SKILL_HUB_DIR,
   maxChars = 24000
 } = {}) {
-  const cleanId = String(skillId || '').trim().toLowerCase()
+  const cleanId = String(skillId || skillRef || '').trim().toLowerCase()
   if (!cleanId || !ALLOWED_SKILL_ID_RE.test(cleanId) || cleanId.includes('..')) {
     return { ok: false, error: `Invalid skillId: ${skillId}` }
   }
@@ -959,5 +961,444 @@ export async function buildSkillHubDispatchContext({
       skillPath: s.skillPath
     })),
     promptBlock
+  }
+}
+
+/* ============================================================================
+   Skill Lifecycle Engine (v9.3): Create · Learn · Update · Toggle · Remove
+   All authored/learned skills live in `<hubDir>/packs/local/<name>/SKILL.md`
+   and are immediately indexed by `memfw notes` for on-demand recall.
+   ============================================================================ */
+
+const LOCAL_PACK_ID = 'local'
+const LOCAL_PACK_REPO = 'local/authored'
+const SAFE_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,62}$/
+
+function normalizeLocalSkillSlug(rawName) {
+  const slug = String(rawName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^local\//, '')
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+  if (!slug || !SAFE_SKILL_SLUG_RE.test(slug)) {
+    throw new Error(`Invalid skill name "${rawName}". Expected 2-63 lowercase letters, digits, or hyphens.`)
+  }
+  return slug
+}
+
+function normalizeSkillTags(tags) {
+  const arr = Array.isArray(tags)
+    ? tags
+    : typeof tags === 'string'
+      ? tags.split(/[,，\s]+/)
+      : []
+  return Array.from(
+    new Set(
+      arr
+        .map((t) => String(t || '').trim().toLowerCase())
+        .filter((t) => t && t.length <= 40)
+    )
+  ).slice(0, 12)
+}
+
+function formatSkillDocument({ name, description, tags = [], body = '', origin = 'local-created' }) {
+  const cleanDesc = String(description || '').replace(/\r?\n+/g, ' ').trim()
+  const cleanTags = normalizeSkillTags(tags)
+  const fmLines = [
+    '---',
+    `name: ${name}`,
+    `description: ${JSON.stringify(cleanDesc || `Local skill ${name}`)}`,
+    cleanTags.length > 0 ? `tags: [${cleanTags.join(', ')}]` : null,
+    `origin: ${origin}`,
+    '---'
+  ].filter(Boolean)
+  const cleanBody = String(body || '').trim()
+  return `${fmLines.join('\n')}\n\n${cleanBody}\n`
+}
+
+function resolveRegistrySkill(registry, rawRef) {
+  const ref = String(rawRef || '').trim().toLowerCase()
+  if (!ref || ref.includes('..')) return { meta: null, error: `Invalid skill reference: ${rawRef}` }
+  if (registry.skills[ref]) return { meta: registry.skills[ref], error: null }
+  if (registry.skills[`local/${ref}`]) return { meta: registry.skills[`local/${ref}`], error: null }
+  const matches = Object.values(registry.skills || {}).filter((s) => s.name === ref)
+  if (matches.length === 1) return { meta: matches[0], error: null }
+  if (matches.length > 1) {
+    return {
+      meta: null,
+      error: `Ambiguous skill "${rawRef}"; specify one of: ${matches.map((m) => m.skillId).join(', ')}`
+    }
+  }
+  return { meta: null, error: `Skill not found: ${rawRef}` }
+}
+
+function refreshLocalPackSummary(registry, nowIso) {
+  const localIds = Object.values(registry.skills || {})
+    .filter((s) => s.packId === LOCAL_PACK_ID)
+    .map((s) => s.skillId)
+    .sort()
+  if (localIds.length === 0) {
+    delete registry.packs[LOCAL_PACK_ID]
+  } else {
+    registry.packs[LOCAL_PACK_ID] = {
+      packId: LOCAL_PACK_ID,
+      repo: LOCAL_PACK_REPO,
+      cloneUrl: '',
+      commit: 'local',
+      skillCount: localIds.length,
+      skillIds: localIds,
+      updatedAt: nowIso
+    }
+  }
+  registry.updatedAt = nowIso
+}
+
+function writeLocalSkillAndCard({ hubDir, slug, description, body, tags, origin, enabled = true }) {
+  const nowIso = new Date().toISOString()
+  const skillId = `${LOCAL_PACK_ID}/${slug}`
+  const relDir = `packs/${LOCAL_PACK_ID}/${slug}`
+  const skillRelPath = `${relDir}/SKILL.md`
+  const cardRelPath = `cards/${LOCAL_PACK_ID}__${slug}.md`
+
+  const dstDir = path.join(hubDir, relDir)
+  const cardsDir = path.join(hubDir, 'cards')
+  fs.mkdirSync(dstDir, { recursive: true, mode: 0o700 })
+  fs.mkdirSync(cardsDir, { recursive: true, mode: 0o700 })
+
+  const hasFrontmatter = /^---\r?\n[\s\S]*?\r?\n---/.test(String(body || '').trimStart())
+  const fullMd = hasFrontmatter
+    ? `${String(body).trim()}\n`
+    : formatSkillDocument({ name: slug, description, tags, body, origin })
+  const fm = parseSkillFrontmatter(fullMd)
+  const effectiveDesc = String(description || fm.description || `Local skill ${slug}`).trim()
+  const enrich = deriveBilingualEnrichment(slug, effectiveDesc, fm.body)
+  const mergedTags = Array.from(new Set([...normalizeSkillTags(tags), ...fm.tags, ...enrich.tags, 'local']))
+
+  fs.writeFileSync(path.join(hubDir, skillRelPath), fullMd, { encoding: 'utf8', mode: 0o600 })
+  const cardMd = renderBilingualSkillCard({
+    skillId,
+    packId: LOCAL_PACK_ID,
+    repo: LOCAL_PACK_REPO,
+    commit: 'local',
+    skillName: slug,
+    description: effectiveDesc,
+    body: fm.body,
+    sourceRelPath: skillRelPath,
+    extraFiles: []
+  })
+  fs.writeFileSync(path.join(hubDir, cardRelPath), cardMd, { encoding: 'utf8', mode: 0o600 })
+
+  const registry = loadSkillHubRegistry(hubDir)
+  registry.skills[skillId] = {
+    skillId,
+    name: slug,
+    packId: LOCAL_PACK_ID,
+    repo: LOCAL_PACK_REPO,
+    commit: 'local',
+    origin,
+    enabled: enabled !== false,
+    description: effectiveDesc,
+    tags: mergedTags,
+    relDir,
+    skillRelPath,
+    cardRelPath,
+    extraFiles: [],
+    bytes: Buffer.byteLength(fullMd, 'utf8'),
+    updatedAt: nowIso
+  }
+  refreshLocalPackSummary(registry, nowIso)
+  writeJsonAtomicPrivate(path.join(hubDir, 'registry.json'), registry)
+
+  return {
+    skillId,
+    skillPath: path.join(hubDir, skillRelPath),
+    cardPath: path.join(hubDir, cardRelPath),
+    meta: registry.skills[skillId]
+  }
+}
+
+/**
+ * Author a brand-new local skill in Skill Hub (`packs/local/<name>/SKILL.md`) and index via `memfw notes`.
+ */
+export async function createLocalSkill({
+  name,
+  description = '',
+  content = '',
+  tags = [],
+  overwrite = false,
+  hubDir = DEFAULT_SKILL_HUB_DIR,
+  memfwBin = undefined,
+  execFileFn = execFileAsync
+} = {}) {
+  const slug = normalizeLocalSkillSlug(name)
+  const skillId = `${LOCAL_PACK_ID}/${slug}`
+  const existing = loadSkillHubRegistry(hubDir).skills?.[skillId]
+  if (existing && !overwrite) {
+    return { ok: false, error: `Skill ${skillId} already exists (pass overwrite: true or use update/learn).` }
+  }
+  const cleanBody = String(content || '').trim()
+  if (!cleanBody) {
+    return { ok: false, error: 'Skill content cannot be empty.' }
+  }
+  const written = writeLocalSkillAndCard({
+    hubDir,
+    slug,
+    description,
+    body: cleanBody,
+    tags,
+    origin: 'local-created',
+    enabled: true
+  })
+  const indexResult = await indexSkillHubWithMemfw({ hubDir, memfwBin, execFileFn })
+  return {
+    ok: true,
+    action: existing ? 'overwritten' : 'created',
+    skillId: written.skillId,
+    skillPath: written.skillPath,
+    meta: written.meta,
+    indexResult
+  }
+}
+
+/**
+ * Distill learned lessons from a completed run, bugfix, or user correction into a durable Skill Hub skill.
+ * Idempotent: if `local/<name>` already exists, appends a dated learned section instead of overwriting.
+ */
+export async function learnLocalSkill({
+  name,
+  description = '',
+  content = '',
+  lessons = [],
+  tags = [],
+  source = '',
+  hubDir = DEFAULT_SKILL_HUB_DIR,
+  memfwBin = undefined,
+  execFileFn = execFileAsync
+} = {}) {
+  const slug = normalizeLocalSkillSlug(name)
+  const skillId = `${LOCAL_PACK_ID}/${slug}`
+  const reg = loadSkillHubRegistry(hubDir)
+  const existing = reg.skills?.[skillId] || null
+  const lessonList = (Array.isArray(lessons) ? lessons : [])
+    .map((l) => String(l || '').trim())
+    .filter(Boolean)
+  const rawContent = String(content || '').trim()
+  if (!rawContent && lessonList.length === 0) {
+    return { ok: false, error: 'Provide either `content` or non-empty `lessons` to learn a skill.' }
+  }
+
+  const today = new Date().toISOString().slice(0, 10)
+  const learnedBlock = [
+    rawContent || null,
+    lessonList.length > 0 ? lessonList.map((l) => `- ${l.replace(/^[-*]\s*/, '')}`).join('\n') : null,
+    source ? `\n_Source: ${String(source).trim().slice(0, 180)}_` : null
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  let finalBody = ''
+  let finalDesc = String(description || '').trim()
+  let mergedTags = normalizeSkillTags(tags)
+
+  if (existing) {
+    let prevRaw = ''
+    try {
+      prevRaw = fs.readFileSync(path.join(hubDir, existing.skillRelPath), 'utf8')
+    } catch {
+      prevRaw = ''
+    }
+    const prevFm = parseSkillFrontmatter(prevRaw)
+    finalDesc = finalDesc || existing.description || prevFm.description || `Learned skill ${slug}`
+    mergedTags = Array.from(new Set([...(existing.tags || []), ...mergedTags, 'learned']))
+    const prevBody = (prevFm.body || prevRaw || '').trim()
+    finalBody = `${prevBody}\n\n## Learned Update (${today})\n\n${learnedBlock}`
+  } else {
+    finalDesc = finalDesc || `Learned operational skill for ${slug}`
+    mergedTags = Array.from(new Set([...mergedTags, 'learned']))
+    finalBody = `# ${slug}\n\n## Learned Rules (${today})\n\n${learnedBlock}`
+  }
+
+  const written = writeLocalSkillAndCard({
+    hubDir,
+    slug,
+    description: finalDesc,
+    body: finalBody,
+    tags: mergedTags,
+    origin: 'local-learned',
+    enabled: existing ? existing.enabled !== false : true
+  })
+  const indexResult = await indexSkillHubWithMemfw({ hubDir, memfwBin, execFileFn })
+  return {
+    ok: true,
+    action: existing ? 'appended' : 'learned',
+    skillId: written.skillId,
+    skillPath: written.skillPath,
+    meta: written.meta,
+    indexResult
+  }
+}
+
+/**
+ * Update a local skill's content/description/tags or toggle `enabled` on any skill (local or external pack).
+ */
+export async function updateSkillHubEntry({
+  skillId,
+  description = undefined,
+  content = undefined,
+  tags = undefined,
+  append = false,
+  enabled = undefined,
+  hubDir = DEFAULT_SKILL_HUB_DIR,
+  memfwBin = undefined,
+  execFileFn = execFileAsync
+} = {}) {
+  const registry = loadSkillHubRegistry(hubDir)
+  const { meta, error } = resolveRegistrySkill(registry, skillId)
+  if (!meta) return { ok: false, error }
+
+  const wantsContentEdit = description !== undefined || content !== undefined || tags !== undefined
+  if (wantsContentEdit && meta.packId !== LOCAL_PACK_ID) {
+    return {
+      ok: false,
+      error: `Cannot edit cloned pack skill "${meta.skillId}" in place; only toggle enabled/disabled or create a local override.`
+    }
+  }
+
+  if (wantsContentEdit) {
+    let prevRaw = ''
+    try {
+      prevRaw = fs.readFileSync(path.join(hubDir, meta.skillRelPath), 'utf8')
+    } catch {
+      prevRaw = ''
+    }
+    const prevFm = parseSkillFrontmatter(prevRaw)
+    const nextDesc = description !== undefined ? String(description).trim() : meta.description
+    const nextTags = tags !== undefined ? normalizeSkillTags(tags) : meta.tags || []
+    let nextBody = prevFm.body || prevRaw
+    if (content !== undefined) {
+      const incoming = String(content).trim()
+      nextBody = append && nextBody.trim() ? `${nextBody.trim()}\n\n${incoming}` : incoming
+    }
+    const written = writeLocalSkillAndCard({
+      hubDir,
+      slug: meta.name,
+      description: nextDesc,
+      body: nextBody,
+      tags: nextTags,
+      origin: meta.origin || 'local-created',
+      enabled: enabled !== undefined ? Boolean(enabled) : meta.enabled !== false
+    })
+    const indexResult = await indexSkillHubWithMemfw({ hubDir, memfwBin, execFileFn })
+    return { ok: true, action: 'updated', skillId: written.skillId, meta: written.meta, indexResult }
+  }
+
+  if (enabled !== undefined) {
+    const nowIso = new Date().toISOString()
+    registry.skills[meta.skillId] = { ...meta, enabled: Boolean(enabled), updatedAt: nowIso }
+    registry.updatedAt = nowIso
+    writeJsonAtomicPrivate(path.join(hubDir, 'registry.json'), registry)
+    return {
+      ok: true,
+      action: enabled ? 'enabled' : 'disabled',
+      skillId: meta.skillId,
+      meta: registry.skills[meta.skillId]
+    }
+  }
+
+  return { ok: false, error: 'No update fields provided (expected content, description, tags, or enabled).' }
+}
+
+/**
+ * Safely remove a local skill (`local/<name>`) or an entire installed pack (`<packId>`).
+ */
+export async function removeSkillHubEntry({
+  target,
+  hubDir = DEFAULT_SKILL_HUB_DIR,
+  memfwBin = undefined,
+  execFileFn = execFileAsync
+} = {}) {
+  const cleanTarget = String(target || '').trim()
+  if (!cleanTarget || cleanTarget.includes('..')) {
+    return { ok: false, error: `Invalid target: ${target}` }
+  }
+  const registry = loadSkillHubRegistry(hubDir)
+  const packsRoot = path.resolve(hubDir, 'packs')
+  const cardsRoot = path.resolve(hubDir, 'cards')
+  const nowIso = new Date().toISOString()
+
+  const safeRm = (relPath, allowedRoot) => {
+    if (!relPath) return
+    const abs = path.resolve(hubDir, relPath)
+    if (abs !== allowedRoot && abs.startsWith(`${allowedRoot}${path.sep}`)) {
+      fs.rmSync(abs, { recursive: true, force: true })
+    }
+  }
+
+  // Case 1: Remove an entire pack by packId or repo slug
+  const packHit = Object.values(registry.packs || {}).find(
+    (p) => p.packId.toLowerCase() === cleanTarget.toLowerCase() || String(p.repo || '').toLowerCase() === cleanTarget.toLowerCase()
+  )
+  if (packHit && packHit.packId !== LOCAL_PACK_ID) {
+    const removedSkillIds = []
+    for (const [sid, meta] of Object.entries(registry.skills || {})) {
+      if (meta.packId !== packHit.packId) continue
+      safeRm(meta.cardRelPath, cardsRoot)
+      delete registry.skills[sid]
+      removedSkillIds.push(sid)
+    }
+    safeRm(`packs/${packHit.packId}`, packsRoot)
+    delete registry.packs[packHit.packId]
+    registry.updatedAt = nowIso
+    writeJsonAtomicPrivate(path.join(hubDir, 'registry.json'), registry)
+    const indexResult = await indexSkillHubWithMemfw({ hubDir, memfwBin, execFileFn })
+    return { ok: true, kind: 'pack', packId: packHit.packId, removedSkillIds, indexResult }
+  }
+
+  // Case 2: Remove a single local skill
+  const { meta, error } = resolveRegistrySkill(registry, cleanTarget)
+  if (!meta) return { ok: false, error }
+  if (meta.packId !== LOCAL_PACK_ID) {
+    return {
+      ok: false,
+      error: `Skill "${meta.skillId}" belongs to external pack "${meta.packId}". Remove the whole pack ("${meta.packId}") or disable this skill instead.`
+    }
+  }
+  safeRm(meta.relDir, packsRoot)
+  safeRm(meta.cardRelPath, cardsRoot)
+  delete registry.skills[meta.skillId]
+  refreshLocalPackSummary(registry, nowIso)
+  writeJsonAtomicPrivate(path.join(hubDir, 'registry.json'), registry)
+  const indexResult = await indexSkillHubWithMemfw({ hubDir, memfwBin, execFileFn })
+  return { ok: true, kind: 'skill', removedSkillId: meta.skillId, indexResult }
+}
+
+/**
+ * List all Skill Hub skills & packs with enabled/local status.
+ */
+export function listSkillHubSkills({ hubDir = DEFAULT_SKILL_HUB_DIR, includeDisabled = true } = {}) {
+  const registry = loadSkillHubRegistry(hubDir)
+  const all = Object.values(registry.skills || {}).sort((a, b) => a.skillId.localeCompare(b.skillId))
+  const skills = includeDisabled ? all : all.filter((s) => s.enabled !== false)
+  const enabledCount = all.filter((s) => s.enabled !== false).length
+  return {
+    ok: true,
+    total: all.length,
+    enabledCount,
+    disabledCount: all.length - enabledCount,
+    packs: Object.values(registry.packs || {}),
+    skills: skills.map((s) => ({
+      skillId: s.skillId,
+      name: s.name,
+      packId: s.packId,
+      repo: s.repo,
+      isLocal: s.packId === LOCAL_PACK_ID,
+      enabled: s.enabled !== false,
+      origin: s.origin || (s.packId === LOCAL_PACK_ID ? 'local' : 'external'),
+      description: s.description || '',
+      tags: s.tags || [],
+      updatedAt: s.updatedAt || null
+    }))
   }
 }
