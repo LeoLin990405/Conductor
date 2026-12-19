@@ -19,6 +19,7 @@ import {
   X
 } from 'lucide-react'
 import { callWorker, formatResetShort, initOrcaThemeSync, onPluginEvent } from '../../ui-shared/ipc'
+import { SuperAgentLogo } from '../../ui-shared/SuperAgentLogo'
 import { VendorIcon } from '../../ui-shared/VendorIcon'
 
 function Tip({ label, children }: { label: string; children: React.ReactElement }) {
@@ -217,7 +218,7 @@ export default function App() {
       <div className="sp-shell">
         <header className="sp-topbar">
           <div className="sp-top-left">
-            <Layers size={14} className="sp-brand-icon" />
+            <SuperAgentLogo size={16} className="sp-brand-icon" />
             <span className="sp-brand-title">Super-Agent</span>
             {attCount > 0 ? (
               <span className="sp-chip tone-danger tnum">{attCount} 待决</span>

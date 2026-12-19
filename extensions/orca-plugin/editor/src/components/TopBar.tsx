@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   FolderGit2,
-  Layers,
   LayoutDashboard,
   ListChecks,
   MessageSquare,
@@ -18,6 +17,7 @@ import {
   X
 } from 'lucide-react'
 import { formatRelativeTime } from '../../../ui-shared/ipc'
+import { SuperAgentLogo } from '../../../ui-shared/SuperAgentLogo'
 import { SupervisorSnapshot } from '../lib/types'
 
 export type WorkbenchView = 'chat' | 'overview' | 'execution'
@@ -184,7 +184,7 @@ export function TopBar({
     <header className="fd-topbar">
       <div className="fd-topbar-left">
         <div className="fd-brand">
-          <Layers size={15} className="fd-brand-icon" />
+          <SuperAgentLogo size={16} className="fd-brand-icon" />
           <span className="fd-brand-name">Super-Agent</span>
         </div>
 
