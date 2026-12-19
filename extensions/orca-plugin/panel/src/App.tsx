@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Dialog, Switch, Tabs, Tooltip } from 'radix-ui'
 import {
   AlertCircle,
+  ArrowUp,
   ArrowUpRight,
   Clock,
   Cpu,
@@ -12,7 +13,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Send,
   Server,
   Sparkles,
   Trash2,
@@ -341,12 +341,13 @@ export default function App() {
                     </span>
                     <button
                       type="button"
-                      className="sp-btn-primary"
+                      className="sp-send-btn"
                       disabled={sending || !draft.trim()}
                       onClick={sendQuickTask}
+                      title={sending ? '派发中…' : '立即新建工单并派发 (⌘↵)'}
+                      aria-label={sending ? '派发中' : '发单'}
                     >
-                      <Send size={11} />
-                      <span>{sending ? '派发中…' : '发单'}</span>
+                      <ArrowUp size={14} strokeWidth={2.25} />
                     </button>
                   </div>
                 </div>

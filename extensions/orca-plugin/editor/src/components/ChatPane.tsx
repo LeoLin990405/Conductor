@@ -23,6 +23,7 @@ import {
   XCircle
 } from 'lucide-react'
 import { callWorker, copyTextToClipboard, formatElapsed } from '../../../ui-shared/ipc'
+import { SuperAgentLogo } from '../../../ui-shared/SuperAgentLogo'
 import { AgentBadge, VendorIcon } from '../../../ui-shared/VendorIcon'
 import {
   AttentionPayload,
@@ -704,9 +705,12 @@ export function ChatPane({
           {isEmpty ? (
             <div className="fd-empty-desk">
               <div className="fd-empty-head">
-                <h1>Super-Agent</h1>
+                <div className="fd-empty-mark">
+                  <SuperAgentLogo size={26} />
+                </div>
+                <h1>今天想推进什么？</h1>
                 <p>
-                  单窗口多模型工程调度台。左侧专注决策与对话，所有并行后台 Worker 的实时轨迹与完整日志常驻右侧任务台。
+                  Freehand 纯调度工作台 · 左侧专注对话与决策，多厂并行 Worker 实时轨迹与日志常驻右侧任务台。
                 </p>
               </div>
               <div className="fd-quick-grid">

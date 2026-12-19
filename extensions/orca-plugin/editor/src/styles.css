@@ -1,7 +1,169 @@
 /* ============================================================================
-   Conductor Super-Agent Workbench — Quiet Instrument (v9.0)
-   Linear × macOS Native · Hairline Geometry · Signal Cobalt · Fluid Tactile UI
+   Conductor Super-Agent Workbench — Claude.app Editorial Alignment (v9.4)
+   Warm Alabaster & Charcoal · Terracotta Accent · Floating Borderless Composer
    ============================================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* Claude.app Warm Alabaster Surfaces */
+  --bg-canvas: #FAF9F5;
+  --bg-surface: #FFFFFF;
+  --bg-recessed: #F0EEE6;
+  --bg-rail: #F5F4EE;
+  --bg-elevated: #FFFFFF;
+  --bg-code: #F5F4EE;
+  --bg-hover: rgba(20, 20, 19, 0.048);
+  --bg-active: rgba(20, 20, 19, 0.085);
+
+  /* Warm Charcoal Ink */
+  --ink-1: #141413;
+  --ink-2: #5E5D59;
+  --ink-3: #87867F;
+
+  /* Warm Structural Hairlines */
+  --line-1: rgba(31, 30, 29, 0.09);
+  --line-2: rgba(31, 30, 29, 0.16);
+  --line-focus: rgba(217, 119, 87, 0.54);
+
+  /* Claude Terracotta Brand Accent */
+  --accent: #C6613F;
+  --accent-solid: #D97757;
+  --accent-solid-hover: #C96442;
+  --accent-on: #FFFFFF;
+  --accent-soft: rgba(217, 119, 87, 0.11);
+  --accent-border: rgba(217, 119, 87, 0.28);
+  --accent-ring: rgba(217, 119, 87, 0.16);
+
+  /* Harmonized Semantic Signals */
+  --ok: #2B6E47;
+  --ok-soft: rgba(43, 110, 71, 0.09);
+  --ok-border: rgba(43, 110, 71, 0.24);
+
+  --warn: #A95D14;
+  --warn-soft: rgba(169, 93, 20, 0.10);
+  --warn-border: rgba(169, 93, 20, 0.26);
+
+  --danger: #B9382C;
+  --danger-soft: rgba(185, 56, 44, 0.09);
+  --danger-border: rgba(185, 56, 44, 0.26);
+
+  /* Editorial Geometry & Warm Elevation */
+  --bar-h: 42px;
+  --radius-sm: 10px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", "STSong", serif;
+
+  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
+  --shadow-card: 0 2px 10px rgba(20, 20, 19, 0.045), 0 1px 2px rgba(20, 20, 19, 0.03);
+  --shadow-composer: 0 4px 20px rgba(20, 20, 19, 0.055), 0 1px 2px rgba(20, 20, 19, 0.035);
+  --shadow-composer-focus: 0 6px 24px rgba(20, 20, 19, 0.075), 0 0 0 1px rgba(217, 119, 87, 0.34);
+  --shadow-pop: 0 12px 32px -4px rgba(20, 20, 19, 0.14), 0 2px 8px rgba(20, 20, 19, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --overlay-scrim: rgba(20, 20, 19, 0.28);
+}
+
+:root[data-theme="dark"],
+html.dark {
+  color-scheme: dark;
+
+  --bg-canvas: #262624;
+  --bg-surface: #30302E;
+  --bg-recessed: #1F1F1D;
+  --bg-rail: #1F1F1D;
+  --bg-elevated: #343431;
+  --bg-code: #1B1B19;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.10);
+
+  --ink-1: #ECEBE6;
+  --ink-2: #B4B3AC;
+  --ink-3: #85847D;
+
+  --line-1: rgba(255, 255, 255, 0.085);
+  --line-2: rgba(255, 255, 255, 0.15);
+  --line-focus: rgba(217, 119, 87, 0.62);
+
+  --accent: #E2886A;
+  --accent-solid: #D97757;
+  --accent-solid-hover: #E2886A;
+  --accent-on: #FFFFFF;
+  --accent-soft: rgba(217, 119, 87, 0.16);
+  --accent-border: rgba(217, 119, 87, 0.36);
+  --accent-ring: rgba(217, 119, 87, 0.24);
+
+  --ok: #52C488;
+  --ok-soft: rgba(82, 196, 136, 0.14);
+  --ok-border: rgba(82, 196, 136, 0.30);
+
+  --warn: #F0B44C;
+  --warn-soft: rgba(240, 180, 76, 0.14);
+  --warn-border: rgba(240, 180, 76, 0.32);
+
+  --danger: #F0796D;
+  --danger-soft: rgba(240, 121, 109, 0.14);
+  --danger-border: rgba(240, 121, 109, 0.34);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
+  --shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-composer-focus: 0 6px 26px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(217, 119, 87, 0.42);
+  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --overlay-scrim: rgba(0, 0, 0, 0.54);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(.light) {
+    color-scheme: dark;
+
+    --bg-canvas: #262624;
+    --bg-surface: #30302E;
+    --bg-recessed: #1F1F1D;
+    --bg-rail: #1F1F1D;
+    --bg-elevated: #343431;
+    --bg-code: #1B1B19;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(255, 255, 255, 0.10);
+
+    --ink-1: #ECEBE6;
+    --ink-2: #B4B3AC;
+    --ink-3: #85847D;
+
+    --line-1: rgba(255, 255, 255, 0.085);
+    --line-2: rgba(255, 255, 255, 0.15);
+    --line-focus: rgba(217, 119, 87, 0.62);
+
+    --accent: #E2886A;
+    --accent-solid: #D97757;
+    --accent-solid-hover: #E2886A;
+    --accent-on: #FFFFFF;
+    --accent-soft: rgba(217, 119, 87, 0.16);
+    --accent-border: rgba(217, 119, 87, 0.36);
+    --accent-ring: rgba(217, 119, 87, 0.24);
+
+    --ok: #52C488;
+    --ok-soft: rgba(82, 196, 136, 0.14);
+    --ok-border: rgba(82, 196, 136, 0.30);
+
+    --warn: #F0B44C;
+    --warn-soft: rgba(240, 180, 76, 0.14);
+    --warn-border: rgba(240, 180, 76, 0.32);
+
+    --danger: #F0796D;
+    --danger-soft: rgba(240, 121, 109, 0.14);
+    --danger-border: rgba(240, 121, 109, 0.34);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
+    --shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-composer-focus: 0 6px 26px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(217, 119, 87, 0.42);
+    --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --overlay-scrim: rgba(0, 0, 0, 0.54);
+  }
+}
 
 .fd-boot {
   height: 100%;
@@ -22,15 +184,15 @@
   overflow: hidden;
 }
 
-/* ---------- 38px Unified Instrument Top Bar ---------- */
+/* ---------- 42px Claude.app Seamless Top Bar ---------- */
 .fd-topbar {
   height: var(--bar-h);
-  padding: 0 12px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   border-bottom: 1px solid var(--line-1);
   flex-shrink: 0;
 }
@@ -40,7 +202,7 @@
 .fd-row-gap {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -53,7 +215,7 @@
   gap: 6px;
   padding-right: 4px;
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: 13px;
   letter-spacing: -0.015em;
   color: var(--ink-1);
   flex-shrink: 0;
@@ -62,51 +224,81 @@
 
 .fd-brand-icon { color: var(--accent); flex-shrink: 0; }
 
-/* Segmented Control (Quiet recessed pill track) */
+/* Understated Claude.app Borderless Nav Strip */
 .fd-seg {
   display: inline-flex;
   align-items: center;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--bg-recessed);
-  border: 1px solid var(--line-1);
-  gap: 1px;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  border: 0;
+  gap: 2px;
   flex-shrink: 0;
 }
 
-.fd-seg--sm { padding: 1.5px; }
+.fd-seg--sm {
+  padding: 2px;
+  background: var(--bg-recessed);
+  border: 1px solid var(--line-1);
+  border-radius: 7px;
+}
 
 .fd-seg-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 8px;
+  height: 27px;
+  padding: 0 9px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: transform var(--dur-press) var(--ease-out), background-color 120ms ease, color 120ms ease;
 }
 
 .fd-seg--sm .fd-seg-btn {
-  height: 20px;
+  height: 21px;
   padding: 0 7px;
+  border-radius: 5px;
   font-size: 11px;
 }
 
-.fd-seg-btn:hover { color: var(--ink-1); }
+.fd-seg-btn:hover { color: var(--ink-1); background: var(--bg-hover); }
 .fd-seg-btn:active { transform: scale(0.97); }
 
 .fd-seg-btn.is-active {
-  background: var(--bg-surface);
+  background: var(--bg-recessed);
   color: var(--ink-1);
   font-weight: 600;
+}
+
+.fd-seg--sm .fd-seg-btn.is-active {
+  background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
 }
+
+.fd-topbar-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-out), background-color 120ms ease, color 120ms ease;
+}
+.fd-topbar-ghost:hover { background: var(--bg-hover); color: var(--ink-1); }
+.fd-topbar-ghost:active { transform: scale(0.97); }
+.fd-topbar-ghost.is-active { background: var(--bg-recessed); color: var(--ink-1); }
 
 .fd-pill-badge {
   display: inline-flex;
@@ -568,53 +760,76 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px 28px 20px;
+  padding: 28px 28px 24px;
 }
 
 .fd-messages-col {
-  max-width: 800px;
+  max-width: 740px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 26px;
 }
 
-/* Empty State (Calm Editorial Instrument Desk) */
+/* Empty State (Claude.app Editorial Warm Greeting) */
 .fd-empty-desk {
-  padding-top: 56px;
+  padding-top: 68px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  align-items: center;
+  gap: 28px;
+}
+
+.fd-empty-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.fd-empty-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--line-1);
+  box-shadow: var(--shadow-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
 }
 
 .fd-empty-head h1 {
-  margin: 0 0 6px;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
+  margin: 0 0 8px;
+  font-family: var(--font-serif);
+  font-size: 28px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
   color: var(--ink-1);
 }
 
 .fd-empty-head p {
   margin: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--ink-2);
-  max-width: 540px;
-  line-height: 1.55;
+  max-width: 500px;
+  line-height: 1.6;
 }
 
 .fd-quick-grid {
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .fd-quick-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
+  gap: 5px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--line-1);
   background: var(--bg-surface);
   text-align: left;
@@ -628,7 +843,7 @@
 
 .fd-quick-card:hover {
   border-color: var(--line-2);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-card);
 }
 .fd-quick-card:active { transform: scale(0.985); }
 
@@ -636,7 +851,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-1);
   letter-spacing: -0.01em;
@@ -645,7 +860,7 @@
 .fd-quick-desc {
   font-size: 12px;
   color: var(--ink-2);
-  line-height: 1.48;
+  line-height: 1.5;
 }
 
 .fd-omitted-bar {
@@ -672,31 +887,30 @@
 }
 .fd-link-btn:hover { text-decoration: underline; }
 
-/* Messages (De-cardified Editorial Flow) */
-.fd-msg { display: flex; flex-direction: column; gap: 10px; }
+/* Messages (Claude.app Warm Editorial Stream) */
+.fd-msg { display: flex; flex-direction: column; gap: 11px; }
 .fd-msg.is-optimistic { opacity: 0.72; }
 
 .fd-msg--user { align-items: flex-end; }
 .fd-user-bubble {
-  max-width: 78%;
-  padding: 9px 14px;
-  border-radius: 14px 14px 4px 14px;
+  max-width: 80%;
+  padding: 10px 16px;
+  border-radius: 18px;
   background: var(--bg-recessed);
-  border: 1px solid var(--line-1);
+  border: 0;
   color: var(--ink-1);
-  font-size: 13.5px;
-  line-height: 1.56;
+  font-size: 14px;
+  line-height: 1.58;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* Assistant messages breathe directly on the canvas — no boxed card-in-card walls */
+/* Assistant messages breathe directly on the warm alabaster canvas */
 .fd-msg--assistant {
-  padding: 2px 0 18px;
-  border-bottom: 1px solid var(--line-1);
+  padding: 2px 0 4px;
+  border-bottom: 0;
 }
 .fd-msg--assistant:last-child {
-  border-bottom: 0;
   padding-bottom: 4px;
 }
 
@@ -796,11 +1010,11 @@
 .fd-status-pill.tone-danger { background: var(--danger-soft); color: var(--danger); }
 .fd-status-pill.tone-neutral { background: var(--bg-recessed); color: var(--ink-2); }
 
-/* Compact Clickable Task Chips inside Chat (Crisp Hairline Instrument Strip) */
+/* Compact Clickable Task Chips inside Chat (Claude-style Quiet Step Card) */
 .fd-chips-stack {
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   border: 1px solid var(--line-1);
   background: var(--bg-surface);
   overflow: hidden;
@@ -811,9 +1025,8 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 8px 11px;
+  padding: 9px 12px;
   border: 0;
-  border-left: 2.5px solid transparent;
   background: transparent;
   text-align: left;
   cursor: pointer;
@@ -829,10 +1042,6 @@
 .fd-task-chip:active {
   background: var(--bg-active);
 }
-
-.fd-task-chip.is-working { border-left-color: var(--warn); }
-.fd-task-chip.is-done { border-left-color: var(--ok); }
-.fd-task-chip.is-failed { border-left-color: var(--danger); }
 
 .fd-task-chip-main {
   display: flex;
@@ -1065,10 +1274,10 @@
 .md-body {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
   max-width: 72ch;
-  font-size: 13.5px;
-  line-height: 1.64;
+  font-size: 14px;
+  line-height: 1.68;
   color: var(--ink-1);
   overflow-wrap: anywhere;
 }
@@ -1168,8 +1377,8 @@
   align-items: center;
   gap: 10px;
   padding-top: 2px;
-  opacity: 0.68;
-  transition: opacity 140ms ease;
+  opacity: 0.48;
+  transition: opacity 150ms ease;
 }
 .fd-msg--assistant:hover .fd-msg-actions,
 .fd-msg--assistant:focus-within .fd-msg-actions {
@@ -1226,26 +1435,26 @@
 .fd-jump-bottom:hover { background: var(--bg-recessed); }
 .fd-jump-bottom:active { transform: scale(0.96); }
 
-/* ---------- Composer Dock (Single Calm Floating Instrument) ---------- */
+/* ---------- Composer Dock (Claude.app Floating Rounded Card) ---------- */
 .fd-composer-wrap {
   flex-shrink: 0;
-  padding: 10px 24px 14px;
-  background: var(--bg-canvas);
+  padding: 8px 28px 18px;
+  background: linear-gradient(to top, var(--bg-canvas) 82%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 .fd-live-jobs-strip {
-  max-width: 800px;
+  max-width: 740px;
   width: 100%;
   margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--accent-border);
   background: var(--accent-soft);
 }
@@ -1283,29 +1492,29 @@
 
 .fd-composer-box {
   position: relative;
-  max-width: 800px;
+  max-width: 740px;
   width: 100%;
   margin: 0 auto;
   border-radius: var(--radius-lg);
   border: 1px solid var(--line-2);
   background: var(--bg-surface);
-  box-shadow: var(--shadow-card);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  box-shadow: var(--shadow-composer);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
 .fd-composer-box:focus-within {
   border-color: var(--line-focus);
-  box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-sm);
+  box-shadow: var(--shadow-composer-focus);
 }
-.fd-composer-box.is-locked { opacity: 0.78; }
+.fd-composer-box.is-locked { opacity: 0.8; }
 
 .fd-composer-input {
   width: 100%;
   border: 0;
   background: transparent;
-  padding: 11px 14px 6px;
-  font-size: 13.5px;
-  line-height: 1.54;
+  padding: 14px 16px 6px;
+  font-size: 14px;
+  line-height: 1.56;
   resize: none;
   outline: none;
   color: var(--ink-1);
@@ -1317,15 +1526,15 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px 8px 10px;
-  border-top: 1px solid var(--line-1);
+  padding: 4px 10px 10px 10px;
+  border-top: 0;
   flex-wrap: wrap;
 }
 
 .fd-composer-controls {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-wrap: wrap;
   flex: 1;
   min-width: 0;
@@ -1338,71 +1547,173 @@
   flex-shrink: 0;
 }
 
-.fd-control-chip,
-.fd-toggle-chip {
+/* Claude.app Borderless Ghost Controls inside Composer */
+.fd-claude-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid var(--line-1);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform var(--dur-press) var(--ease-out), background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.fd-claude-icon-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--line-2);
+  color: var(--ink-1);
+}
+.fd-claude-icon-btn:active { transform: scale(0.95); }
+.fd-claude-icon-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.fd-claude-ghost-select,
+.fd-claude-ghost-btn,
+.fd-claude-model-select {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: var(--radius-xs);
-  border: 1px solid transparent;
-  background: var(--bg-recessed);
-  color: var(--ink-2);
-  font-size: 11px;
-  font-weight: 500;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    background-color 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
-}
-
-.fd-control-chip { max-width: 100%; }
-.fd-control-chip:hover { border-color: var(--line-1); color: var(--ink-1); }
-
-.fd-control-chip.is-pinned {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.fd-chip-select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 9px;
   border: 0;
   background: transparent;
-  color: inherit;
-  font-size: 11px;
+  color: var(--ink-2);
+  font-size: 12px;
   font-weight: 500;
-  outline: none;
-  min-width: 0;
-  max-width: 148px;
-  padding-right: 2px;
-  text-overflow: ellipsis;
   cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+  transition: transform var(--dur-press) var(--ease-out), background-color 120ms ease, color 120ms ease;
 }
-.fd-chip-select--wt { max-width: 148px; }
-.fd-chip-select--host { max-width: 82px; }
-.fd-chip-select--brain { max-width: 168px; }
-.fd-chip-select:disabled { cursor: default; opacity: 1; }
-
-.fd-toggle-chip { cursor: pointer; }
-.fd-toggle-chip:hover { border-color: var(--line-2); color: var(--ink-1); }
-.fd-toggle-chip:active { transform: scale(0.97); }
-.fd-toggle-chip.is-active {
-  border-color: var(--accent-border);
+.fd-claude-ghost-select:hover,
+.fd-claude-ghost-btn:hover,
+.fd-claude-model-select:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+.fd-claude-ghost-btn:active { transform: scale(0.97); }
+.fd-claude-ghost-select.is-pinned {
+  cursor: default;
+  color: var(--ink-2);
+}
+.fd-claude-ghost-select.is-pinned:hover {
+  background: transparent;
+  color: var(--ink-2);
+}
+.fd-claude-ghost-btn.is-active {
   background: var(--accent-soft);
   color: var(--accent);
 }
-.fd-toggle-chip.is-warn {
-  border-color: var(--warn-border);
+.fd-claude-ghost-btn.is-warn {
   background: var(--warn-soft);
   color: var(--warn);
 }
+.fd-claude-model-select {
+  font-size: 12.5px;
+  padding: 0 9px;
+  gap: 3px;
+}
+
+.fd-ghost-ico {
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+.fd-select-chev {
+  opacity: 0.58;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.fd-select-mirror {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.fd-select-mirror--wt { max-width: 148px; }
+.fd-select-mirror--host { max-width: 84px; }
+.fd-select-mirror--brain { max-width: 196px; }
+
+.fd-native-select-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.fd-native-select-overlay:disabled {
+  cursor: default;
+  pointer-events: none;
+}
+
+.fd-claude-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  border: 0;
+  background: var(--accent-solid);
+  color: var(--accent-on);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform var(--dur-press) var(--ease-out), background-color 120ms ease, opacity 120ms ease;
+}
+.fd-claude-send-btn:hover:not(:disabled) {
+  background: var(--accent-solid-hover);
+}
+.fd-claude-send-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.fd-claude-send-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+.fd-claude-send-btn.is-stop {
+  background: var(--ink-1);
+  color: var(--bg-surface);
+}
+.fd-claude-send-btn.is-stop:hover {
+  opacity: 0.86;
+}
+
+.fd-claude-stop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-out), opacity 120ms ease;
+}
+.fd-claude-stop-pill:active { transform: scale(0.96); }
 
 .fd-strategy-trigger {
-  gap: 4px;
-  padding: 0 7px;
-  max-width: 240px;
+  max-width: 210px;
 }
 .fd-strategy-label {
   overflow: hidden;
@@ -1410,15 +1721,14 @@
   white-space: nowrap;
 }
 .fd-strategy-badge {
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--bg-surface);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
   color: var(--accent);
   font-size: 10px;
   font-weight: 600;
-  line-height: 15px;
+  line-height: 16px;
 }
-.fd-strategy-chev { opacity: 0.68; flex-shrink: 0; }
 
 .fd-strategy-popover {
   width: 304px;
@@ -1605,15 +1915,15 @@
 /* ---------- Slash Palette & Cockpit Modules ---------- */
 .fd-slash-menu {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
   z-index: 40;
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 6px;
-  border-radius: var(--radius-md);
+  border-radius: 14px;
   border: 1px solid var(--line-2);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-pop), var(--shadow-specular);
@@ -1680,8 +1990,7 @@
   flex-shrink: 0;
 }
 .fd-slash-btn {
-  padding: 0 7px;
-  gap: 3px;
+  padding: 0;
   font-weight: 600;
 }
 .fd-slash-preview {
@@ -1689,11 +1998,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px 5px 12px;
+  padding: 6px 12px 6px 14px;
   border-bottom: 1px solid var(--line-1);
-  background: var(--bg-canvas);
-  border-top-left-radius: var(--radius-lg);
-  border-top-right-radius: var(--radius-lg);
+  background: var(--bg-recessed);
+  border-top-left-radius: 17px;
+  border-top-right-radius: 17px;
 }
 .fd-slash-preview-left {
   display: flex;
@@ -1910,10 +2219,10 @@
 .fd-ab-banner.tone-danger { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
 .fd-ab-banner.tone-accent { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 
-/* ---------- Right Mission Rail (344px · Hairline Instrument Bay) ---------- */
+/* ---------- Right Mission Rail (344px · Claude Warm Stone Sidebar) ---------- */
 .fd-rail {
   border-left: 1px solid var(--line-1);
-  background: var(--bg-surface);
+  background: var(--bg-rail);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2048,7 +2357,7 @@
   flex-direction: column;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line-1);
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
 }
 
 .fd-job-card {
@@ -2109,7 +2418,7 @@
   border-top: 1px solid var(--line-1);
   margin: 0 -10px;
   padding: 9px 10px 10px;
-  background: var(--bg-canvas);
+  background: var(--bg-rail);
   overflow: hidden;
   gap: 7px;
 }
@@ -2201,7 +2510,7 @@
   flex-direction: column;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line-1);
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   overflow: hidden;
 }
 .fd-roles-list,

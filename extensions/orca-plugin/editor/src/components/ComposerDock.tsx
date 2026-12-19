@@ -2,16 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
 import {
   ArrowRight,
+  ArrowUp,
   ChevronDown,
   Cpu,
   FolderGit2,
   Lock,
-  Send,
   Server,
   ShieldCheck,
   SlidersHorizontal,
   Square,
-  Terminal,
   X,
   Zap
 } from 'lucide-react'
@@ -311,8 +310,23 @@ export function ComposerDock({
   const worktrees = snap.worktrees || []
   const hasWorktreeOption = worktree === 'active' || worktrees.some((w: any) => `id:${w.id}` === worktree)
   const fallbackWorktreeLabel = activeThread?.worktreeName || worktree.replace(/^(id:|path:)/, '')
+  const selectedWorktreeLabel = useMemo(() => {
+    if (worktree === 'active') return '当前工作区'
+    const found = worktrees.find((w: any) => `id:${w.id}` === worktree)
+    return found ? found.displayName || found.name : fallbackWorktreeLabel || '当前工作区'
+  }, [worktree, worktrees, fallbackWorktreeLabel])
   const hosts = snap.fleet?.hosts || []
+  const selectedHostLabel = useMemo(() => {
+    if (targetHost === 'auto') return '机队自动'
+    const found = hosts.find((h) => h.id === targetHost)
+    if (found) return found.isLocal ? `本机 ${found.id}` : found.id
+    return targetHost || '本机'
+  }, [targetHost, hosts])
   const brains = snap.brains || [{ id: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (快·省)' }]
+  const selectedBrainLabel = useMemo(() => {
+    const found = brains.find((b) => b.id === brainId)
+    return found?.label || brains[0]?.label || brainId
+  }, [brainId, brains])
   const curConfirm = snap.policy?.confirmBeforeDispatch || 'writes'
   const curWakeupLimit =
     snap.policy?.maxConsecutiveAutoWakeups !== undefined ? Number(snap.policy.maxConsecutiveAutoWakeups) : 5
@@ -527,18 +541,24 @@ export function ComposerDock({
           <div className="fd-composer-controls">
             <button
               type="button"
-              className={`fd-toggle-chip fd-slash-btn${showSlashMenu || activeSlashChain.matched.length > 0 ? ' is-active' : ''}`}
+              className={`fd-claude-icon-btn fd-slash-btn${showSlashMenu || activeSlashChain.matched.length > 0 ? ' is-active' : ''}`}
               title="打开 Freehand 斜杠命令与技能面板（快捷键 /）"
+              aria-label="打开斜杠命令面板"
               onClick={toggleSlashPaletteButton}
             >
-              <Terminal size={11} />
               <span className="mono">/</span>
             </button>
 
-            <div className={`fd-control-chip${isPinned ? ' is-pinned' : ''}`} title={isPinned ? `已锁定到仓库工作树：${fallbackWorktreeLabel}（防项目漂移）` : '选择目标仓库工作树'}>
-              {isPinned ? <Lock size={11} /> : <FolderGit2 size={11} />}
+            <div
+              className={`fd-claude-ghost-select${isPinned ? ' is-pinned' : ''}`}
+              title={isPinned ? `已锁定到仓库工作树：${fallbackWorktreeLabel}（防项目漂移）` : '选择目标仓库工作树'}
+            >
+              {isPinned ? <Lock size={12} className="fd-ghost-ico" /> : <FolderGit2 size={12} className="fd-ghost-ico" />}
+              <span className="fd-select-mirror fd-select-mirror--wt">{selectedWorktreeLabel}</span>
+              {!isPinned && <ChevronDown size={11} className="fd-select-chev" />}
               <select
-                className="fd-chip-select fd-chip-select--wt"
+                className="fd-native-select-overlay"
+                aria-label="选择目标仓库工作树"
                 value={worktree}
                 disabled={isPinned}
                 onChange={(e) => onWorktreeChange(e.target.value)}
@@ -555,9 +575,16 @@ export function ComposerDock({
               </select>
             </div>
 
-            <div className="fd-control-chip" title="选择执行主机（本机或已授权 Homelab 节点）">
-              <Server size={11} />
-              <select className="fd-chip-select fd-chip-select--host" value={targetHost} onChange={(e) => onTargetHostChange(e.target.value)}>
+            <div className="fd-claude-ghost-select" title="选择执行主机（本机或已授权 Homelab 节点）">
+              <Server size={12} className="fd-ghost-ico" />
+              <span className="fd-select-mirror fd-select-mirror--host">{selectedHostLabel}</span>
+              <ChevronDown size={11} className="fd-select-chev" />
+              <select
+                className="fd-native-select-overlay"
+                aria-label="选择执行主机"
+                value={targetHost}
+                onChange={(e) => onTargetHostChange(e.target.value)}
+              >
                 {hosts.map((h) => (
                   <option key={h.id} value={h.id} title={h.label || h.id}>
                     {h.isLocal ? `本机 ${h.id}` : h.id}
@@ -567,28 +594,17 @@ export function ComposerDock({
               </select>
             </div>
 
-            <div className="fd-control-chip" title="选择主管推理大脑">
-              <Cpu size={11} />
-              <select className="fd-chip-select fd-chip-select--brain" value={brainId} onChange={(e) => onBrainIdChange(e.target.value)}>
-                {brains.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
             <Popover.Root open={strategyOpen} onOpenChange={setStrategyOpen}>
               <Popover.Trigger asChild>
                 <button
                   type="button"
-                  className={`fd-toggle-chip fd-strategy-trigger${strategyWarn ? ' is-warn' : asyncMode || curConfirm !== 'off' || pinnedRoles > 0 ? ' is-active' : ''}`}
+                  className={`fd-claude-ghost-btn fd-strategy-trigger${strategyWarn ? ' is-warn' : strategyOpen || enforceCount > 0 ? ' is-active' : ''}`}
                   title="配置执行模式（异步/同步）、自动推进、派前确认与角色配队"
                 >
-                  {asyncMode ? <Zap size={11} /> : <SlidersHorizontal size={11} />}
+                  {asyncMode ? <Zap size={12} className="fd-ghost-ico" /> : <SlidersHorizontal size={12} className="fd-ghost-ico" />}
                   <span className="fd-strategy-label">{strategySummary}</span>
                   {pinnedRoles > 0 && <span className="fd-strategy-badge tnum">配队 {pinnedRoles}</span>}
-                  <ChevronDown size={11} className="fd-strategy-chev" />
+                  <ChevronDown size={11} className="fd-select-chev" />
                 </button>
               </Popover.Trigger>
               <Popover.Portal>
@@ -759,21 +775,55 @@ export function ComposerDock({
           </div>
 
           <div className="fd-composer-actions">
-            {isRunning && (
-              <button type="button" className="fd-btn-ghost fd-btn-xs is-danger" onClick={onCancelTurn}>
-                <Square size={11} />
-                <span>{asyncMode ? '停主管' : '停止'}</span>
-              </button>
-            )}
-            {!lockComposer && (
+            <div className="fd-claude-model-select" title="选择主管推理大脑">
+              <span className="fd-select-mirror fd-select-mirror--brain">{selectedBrainLabel}</span>
+              <ChevronDown size={12} className="fd-select-chev" />
+              <select
+                className="fd-native-select-overlay"
+                aria-label="选择主管推理大脑"
+                value={brainId}
+                onChange={(e) => onBrainIdChange(e.target.value)}
+              >
+                {brains.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {isRunning && asyncMode && (
               <button
                 type="button"
-                className="fd-btn-primary fd-btn-sm"
+                className="fd-claude-stop-pill"
+                onClick={onCancelTurn}
+                title="停止当前主管推理回合"
+              >
+                <Square size={10} fill="currentColor" />
+                <span>停主管</span>
+              </button>
+            )}
+
+            {lockComposer ? (
+              <button
+                type="button"
+                className="fd-claude-send-btn is-stop"
+                onClick={onCancelTurn}
+                title="停止当前执行"
+                aria-label="停止当前执行"
+              >
+                <Square size={12} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="fd-claude-send-btn"
                 disabled={sending || !draft.trim()}
                 onClick={onSend}
+                title={sending ? '发送中…' : '发送消息 (Enter)'}
+                aria-label={sending ? '发送中' : '发送消息'}
               >
-                <Send size={12} />
-                <span>{sending ? '发送中…' : '发送'}</span>
+                <ArrowUp size={16} strokeWidth={2.25} />
               </button>
             )}
           </div>

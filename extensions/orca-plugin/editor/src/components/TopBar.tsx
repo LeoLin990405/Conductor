@@ -399,7 +399,7 @@ export function TopBar({
       <div className="fd-topbar-right">
         <button
           type="button"
-          className="fd-btn-ghost fd-btn-sm"
+          className="fd-topbar-ghost"
           onClick={() => onOpenMemory('thread')}
           title="查看与编辑工作记忆、事件库、memfw 长期记忆"
         >
@@ -410,7 +410,7 @@ export function TopBar({
 
         <button
           type="button"
-          className={`fd-btn-ghost fd-btn-sm${showRail ? ' is-active' : ''}`}
+          className={`fd-topbar-ghost${showRail ? ' is-active' : ''}`}
           onClick={onToggleRail}
           title="展开 / 收起右侧任务与额度侧栏 (⌘.) · 搜日志 (⌘K)"
         >
