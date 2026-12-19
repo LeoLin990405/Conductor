@@ -25,10 +25,36 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import {
+  DEFAULT_HARNESS_PROFILES_DIR,
+  deriveProjectDomainKey,
+  loadHarnessProfile,
+  rollbackHarnessProfile,
+  saveHarnessProfile
+} from './harness-profile.mjs'
+import { DEFAULT_SKILL_HUB_DIR, learnLocalSkill } from './skill-hub.mjs'
+
 export const PROPOSAL_ALLOWED_TYPES = new Set(['decision', 'pitfall', 'preference', 'fact', 'open-question'])
 export const PROPOSAL_ALLOWED_PRIVACY = new Set(['', 'personal', 'shared', 'public'])
+export const PROPOSAL_ALLOWED_DESTINATIONS = new Set(['memfw', 'skill', 'harness'])
 export const STAGED_PROPOSALS_FILENAME = 'memfw-proposals.jsonl'
 const MAX_PROPOSAL_ITEMS = 6
+
+function normalizeDestination(rawDest) {
+  const clean = String(rawDest || '').trim().toLowerCase()
+  return PROPOSAL_ALLOWED_DESTINATIONS.has(clean) ? clean : 'memfw'
+}
+
+function slugifySkillName(raw, fallback = 'learned-rule') {
+  const ascii = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  if (ascii.length >= 3) return ascii
+  const hash = crypto.createHash('sha1').update(String(raw || fallback)).digest('hex').slice(0, 8)
+  return `${fallback}-${hash}`
+}
 
 function normalizeType(rawType) {
   const clean = String(rawType || '').trim().toLowerCase()
@@ -81,10 +107,15 @@ export function normalizeRawMemoryProposals(rawItems = [], { defaultSource = 'ag
     seen.add(key)
     out.push({
       id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 48) : `mpi_${crypto.randomBytes(4).toString('hex')}`,
+      destination: normalizeDestination(item.destination),
       title,
       body,
       type: normalizeType(item.type),
       privacy: normalizePrivacy(item.privacy),
+      cue: cleanText(item.cue || '', 260),
+      evidence: cleanText(item.evidence || '', 500),
+      skillName: item.skillName ? slugifySkillName(item.skillName) : '',
+      domain: cleanText(item.domain || '', 64),
       reason: cleanText(item.reason || '', 220),
       source: String(item.source || defaultSource).trim().slice(0, 32)
     })
@@ -246,8 +277,9 @@ export async function buildMemoryProposalBundle({
 
   const enrichedItems = []
   for (const item of normalized) {
+    const isMemfwDest = (item.destination || 'memfw') === 'memfw'
     let similarMemories = []
-    if (typeof bridge?.recall === 'function') {
+    if (isMemfwDest && typeof bridge?.recall === 'function') {
       try {
         const recalled = await bridge.recall({
           query: `${item.title} ${item.body.slice(0, 160)}`.trim(),
@@ -268,7 +300,7 @@ export async function buildMemoryProposalBundle({
     }
 
     let memoryGate = null
-    if (memoryGateMode && memoryGateMode !== 'off' && typeof memoryGateEvaluator === 'function') {
+    if (isMemfwDest && memoryGateMode && memoryGateMode !== 'off' && typeof memoryGateEvaluator === 'function') {
       try {
         memoryGate = await memoryGateEvaluator({
           mode: memoryGateMode,
@@ -350,19 +382,101 @@ export async function buildMemoryProposalBundle({
 }
 
 /**
- * Commit user-selected & edited proposal items into `memfw` (only called after explicit confirmation).
+ * Trajectory-Driven Auto-Evolution Detector (v9.9 — Harness² closed-loop feedback).
+ * Inspects real completed turn telemetry (worker error->recovery, Gate 3 grounding revision,
+ * or decisive `/probe` winner) and yields at most 2 strictly evidence-backed proposals for
+ * human confirmation in chat (NEVER auto-mutates memfw, Skill Hub, or Harness Profile).
+ */
+export function detectTrajectoryEvolutionProposals({
+  assistantMsg = null,
+  worktreeInfo = null,
+  userText = '',
+  probeComparison = null
+} = {}) {
+  const proposals = []
+  const domain = deriveProjectDomainKey({
+    worktreeName: worktreeInfo?.displayName || assistantMsg?.worktreeName || '',
+    worktreePath: worktreeInfo?.path || assistantMsg?.worktreePath || ''
+  })
+
+  const delegations = Array.isArray(assistantMsg?.delegations) ? assistantMsg.delegations : []
+  const failedWorker = delegations.find((d) => d?.role === 'worker' && d.status === 'error' && String(d.error || '').trim())
+  const recoveredWorker = failedWorker
+    ? delegations.slice(delegations.indexOf(failedWorker) + 1).find((d) => d?.role === 'worker' && d.status === 'done')
+    : null
+
+  if (failedWorker && recoveredWorker) {
+    const errPreview = String(failedWorker.error || '').replace(/\s+/g, ' ').trim().slice(0, 180)
+    const recLabel = String(recoveredWorker.agentLabel || recoveredWorker.agentId || 'Worker')
+    proposals.push({
+      destination: 'skill',
+      title: `故障恢复经验：${String(failedWorker.title || 'Worker 失败自愈').slice(0, 48)}`,
+      body: `当「${failedWorker.title || '任务'}」遇到错误时，改由 ${recLabel} 执行并验证通过；后续同类任务应提前规避该失败条件。`,
+      type: 'pitfall',
+      cue: `Worker "${failedWorker.title || failedWorker.agentId}" failed with: ${errPreview.slice(0, 120)}`,
+      evidence: `Failed (${failedWorker.agentLabel || failedWorker.agentId}): ${errPreview} -> Recovered (${recLabel}, ${Math.round(Number(recoveredWorker.elapsedMs || 0) / 1000)}s)`,
+      skillName: slugifySkillName(failedWorker.title || 'worker-recovery', 'recovery'),
+      domain,
+      reason: '从本轮真实失败→恢复轨迹自动提炼（含实证）',
+      source: 'trajectory_evolution'
+    })
+  }
+
+  if (probeComparison && probeComparison.winner && probeComparison.winner !== 'tie' && Number(probeComparison.confidence || 0) >= 0.7 && domain) {
+    const winP = probeComparison.winner === 'A' ? probeComparison.probeA : probeComparison.probeB
+    const loseP = probeComparison.winner === 'A' ? probeComparison.probeB : probeComparison.probeA
+    proposals.push({
+      destination: 'harness',
+      title: `项目策略进化：优先采用 ${winP?.agentLabel || `Probe ${probeComparison.winner}`}`,
+      body: `同类任务优先参考 Probe ${probeComparison.winner}（${winP?.agentLabel || '胜出策略'}）路径：${probeComparison.reason || '对比验证表现更优'}`,
+      type: 'decision',
+      cue: String(userText || '').slice(0, 140),
+      evidence: `Probe ${probeComparison.winner} (${winP?.score}) beat peer (${loseP?.score}) via ${probeComparison.scorer} (conf=${probeComparison.confidence})`,
+      domain,
+      reason: '由 /probe 双探针对比评估自动提议，确认后写入本项目 Harness Profile（可一键回滚）',
+      source: 'trajectory_evolution'
+    })
+  }
+
+  if (
+    proposals.length < 2 &&
+    domain &&
+    assistantMsg?.groundingCheck &&
+    (assistantMsg.groundingCheck.revised || assistantMsg.groundingCheck.status === 'FAIL')
+  ) {
+    const gc = assistantMsg.groundingCheck
+    proposals.push({
+      destination: 'harness',
+      title: `汇报核实约束：严格对齐执行证据`,
+      body: `本项目的最终总结必须逐条对照实际 Worker 退出码与单测输出，禁止在未验证时宣称通过或已完成。`,
+      type: 'preference',
+      cue: `Gate 3 grounding check flagged ${gc.status}`,
+      evidence: `Gate 3 grounding status=${gc.status}, prob=${gc.groundedProb ?? 'n/a'}, mode=${gc.mode}, revised=${Boolean(gc.revised)}`,
+      domain,
+      reason: '由 Gate 3 汇报核实告警自动提议，确认后写入本项目 Harness Profile',
+      source: 'trajectory_evolution'
+    })
+  }
+
+  return proposals.slice(0, 2)
+}
+
+/**
+ * Commit user-selected & edited proposal items into their chosen destination (`memfw` | `skill` | `harness`).
+ * Only called after explicit human confirmation in chat.
  */
 export async function commitMemoryProposal({
   proposal,
   submittedItems = null,
   vaultRoot = '',
-  bridge = null
+  bridge = null,
+  hubDir = DEFAULT_SKILL_HUB_DIR,
+  profilesDir = DEFAULT_HARNESS_PROFILES_DIR,
+  defaultDomain = '',
+  skillMemfwBin = undefined
 } = {}) {
   if (!proposal || !Array.isArray(proposal.items)) {
     return { ok: false, error: '无效的记忆确认提案' }
-  }
-  if (!bridge || typeof bridge.add !== 'function') {
-    return { ok: false, error: 'memfw 写入桥接不可用' }
   }
 
   const baseById = new Map(proposal.items.map((it) => [it.id, it]))
@@ -371,25 +485,35 @@ export async function commitMemoryProposal({
   for (const raw of incoming) {
     if (!raw || raw.selected === false) continue
     const base = baseById.get(raw.id) || {}
+    const destination = normalizeDestination(raw.destination ?? base.destination ?? 'memfw')
     const title = cleanText(String(raw.title ?? base.title ?? '').replace(/\s+/g, ' '), 120)
     const body = cleanText(raw.body ?? base.body ?? '', 6000)
     const type = normalizeType(raw.type ?? base.type ?? 'decision')
     const privacy = normalizePrivacy(raw.privacy ?? base.privacy ?? '')
     const action = raw.action === 'supersede' ? 'supersede' : 'add'
     const targetMemoryId = String(raw.targetMemoryId ?? raw.suggestedTargetId ?? base.suggestedTargetId ?? '').trim()
+    const cue = cleanText(raw.cue ?? base.cue ?? title, 260)
+    const evidence = cleanText(raw.evidence ?? base.evidence ?? '', 500)
+    const skillName = slugifySkillName(raw.skillName || base.skillName || title)
+    const domain = cleanText(raw.domain ?? base.domain ?? defaultDomain ?? '', 64)
     toCommit.push({
       itemId: String(raw.id || base.id || `mpi_${toCommit.length + 1}`),
+      destination,
       title,
       body,
       type,
       privacy,
       action,
-      targetMemoryId
+      targetMemoryId,
+      cue,
+      evidence,
+      skillName,
+      domain
     })
   }
 
   if (toCommit.length === 0) {
-    return { ok: false, error: '请至少勾选 1 条要写入 memfw 的记忆' }
+    return { ok: false, error: '请至少勾选 1 条要确认写入的条目' }
   }
 
   const results = []
@@ -402,10 +526,123 @@ export async function commitMemoryProposal({
       failedCount += 1
       results.push({
         itemId: item.itemId,
+        destination: item.destination,
         ok: false,
         action: item.action,
         title: item.title,
         error: '标题或正文过短'
+      })
+      continue
+    }
+
+    // Destination 1: Skill Hub (evidence-backed cue + lesson + evidence)
+    if (item.destination === 'skill') {
+      const skillRes = await learnLocalSkill({
+        name: item.skillName,
+        description: item.title,
+        cue: item.cue || item.title,
+        lesson: item.body,
+        evidence: item.evidence,
+        requireEvidence: true,
+        source: 'in-chat-confirm',
+        hubDir,
+        ...(skillMemfwBin !== undefined ? { memfwBin: skillMemfwBin } : {})
+      }).catch((err) => ({ ok: false, error: String(err?.message || err) }))
+
+      if (skillRes?.ok) {
+        writtenCount += 1
+        results.push({
+          itemId: item.itemId,
+          destination: 'skill',
+          ok: true,
+          action: skillRes.action || 'learned',
+          id: skillRes.skillId || `local/${item.skillName}`,
+          title: item.title,
+          type: item.type,
+          savedAt: Date.now(),
+          undoneAt: null
+        })
+      } else {
+        failedCount += 1
+        results.push({
+          itemId: item.itemId,
+          destination: 'skill',
+          ok: false,
+          action: 'learned',
+          title: item.title,
+          error: skillRes?.error || '沉淀到 Skill Hub 失败（需填写实证 Evidence）'
+        })
+      }
+      continue
+    }
+
+    // Destination 2: Per-Domain Harness Profile (omitted-is-inherited + rollbackable)
+    if (item.destination === 'harness') {
+      const targetDomain = item.domain || defaultDomain
+      if (!targetDomain) {
+        failedCount += 1
+        results.push({
+          itemId: item.itemId,
+          destination: 'harness',
+          ok: false,
+          action: 'harness_save',
+          title: item.title,
+          error: '缺少目标项目域名，无法写入领域 Harness Profile'
+        })
+        continue
+      }
+      const prev = loadHarnessProfile({ domain: targetDomain, profilesDir })
+      const lineToAdd = `- [${item.title}] ${item.body}`
+      const prevAddendum = String(prev?.systemPromptAddendum || '').trim()
+      const nextAddendum = prevAddendum.includes(lineToAdd)
+        ? prevAddendum
+        : [prevAddendum, lineToAdd].filter(Boolean).join('\n')
+      const hpRes = saveHarnessProfile({
+        domain: targetDomain,
+        systemPromptAddendum: nextAddendum,
+        evidence: item.evidence || 'In-chat human-confirmed evolution',
+        profilesDir
+      })
+      if (hpRes?.ok) {
+        writtenCount += 1
+        results.push({
+          itemId: item.itemId,
+          destination: 'harness',
+          ok: true,
+          action: hpRes.action || 'updated',
+          id: `${hpRes.domain}@v${hpRes.profile?.version || 1}`,
+          domain: hpRes.domain,
+          version: hpRes.profile?.version || 1,
+          canRollback: Boolean(hpRes.profile?.previousSnapshot),
+          title: item.title,
+          type: item.type,
+          savedAt: Date.now(),
+          undoneAt: null
+        })
+      } else {
+        failedCount += 1
+        results.push({
+          itemId: item.itemId,
+          destination: 'harness',
+          ok: false,
+          action: 'harness_save',
+          title: item.title,
+          error: hpRes?.error || '写入领域 Harness Profile 失败'
+        })
+      }
+      continue
+    }
+
+    // Destination 3 (default): memfw long-term vault
+    if (!bridge || typeof bridge.add !== 'function') {
+      failedCount += 1
+      results.push({
+        itemId: item.itemId,
+        destination: 'memfw',
+        ok: false,
+        action: item.action,
+        title: item.title,
+        error: 'memfw 写入桥接不可用'
       })
       continue
     }
@@ -443,6 +680,7 @@ export async function commitMemoryProposal({
       if (effectiveAction === 'supersede') supersededCount += 1
       results.push({
         itemId: item.itemId,
+        destination: 'memfw',
         ok: true,
         action: effectiveAction,
         id: res.id || null,
@@ -457,6 +695,7 @@ export async function commitMemoryProposal({
       failedCount += 1
       results.push({
         itemId: item.itemId,
+        destination: 'memfw',
         ok: false,
         action: effectiveAction,
         title: item.title,
@@ -486,10 +725,13 @@ export function createMemoryProposalHandlers({
   persistAndNotify,
   recordThreadEvent,
   getPolicy,
+  resolvePolicyForWorktree,
   sanitizeDecisionHarnessConfig,
   evaluateMemoryGate,
   bridge,
   memfwVaultRoot,
+  skillHubDir = DEFAULT_SKILL_HUB_DIR,
+  harnessProfilesDir = DEFAULT_HARNESS_PROFILES_DIR,
   fetchImpl,
   invalidateMemfwHealth
 }) {
@@ -501,15 +743,32 @@ export function createMemoryProposalHandlers({
     (msgId ? (th.messages || []).find((m) => m.id === msgId) : null) ||
     (proposalId ? (th.messages || []).find((m) => m.memoryProposal?.id === proposalId) : null)
 
-  async function attachTurnMemoryProposals({ thread, assistantMsg, worktreeInfo, scratchDir, brainProposals, harnessCfg, policy }) {
+  async function attachTurnMemoryProposals({
+    thread,
+    assistantMsg,
+    worktreeInfo,
+    scratchDir,
+    brainProposals,
+    userText = '',
+    probeComparison = null,
+    harnessCfg,
+    policy
+  }) {
     try {
       const stagedFromCli = drainStagedMemoryProposals(scratchDir)
       const fromBrain = Array.isArray(brainProposals) ? brainProposals : []
-      const combined = [...stagedFromCli, ...fromBrain]
+      const autoEvo = detectTrajectoryEvolutionProposals({ assistantMsg, worktreeInfo, userText, probeComparison })
+      const combined = [...stagedFromCli, ...fromBrain, ...autoEvo]
       if (combined.length === 0) return null
+      const source =
+        stagedFromCli.length > 0
+          ? 'agent_propose'
+          : fromBrain.length > 0
+            ? 'brain_reply'
+            : 'trajectory_evolution'
       const bundle = await buildMemoryProposalBundle({
         rawItems: combined,
-        source: stagedFromCli.length > 0 ? 'agent_propose' : 'brain_reply',
+        source,
         vaultRoot: memfwVaultRoot,
         bridge,
         memoryGateEvaluator: evaluateMemoryGate,
@@ -549,7 +808,14 @@ export function createMemoryProposalHandlers({
           })
     if (!rawItems || rawItems.length === 0) return { ok: false, error: '当前消息暂无可提炼的记忆内容' }
 
-    const livePolicy = getPolicy() || {}
+    const basePolicy = getPolicy() || {}
+    const livePolicy =
+      typeof resolvePolicyForWorktree === 'function'
+        ? resolvePolicyForWorktree(basePolicy, {
+            displayName: targetMsg.worktreeName || th.worktreeName || '',
+            path: targetMsg.worktreePath || th.worktreePath || ''
+          })
+        : basePolicy
     const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
     const bundle = await buildMemoryProposalBundle({
       rawItems,
@@ -562,6 +828,17 @@ export function createMemoryProposalHandlers({
       fetchImpl
     })
     if (!bundle) return { ok: false, error: '未能生成有效记忆草案' }
+
+    const domainKey = deriveProjectDomainKey({
+      worktreeName: targetMsg.worktreeName || th.worktreeName || '',
+      worktreePath: targetMsg.worktreePath || th.worktreePath || ''
+    })
+    if (domainKey) {
+      bundle.defaultDomain = domainKey
+      for (const it of bundle.items) {
+        if (!it.domain) it.domain = domainKey
+      }
+    }
 
     targetMsg.memoryProposal = bundle
     th.updatedAt = Date.now()
@@ -580,19 +857,26 @@ export function createMemoryProposalHandlers({
     const th = findThread(threadId)
     if (!th) return { ok: false, error: '未找到目标对话线程' }
     const targetMsg = findTargetMsg(th, msgId, proposalId)
-    if (!targetMsg || !targetMsg.memoryProposal) return { ok: false, error: '未找到待确认的 memfw 记忆提案' }
+    if (!targetMsg || !targetMsg.memoryProposal) return { ok: false, error: '未找到待确认的记忆/进化提案' }
     if (proposalId && targetMsg.memoryProposal.id !== proposalId) {
-      return { ok: false, error: '记忆提案 ID 不匹配，请刷新后重试' }
+      return { ok: false, error: '提案 ID 不匹配，请刷新后重试' }
     }
     if (targetMsg.memoryProposal.status === 'committed') {
       return { ok: true, alreadyCommitted: true, proposal: targetMsg.memoryProposal, snapshot: getSnapshot(th.id) }
     }
 
+    const defaultDomain = deriveProjectDomainKey({
+      worktreeName: targetMsg.worktreeName || th.worktreeName || '',
+      worktreePath: targetMsg.worktreePath || th.worktreePath || ''
+    })
     const commitRes = await commitMemoryProposal({
       proposal: targetMsg.memoryProposal,
       submittedItems: items,
       vaultRoot: memfwVaultRoot,
-      bridge
+      bridge,
+      hubDir: skillHubDir,
+      profilesDir: harnessProfilesDir,
+      defaultDomain
     })
     if (!commitRes.ok && (!commitRes.results || commitRes.results.length === 0)) {
       return { ...commitRes, snapshot: getSnapshot(th.id) }
@@ -649,15 +933,22 @@ export function createMemoryProposalHandlers({
 
   async function undoMemfwProposalItem({ threadId = null, msgId = null, proposalId = null, memoryId = '' } = {}) {
     const cleanId = String(memoryId || '').trim()
-    if (!cleanId) return { ok: false, error: '缺少要撤销的 memfw 记忆 ID' }
+    if (!cleanId) return { ok: false, error: '缺少要撤销的条目 ID' }
     const th = findThread(threadId)
     if (!th) return { ok: false, error: '未找到目标对话线程' }
     const targetMsg = findTargetMsg(th, msgId, proposalId)
-    if (!targetMsg || !targetMsg.memoryProposal) return { ok: false, error: '未找到对应的记忆写入回执' }
-    if (typeof bridge.delete !== 'function') return { ok: false, error: 'memfw 撤销删除桥接不可用' }
+    if (!targetMsg || !targetMsg.memoryProposal) return { ok: false, error: '未找到对应的写入回执' }
 
-    const delRes = await bridge.delete({ memoryId: cleanId, vaultRoot: memfwVaultRoot, dryRun: false })
-    if (!delRes?.ok) return { ...delRes, snapshot: getSnapshot(th.id) }
+    const matchedRow = (targetMsg.memoryProposal.results || []).find((r) => r.id === cleanId)
+    let undoRes = null
+    if (matchedRow?.destination === 'harness') {
+      const targetDomain = matchedRow.domain || cleanId.split('@')[0]
+      undoRes = rollbackHarnessProfile({ domain: targetDomain, profilesDir: harnessProfilesDir })
+    } else {
+      if (typeof bridge.delete !== 'function') return { ok: false, error: 'memfw 撤销删除桥接不可用' }
+      undoRes = await bridge.delete({ memoryId: cleanId, vaultRoot: memfwVaultRoot, dryRun: false })
+    }
+    if (!undoRes?.ok) return { ...undoRes, snapshot: getSnapshot(th.id) }
 
     invalidateMemfwHealth?.()
     const now = Date.now()
@@ -675,7 +966,11 @@ export function createMemoryProposalHandlers({
       worktreePath: th.worktreePath || null,
       worktreeName: th.worktreeName || '',
       type: 'memory.proposal_item_undone',
-      payload: { proposalId: targetMsg.memoryProposal.id, memoryId: cleanId }
+      payload: {
+        proposalId: targetMsg.memoryProposal.id,
+        memoryId: cleanId,
+        destination: matchedRow?.destination || 'memfw'
+      }
     })
     th.updatedAt = now
     persistAndNotify()

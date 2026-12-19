@@ -134,10 +134,15 @@ export interface MemoryProposalSimilarHit {
 
 export interface MemoryProposalItem {
   id: string
+  destination?: 'memfw' | 'skill' | 'harness' | string
   title: string
   body: string
   type: 'decision' | 'pitfall' | 'preference' | 'fact' | 'open-question' | string
   privacy?: string
+  cue?: string
+  evidence?: string
+  skillName?: string
+  domain?: string
   reason?: string
   source?: string
   recommendedAction?: 'add' | 'supersede' | 'skip' | string
@@ -158,9 +163,13 @@ export interface MemoryProposalItem {
 
 export interface MemoryProposalResult {
   itemId: string
+  destination?: 'memfw' | 'skill' | 'harness' | string
   ok: boolean
   action: 'add' | 'supersede' | string
   id?: string | null
+  domain?: string | null
+  version?: number | null
+  canRollback?: boolean
   supersededMemoryId?: string | null
   title: string
   type?: string
@@ -176,11 +185,36 @@ export interface MemoryProposalPayload {
   id: string
   status: 'pending' | 'committed' | 'dismissed' | string
   source: string
+  defaultDomain?: string | null
   createdAt?: number
   resolvedAt?: number | null
   vaultRoot?: string | null
   items: MemoryProposalItem[]
   results?: MemoryProposalResult[]
+}
+
+export interface ProbeSideSummary {
+  label: string
+  agentId?: string
+  agentLabel?: string
+  vendor?: string
+  modelUsed?: string
+  status?: string
+  elapsedMs?: number
+  changedFilesCount?: number
+  testsPassed?: boolean | null
+  score?: number
+}
+
+export interface ProbeComparisonSummary {
+  winner: 'A' | 'B' | 'tie' | string
+  confidence: number
+  scorer: 'decision-model' | 'deterministic' | string
+  reason?: string
+  ledgerRecorded?: boolean
+  probeA: ProbeSideSummary
+  probeB: ProbeSideSummary
+  evaluatedAt?: number
 }
 
 export interface ChatMessage {
@@ -214,6 +248,7 @@ export interface ChatMessage {
   recalledMemories?: Array<{ id: string; title: string; layer?: string; excerpt?: string }>
   savedToMemfw?: boolean | { id?: string | null; title?: string; count?: number; savedAt?: number } | null
   memoryProposal?: MemoryProposalPayload | null
+  probeComparison?: ProbeComparisonSummary | null
   attention?: AttentionPayload | null
   dispatchApproval?: DispatchApproval | null
   groundingCheck?: GroundingCheck | null

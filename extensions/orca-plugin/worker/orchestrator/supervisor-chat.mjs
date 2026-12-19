@@ -9,10 +9,12 @@ import {
   assembleFuguTeam,
   attachReviewOutcomeToLastImplement,
   classifyFailureKind,
+  detectProbePairFromTurn,
   distillRoutingPlaybookWithLocalQwen,
   evaluateContextReadiness,
   evaluateDispatchGuard,
   evaluateMemoryGate,
+  evaluateProbeContrast,
   evaluateResponseGrounding,
   evaluateSupervisionProgress,
   exportDecisionTrainingDataset,
@@ -31,6 +33,7 @@ import {
 import {
   DEFAULT_HARNESS_PROFILES_DIR,
   DEFAULT_MEMFW_VAULT,
+  DEFAULT_SKILL_HUB_DIR,
   addMemfwMemory,
   buildHarnessProfilePromptBlock,
   buildSkillHubDispatchContext,
@@ -42,6 +45,7 @@ import {
   listMemfwConversations,
   queryThreeLayerKnowledge,
   recallHydratedMemories,
+  resolveDomainEffectivePolicy,
   showMemfwMemory,
   supersedeMemfwMemory
 } from '../knowledge/index.mjs'
@@ -228,6 +232,7 @@ export function createSupervisorChatManager({
   playbookPath = undefined,
   datasetPath = undefined,
   harnessProfilesDir = undefined,
+  skillHubDir = undefined,
   decisionRunner = runDecisionModel,
   decisionProber = probeDecisionEndpoint,
   deepseekUrl = DEFAULT_BRIDGE_BASE,
@@ -242,6 +247,24 @@ export function createSupervisorChatManager({
       : isolatedStoreDir
         ? path.join(isolatedStoreDir, 'harness-profiles')
         : DEFAULT_HARNESS_PROFILES_DIR
+  const resolvedSkillHubDir =
+    skillHubDir !== undefined
+      ? skillHubDir
+      : isolatedStoreDir
+        ? path.join(isolatedStoreDir, 'skill-hub')
+        : DEFAULT_SKILL_HUB_DIR
+  function resolvePolicyForWorktree(globalPolicy, wt) {
+    try {
+      return resolveDomainEffectivePolicy({
+        worktreeName: wt?.displayName || wt?.worktreeName || '',
+        worktreePath: wt?.path || wt?.worktreePath || '',
+        globalPolicy: globalPolicy || {},
+        profilesDir: resolvedHarnessProfilesDir
+      }).effectivePolicy
+    } catch {
+      return globalPolicy || {}
+    }
+  }
   const resolvedExperiencePath =
     experiencePath !== undefined
       ? experiencePath
@@ -755,7 +778,10 @@ export function createSupervisorChatManager({
 
       // Gate 2: SystemOne Async Progress Supervision (strictly OFF | SHADOW — advisory only).
       // Runs on consecutive auto-wakeups (>= 2) to detect looping/drifting early before burning turn budgets.
-      const supPolicy = saSnap.policy || livePolicy || {}
+      const supPolicy = resolvePolicyForWorktree(saSnap.policy || livePolicy || {}, {
+        displayName: job.worktreeInfo?.displayName || liveThread.worktreeName || '',
+        path: job.worktreeInfo?.path || liveThread.worktreePath || ''
+      })
       const supHarnessCfg = sanitizeDecisionHarnessConfig(supPolicy?.decisionHarness)
       if (wakeCount >= 2 && supHarnessCfg.supervision !== 'off') {
         const latestUserGoal =
@@ -1522,6 +1548,7 @@ export function createSupervisorChatManager({
         // non-fatal
       }
 
+      const initialEffectivePolicy = resolvePolicyForWorktree(saSnap.policy || {}, worktreeInfo)
       const systemPrompt =
         resumeState?.systemPrompt ||
         buildFreehandSystemPrompt({
@@ -1529,7 +1556,7 @@ export function createSupervisorChatManager({
           worktreePath: worktreeInfo.path,
           memoryFile: ws.memoryFile,
           scratchDir: ws.scratchDir,
-          roleBindings: saSnap.policy?.roleBindings || null,
+          roleBindings: initialEffectivePolicy?.roleBindings || null,
           targetHost
         })
 
@@ -2029,7 +2056,7 @@ export function createSupervisorChatManager({
           // Gate 3: SystemOne Response Grounding & Tool-Free 1-Pass Text Revision (v8.2)
           // Checks whether final prose truthfully reflects executed Worker facts; in ENFORCE mode,
           // runs at most 1 pure-text revision (NEVER re-runs Workers or tools).
-          const replyPolicy = (superAgent?.getSnapshot?.() || saSnap).policy || {}
+          const replyPolicy = resolvePolicyForWorktree((superAgent?.getSnapshot?.() || saSnap).policy || {}, worktreeInfo)
           const mergedDecisionHarness = {
             ...(replyPolicy?.decisionHarness || {}),
             ...(domainHarnessEffective?.decisionHarness || {})
@@ -2124,13 +2151,48 @@ export function createSupervisorChatManager({
             }
           }
 
-          // v9.8 Real-Time In-Chat `memfw` Write Confirmation Card (fail-closed: never auto-writes)
+          // v9.9 Runtime `/probe` Contrastive Scorer -> Decision Model -> FuguNano Ledger
+          let probeComparison = null
+          try {
+            const probePair = detectProbePairFromTurn(assistantMsg, { userText })
+            if (probePair) {
+              probeComparison = await evaluateProbeContrast({
+                ...probePair,
+                goal: userText,
+                repo: worktreeInfo.remoteRepoName || worktreeInfo.folderName || '',
+                policy: replyPolicy,
+                fetchImpl,
+                ledgerPath: experiencePath
+              })
+              if (probeComparison) {
+                assistantMsg.probeComparison = probeComparison
+                recordThreadEvent(thread.id, {
+                  turnId: assistantMsg.id,
+                  worktreePath: worktreeInfo.path,
+                  worktreeName: worktreeInfo.displayName,
+                  type: 'probe.compared',
+                  payload: {
+                    winner: probeComparison.winner,
+                    confidence: probeComparison.confidence,
+                    scorer: probeComparison.scorer,
+                    ledgerRecorded: Boolean(probeComparison.ledgerRecorded)
+                  }
+                })
+              }
+            }
+          } catch {
+            // strict fail-open
+          }
+
+          // v9.8/v9.9 Real-Time In-Chat Unified Confirmation Card (memfw | skill | harness; fail-closed)
           await memProposalHandlers.attachTurnMemoryProposals({
             thread,
             assistantMsg,
             worktreeInfo,
             scratchDir: ws.scratchDir,
             brainProposals: parsed?.memoryProposals,
+            userText,
+            probeComparison,
             harnessCfg: replyHarnessCfg,
             policy: replyPolicy
           })
@@ -2225,10 +2287,9 @@ export function createSupervisorChatManager({
             assistantMsg.intro = ''
           }
 
-          // Unified Single-Authority Routing & Confidence-Gated Dispatch (v5.6.0):
-          // Eliminates split-brain between Supervisor Brain, FuguNano, Decision Model, and `bin/sa-worker`.
-          // Both Confirmation Card and Direct / Smart Auto-Pass invoke `resolveUnifiedWorkerDispatch`.
-          const livePolicy = (superAgent?.getSnapshot?.() || saSnap).policy || {}
+          // Unified Single-Authority Routing & Confidence-Gated Dispatch (v5.6.0 + v9.9 Domain Harness Fusion):
+          // Merges per-domain Harness Profile overrides (`guardOverrides` + `roleOverrides`) across FuguNano + Gates 0 & 1.
+          const livePolicy = resolvePolicyForWorktree((superAgent?.getSnapshot?.() || saSnap).policy || {}, worktreeInfo)
           const confirmMode = livePolicy.confirmBeforeDispatch || 'off'
           const learningMode = livePolicy.learningMode || 'prefill'
           const repoKey = worktreeInfo.remoteRepoName || worktreeInfo.folderName || ''
@@ -2399,10 +2460,13 @@ export function createSupervisorChatManager({
               const isWriteAction =
                 ['implement', 'architect', 'debug'].includes(spec.role) || spec.mode === 'build'
               if (!isWriteAction) return null
+              const guardConstraint = livePolicy.domainAddendum
+                ? `${userText}\n[Domain Harness Rules]\n${livePolicy.domainAddendum}`
+                : userText
               const verdict = await evaluateDispatchGuard({
                 mode: harnessCfg.guard,
                 policy: livePolicy,
-                userConstraint: userText,
+                userConstraint: guardConstraint,
                 proposedCommand: act.command,
                 role: spec.role,
                 execMode: spec.mode,
@@ -4159,8 +4223,11 @@ export function createSupervisorChatManager({
 
   async function saveToMemfw({ threadId = null, msgId = null, title = '', body = '', type = 'decision', privacy = '' } = {}) {
     const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
-    // Gate 4: SystemOne MemoryGate (`memfw` admission & conflict supersede gate, v8.2)
-    const livePolicy = superAgent?.getSnapshot?.()?.policy || {}
+    // Gate 4: SystemOne MemoryGate (`memfw` admission & conflict supersede gate, v8.2 + v9.9 domain overrides)
+    const livePolicy = resolvePolicyForWorktree(superAgent?.getSnapshot?.()?.policy || {}, {
+      displayName: th?.worktreeName || '',
+      path: th?.worktreePath || ''
+    })
     const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
     let memoryGate = null
     if (harnessCfg.memoryGate !== 'off') {
@@ -4278,10 +4345,13 @@ export function createSupervisorChatManager({
     persistAndNotify,
     recordThreadEvent,
     getPolicy: () => superAgent?.getSnapshot?.()?.policy || {},
+    resolvePolicyForWorktree,
     sanitizeDecisionHarnessConfig,
     evaluateMemoryGate,
     bridge,
     memfwVaultRoot,
+    skillHubDir: resolvedSkillHubDir,
+    harnessProfilesDir: resolvedHarnessProfilesDir,
     fetchImpl,
     invalidateMemfwHealth: () => {
       cachedMemfwHealth = null

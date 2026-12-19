@@ -735,6 +735,8 @@ export function createWorkerRuntime(orca, options = {}) {
 
   supervisorChat = createSupervisorChatManager({
     ...(options.supervisorThreadsPath ? { storePath: options.supervisorThreadsPath } : {}),
+    ...(options.skillHubDir ? { skillHubDir: options.skillHubDir } : {}),
+    ...(options.harnessProfilesDir ? { harnessProfilesDir: options.harnessProfilesDir } : {}),
     ...(options.supervisorChatOptions || {}),
     asyncWorkers: options.asyncWorkers !== undefined ? Boolean(options.asyncWorkers) : true,
     superAgent,

@@ -459,3 +459,73 @@ export function buildHarnessProfilePromptBlock({
     promptBlock: sections.join('\n\n')
   }
 }
+
+/**
+ * Resolve a merged effective policy object for a specific project/worktree under
+ * `omitted-is-inherited` semantics, applying per-domain `guardOverrides` across ALL 5
+ * SystemOne gates (`contextReadiness`, `guard`, `supervision`, `grounding`, `memoryGate`)
+ * and `roleOverrides` into Fugu Nano `roleBindings`.
+ */
+export function resolveDomainEffectivePolicy({
+  domain = '',
+  worktreeName = '',
+  worktreePath = '',
+  globalPolicy = {},
+  profilesDir = DEFAULT_HARNESS_PROFILES_DIR
+} = {}) {
+  const basePolicy = globalPolicy && typeof globalPolicy === 'object' ? globalPolicy : {}
+  const resolvedDomain = domain
+    ? (() => {
+        try {
+          return normalizeDomainKey(domain)
+        } catch {
+          return ''
+        }
+      })()
+    : deriveProjectDomainKey({ worktreeName, worktreePath })
+
+  if (!resolvedDomain) {
+    return {
+      matched: false,
+      domain: '',
+      profile: null,
+      effective: resolveEffectiveHarness({ globalPolicy: basePolicy }),
+      effectivePolicy: basePolicy
+    }
+  }
+
+  const profile = loadHarnessProfile({ domain: resolvedDomain, profilesDir })
+  const effective = resolveEffectiveHarness({ globalPolicy: basePolicy, profile })
+  if (!profile || effective.appliedKeys.length === 0) {
+    return {
+      matched: false,
+      domain: resolvedDomain,
+      profile,
+      effective,
+      effectivePolicy: basePolicy
+    }
+  }
+
+  const effectivePolicy = {
+    ...basePolicy,
+    decisionHarness: {
+      ...(basePolicy.decisionHarness || {}),
+      ...(effective.decisionHarness || {})
+    },
+    roleBindings: {
+      ...(basePolicy.roleBindings || {}),
+      ...(effective.roleBindings || {})
+    },
+    ...(effective.systemPromptAddendum ? { domainAddendum: effective.systemPromptAddendum } : {}),
+    domainHarnessDomain: resolvedDomain,
+    domainHarnessVersion: Number(profile.version || 1)
+  }
+
+  return {
+    matched: true,
+    domain: resolvedDomain,
+    profile,
+    effective,
+    effectivePolicy
+  }
+}

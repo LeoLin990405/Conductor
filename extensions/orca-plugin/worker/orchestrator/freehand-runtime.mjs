@@ -478,10 +478,15 @@ function normalizeFreehandActionObject(obj) {
           .filter((p) => p && typeof p === 'object' && typeof p.title === 'string' && typeof (p.body ?? p.content) === 'string')
           .slice(0, 6)
           .map((p) => ({
+            ...(typeof p.destination === 'string' && p.destination.trim() ? { destination: p.destination.trim().slice(0, 16) } : {}),
             title: String(p.title || '').trim().slice(0, 120),
             body: String(p.body ?? p.content ?? '').trim().slice(0, 6000),
             type: typeof p.type === 'string' ? p.type.trim().slice(0, 24) : 'decision',
             privacy: typeof p.privacy === 'string' ? p.privacy.trim().slice(0, 16) : '',
+            ...(typeof p.cue === 'string' && p.cue.trim() ? { cue: p.cue.trim().slice(0, 260) } : {}),
+            ...(typeof p.evidence === 'string' && p.evidence.trim() ? { evidence: p.evidence.trim().slice(0, 500) } : {}),
+            ...(typeof p.domain === 'string' && p.domain.trim() ? { domain: p.domain.trim().slice(0, 64) } : {}),
+            ...(typeof p.skillName === 'string' && p.skillName.trim() ? { skillName: p.skillName.trim().slice(0, 64) } : {}),
             reason: typeof p.reason === 'string' ? p.reason.trim().slice(0, 220) : ''
           }))
           .filter((p) => p.title.length >= 2 && p.body.length >= 6)

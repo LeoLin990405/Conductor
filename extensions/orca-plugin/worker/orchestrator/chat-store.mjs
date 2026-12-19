@@ -167,10 +167,15 @@ function slimMemoryProposalForTransport(mp) {
   const items = Array.isArray(mp.items)
     ? mp.items.slice(0, 6).map((it) => ({
         id: it.id,
+        destination: it.destination || 'memfw',
         title: String(it.title || '').slice(0, 120),
         body: String(it.body || '').slice(0, 2400),
         type: it.type || 'decision',
         privacy: it.privacy || '',
+        cue: String(it.cue || '').slice(0, 220),
+        evidence: String(it.evidence || '').slice(0, 420),
+        skillName: String(it.skillName || '').slice(0, 64),
+        domain: String(it.domain || '').slice(0, 64),
         reason: String(it.reason || '').slice(0, 180),
         source: it.source || 'agent_propose',
         recommendedAction: it.recommendedAction || 'add',
@@ -191,9 +196,13 @@ function slimMemoryProposalForTransport(mp) {
   const results = Array.isArray(mp.results)
     ? mp.results.slice(0, 6).map((r) => ({
         itemId: r.itemId,
+        destination: r.destination || 'memfw',
         ok: Boolean(r.ok),
         action: r.action || 'add',
         id: r.id || null,
+        domain: r.domain || null,
+        version: r.version || null,
+        canRollback: Boolean(r.canRollback),
         supersededMemoryId: r.supersededMemoryId || null,
         title: String(r.title || '').slice(0, 120),
         type: r.type || 'decision',
@@ -209,6 +218,7 @@ function slimMemoryProposalForTransport(mp) {
     id: mp.id,
     status: mp.status || 'pending',
     source: mp.source || 'agent_propose',
+    defaultDomain: mp.defaultDomain || null,
     createdAt: mp.createdAt || null,
     resolvedAt: mp.resolvedAt || null,
     vaultRoot: mp.vaultRoot || null,
@@ -258,6 +268,7 @@ export function slimMessageForTransport(m, { isRecentMsg = false, contentCap = 6
   if (recalled) out.recalledMemories = recalled
   if (m.savedToMemfw) out.savedToMemfw = m.savedToMemfw
   if (m.memoryProposal) out.memoryProposal = slimMemoryProposalForTransport(m.memoryProposal)
+  if (m.probeComparison) out.probeComparison = m.probeComparison
   if (m.attention) out.attention = m.attention
   if (m.dispatchApproval) out.dispatchApproval = slimDispatchApprovalForTransport(m.dispatchApproval)
   if (m.groundingCheck) out.groundingCheck = m.groundingCheck

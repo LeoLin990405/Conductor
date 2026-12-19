@@ -971,6 +971,54 @@ export function ChatPane({
                       </div>
                     )}
 
+                    {msg.probeComparison && (
+                      <div className="fd-probe-card">
+                        <div className="fd-probe-head">
+                          <span className="fd-status-pill tone-accent">
+                            <Sparkles size={11} />
+                            <span>
+                              /probe 双探针评估 ·{' '}
+                              {msg.probeComparison.winner === 'tie'
+                                ? '平局融合'
+                                : `Probe ${msg.probeComparison.winner} 胜出 (${Math.round((msg.probeComparison.confidence || 0) * 100)}%)`}
+                            </span>
+                          </span>
+                          <span className="fd-mem-meta">
+                            {msg.probeComparison.scorer === 'decision-model' ? 'Decision Model 评判' : '实证指标评判'}
+                            {msg.probeComparison.ledgerRecorded ? ' · 已写入 FuguNano 账本' : ''}
+                          </span>
+                        </div>
+                        <div className="fd-probe-grid">
+                          {(['A', 'B'] as const).map((side) => {
+                            const p = side === 'A' ? msg.probeComparison!.probeA : msg.probeComparison!.probeB
+                            const isWin = msg.probeComparison!.winner === side
+                            return (
+                              <div key={side} className={`fd-probe-col${isWin ? ' is-winner' : ''}`}>
+                                <div className="fd-probe-col-head">
+                                  <span className="fd-probe-side">
+                                    Probe {side} · {p?.agentLabel || 'Worker'}
+                                  </span>
+                                  {typeof p?.score === 'number' && (
+                                    <span className="fd-mem-tag">{Math.round(p.score * 100)} 分</span>
+                                  )}
+                                </div>
+                                <div className="fd-probe-col-meta">
+                                  <span>{p?.status === 'done' ? '完成' : '失败'}</span>
+                                  {p?.testsPassed === true && <span>· 单测通过</span>}
+                                  {p?.testsPassed === false && <span>· 单测异常</span>}
+                                  {p?.elapsedMs ? <span>· {formatElapsed(p.elapsedMs)}</span> : null}
+                                  {p?.changedFilesCount ? <span>· {p.changedFilesCount} 改动</span> : null}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                        {msg.probeComparison.reason && (
+                          <div className="fd-probe-reason">{msg.probeComparison.reason}</div>
+                        )}
+                      </div>
+                    )}
+
                     {msg.memoryProposal && (
                       <MemoryProposalCard
                         proposal={msg.memoryProposal}
