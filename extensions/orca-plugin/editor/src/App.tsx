@@ -35,6 +35,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
   const [view, setView] = useState<WorkbenchView>('chat')
+  const [execFilter, setExecFilter] = useState<'all' | 'person' | 'working' | 'idle'>('all')
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [worktree, setWorktree] = useState('active')
@@ -664,6 +665,34 @@ export default function App() {
     }
   }
 
+  const handleRenameThread = async (threadId: string, title: string) => {
+    const clean = title.trim()
+    if (!clean) return
+    try {
+      const res = await callWorker('supervisor.renameThread', { threadId, title: clean }, 8000)
+      if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+      if (res?.ok) toast('已重命名对话')
+      else toast(res?.error || '重命名失败')
+    } catch (err: any) {
+      toast(`重命名失败：${err?.message || err}`)
+    }
+  }
+
+  const handleAcknowledgeThread = async (threadId: string) => {
+    try {
+      const res = await callWorker('supervisor.markReviewed', { threadId }, 8000)
+      if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+      toast('已清除该条提醒')
+    } catch (err: any) {
+      toast(`操作失败：${err?.message || err}`)
+    }
+  }
+
+  const handleJumpExecution = (nextFilter: 'all' | 'person' | 'working' | 'idle') => {
+    setExecFilter(nextFilter)
+    setView('execution')
+  }
+
   if (loading && !snap) {
     return (
       <div className="fd-boot">
@@ -687,6 +716,7 @@ export default function App() {
           onSelectThread={handleSelectThread}
           onNewThread={handleNewThread}
           onDeleteThread={handleDeleteThread}
+          onRenameThread={handleRenameThread}
           onOpenMemory={(t = 'thread') => {
             setMemoryTab(t)
             setMemoryOpen(true)
@@ -700,9 +730,20 @@ export default function App() {
         <main className={`fd-workspace${showRail ? ' has-rail' : ''}`}>
           <div className="fd-main-col">
             {view === 'overview' ? (
-              <OverviewView snap={s} onSelectThread={handleSelectThread} />
+              <OverviewView
+                snap={s}
+                currentWorkspacePath={tabWorkspaceRef.current.path || s.focusedWorkspace?.path || null}
+                onSelectThread={handleSelectThread}
+                onJumpExecution={handleJumpExecution}
+                onAcknowledgeThread={handleAcknowledgeThread}
+              />
             ) : view === 'execution' ? (
-              <ExecutionView snap={s} onSelectThread={handleSelectThread} />
+              <ExecutionView
+                snap={s}
+                currentWorkspacePath={tabWorkspaceRef.current.path || s.focusedWorkspace?.path || null}
+                initialFilter={execFilter}
+                onSelectThread={handleSelectThread}
+              />
             ) : (
               <>
                 <ChatPane

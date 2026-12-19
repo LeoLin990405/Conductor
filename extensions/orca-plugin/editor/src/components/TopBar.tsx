@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
 import {
   BookOpen,
+  Check,
   ChevronDown,
   FolderGit2,
   Layers,
@@ -9,10 +10,12 @@ import {
   ListChecks,
   MessageSquare,
   PanelRight,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react'
 import { formatRelativeTime } from '../../../ui-shared/ipc'
 import { SupervisorSnapshot } from '../lib/types'
@@ -50,6 +53,7 @@ interface TopBarProps {
   onSelectThread: (id: string) => void
   onNewThread: () => void
   onDeleteThread: (id: string) => void
+  onRenameThread?: (id: string, title: string) => void
   onOpenMemory: (tab?: 'thread' | 'artifacts' | 'events' | 'memfw') => void
   showRail: boolean
   onToggleRail: () => void
@@ -66,6 +70,7 @@ export function TopBar({
   onSelectThread,
   onNewThread,
   onDeleteThread,
+  onRenameThread,
   onOpenMemory,
   showRail,
   onToggleRail,
@@ -75,6 +80,8 @@ export function TopBar({
   const [threadMenuOpen, setThreadMenuOpen] = useState(false)
   const [threadScope, setThreadScope] = useState<'all' | 'project'>('all')
   const [threadQuery, setThreadQuery] = useState('')
+  const [renaming, setRenaming] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -141,6 +148,7 @@ export function TopBar({
 
   useEffect(() => {
     setConfirmDelete(false)
+    setRenaming(false)
     if (confirmTimerRef.current) {
       clearTimeout(confirmTimerRef.current)
       confirmTimerRef.current = null
@@ -211,7 +219,42 @@ export function TopBar({
 
         {view === 'chat' && (
           <div className="fd-thread-bar">
-            <Popover.Root open={threadMenuOpen} onOpenChange={setThreadMenuOpen}>
+            {renaming && activeThread?.id ? (
+              <form
+                className="fd-rename-form"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const next = renameDraft.trim()
+                  if (next && onRenameThread) {
+                    onRenameThread(activeThread.id, next)
+                  }
+                  setRenaming(false)
+                }}
+              >
+                <input
+                  type="text"
+                  className="fd-rename-input"
+                  value={renameDraft}
+                  autoFocus
+                  maxLength={64}
+                  placeholder="输入新对话标题…"
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setRenaming(false)
+                    }
+                  }}
+                />
+                <button type="submit" className="fd-icon-btn" title="保存标题">
+                  <Check size={12} />
+                </button>
+                <button type="button" className="fd-icon-btn" title="取消" onClick={() => setRenaming(false)}>
+                  <X size={12} />
+                </button>
+              </form>
+            ) : (
+              <Popover.Root open={threadMenuOpen} onOpenChange={setThreadMenuOpen}>
               <Popover.Trigger asChild>
                 <button type="button" className="fd-thread-trigger" title="切换或管理协作工单">
                   <span className="fd-thread-title">{activeThread?.title || '新协作对话'}</span>
@@ -318,6 +361,21 @@ export function TopBar({
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
+            )}
+
+            {activeThread?.id && onRenameThread && !renaming && (
+              <button
+                type="button"
+                className="fd-icon-btn"
+                onClick={() => {
+                  setRenameDraft(activeThread.title || '')
+                  setRenaming(true)
+                }}
+                title="重命名当前对话"
+              >
+                <Pencil size={12} />
+              </button>
+            )}
 
             <button type="button" className="fd-icon-btn" onClick={onNewThread} title="新建协作对话">
               <Plus size={13} />

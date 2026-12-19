@@ -558,6 +558,57 @@ button, input, textarea, select {
   font-size: 12px;
   color: var(--ink-3);
 }
+.fd-rename-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  padding: 2px 4px 2px 8px;
+}
+.fd-rename-input {
+  width: 210px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink-1);
+  font-size: 12px;
+}
+.fd-board-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+.fd-kpi-card.is-clickable {
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+.fd-kpi-card.is-clickable:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.fd-board-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.fd-board-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  margin-bottom: 6px;
+  padding: 0 2px;
+}
+.fd-live-dot.tone-neutral {
+  background: var(--ink-3);
+  opacity: 0.55;
+}
 
 .fd-popover-head {
   display: flex;

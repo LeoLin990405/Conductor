@@ -1105,11 +1105,32 @@ export function computeTicketStage(thread, { isRunning = false, runningJobCount 
     }
   }
 
-  if (lastAsst?.status === 'error' || lastAsst?.status === 'cancelled') {
+  if (lastAsst?.status === 'cancelled') {
+    return {
+      code: 'idle',
+      group: 'idle',
+      label: '已停止',
+      tone: 'neutral',
+      actionHint: '已手动停止，可继续追问或重跑',
+      ...agentInfo
+    }
+  }
+
+  if (lastAsst?.status === 'error') {
+    if (lastAsst.reviewedAt) {
+      return {
+        code: 'idle',
+        group: 'idle',
+        label: '已忽略异常',
+        tone: 'neutral',
+        actionHint: '异常提醒已确认，可继续追问或重试',
+        ...agentInfo
+      }
+    }
     return {
       code: 'blocked',
       group: 'person',
-      label: lastAsst.status === 'cancelled' ? '已停止' : '阻塞 · 失败',
+      label: '阻塞 · 失败',
       tone: 'danger',
       actionHint: lastAsst.error || '需要重试或补充指令',
       ...agentInfo

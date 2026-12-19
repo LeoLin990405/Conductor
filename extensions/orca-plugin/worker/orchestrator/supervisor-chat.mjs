@@ -914,6 +914,10 @@ export function createSupervisorChatManager({
         wakeupElapsedSec: sec,
         _wakeupFact: {
           title: p.title || '后台任务',
+          worker: formatCleanWakeupWorkerLabel(p.agentLabel, p.agentId, p.modelUsed),
+          model: p.modelUsed || '',
+          elapsedSec: sec,
+          ...(p.isolatedBranch ? { mergeSummary: p.mergeConflictBranch ? `merge_conflict:${p.mergeConflictBranch}` : `merged:${p.isolatedBranch}` } : {}),
           status: job.status || 'done',
           exitCode: res?.exitCode ?? (job.status === 'done' ? 0 : 1),
           error: p.error || null,
@@ -1887,7 +1891,7 @@ export function createSupervisorChatManager({
           // runs at most 1 pure-text revision (NEVER re-runs Workers or tools).
           const replyPolicy = (superAgent?.getSnapshot?.() || saSnap).policy || {}
           const replyHarnessCfg = sanitizeDecisionHarnessConfig(replyPolicy?.decisionHarness)
-          const executedFacts = buildGroundingExecutionFacts(assistantMsg, extractReadableOutput)
+          const executedFacts = buildGroundingExecutionFacts(assistantMsg, extractReadableOutput, { thread })
           if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent) {
             let groundingRes = await evaluateResponseGrounding({
               mode: replyHarnessCfg.grounding,
@@ -4075,7 +4079,7 @@ export function createSupervisorChatManager({
     if (!th) return { ok: false, error: '未找到工单' }
     for (let i = th.messages.length - 1; i >= 0; i -= 1) {
       const m = th.messages[i]
-      if (m?.role === 'assistant' && m.status === 'done') {
+      if (m?.role === 'assistant' && ['done', 'error', 'cancelled'].includes(m.status)) {
         m.reviewedAt = Date.now()
         break
       }
@@ -4083,6 +4087,17 @@ export function createSupervisorChatManager({
     th.updatedAt = Date.now()
     persistAndNotify()
     return { ok: true, threadId: th.id, snapshot: getSnapshot(th.id) }
+  }
+
+  function renameThread(threadId, nextTitle) {
+    const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
+    if (!th) return { ok: false, error: '未找到工单' }
+    const clean = String(nextTitle || '').replace(/\s+/g, ' ').trim().slice(0, 64)
+    if (!clean) return { ok: false, error: '标题不能为空', threadId: th.id, snapshot: getSnapshot(th.id) }
+    th.title = clean
+    th.updatedAt = Date.now()
+    persistAndNotify()
+    return { ok: true, threadId: th.id, title: th.title, snapshot: getSnapshot(th.id) }
   }
 
   async function confirmDispatch({ threadId, items = [], rememberRole = false } = {}) {
@@ -4367,6 +4382,7 @@ export function createSupervisorChatManager({
     exportDataset,
     probeDecisionModel,
     markReviewed,
+    renameThread,
     retryLastTurn,
     extendTurnTimeout,
     cancelTurn,

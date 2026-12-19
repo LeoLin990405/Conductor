@@ -30,7 +30,8 @@ export const ALLOWED_CONTROL_METHODS = Object.freeze([
   'rejectDispatch',
   'answerAttention',
   'cancel',
-  'setThreadPrefs'
+  'setThreadPrefs',
+  'renameThread'
 ])
 
 const ALLOWED_METHOD_SET = new Set(ALLOWED_CONTROL_METHODS)

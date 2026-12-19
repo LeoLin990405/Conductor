@@ -973,6 +973,13 @@ export function createWorkerRuntime(orca, options = {}) {
       })
       safePanelPost('supervisor:update', res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
       return res
+    },
+    renameThread: async (params) => {
+      const res = supervisorChat.renameThread(params?.threadId || null, params?.title || '')
+      if (res?.ok) {
+        safePanelPost('supervisor:update', res.snapshot || supervisorChat.getSnapshot(res.threadId))
+      }
+      return res
     }
   })
   let drainingHandoffInbox = false
@@ -1244,6 +1251,12 @@ export function createWorkerRuntime(orca, options = {}) {
 
     trackDisposable(
       orca.panels.handle('supervisor.deleteThread', async (input) => supervisorChat.deleteThread(input?.threadId || ''))
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.renameThread', async (input) =>
+        supervisorChat.renameThread(input?.threadId || null, input?.title || '')
+      )
     )
 
     trackDisposable(

@@ -440,7 +440,7 @@ export function extractCleanThreadTitle(rawText, opts = {}) {
   const explicit = isStringOverride ? opts.trim() : typeof opts?.explicitTitle === 'string' ? opts.explicitTitle.trim() : ''
   if (explicit) return explicit.slice(0, 64)
 
-  const cleaned = String(rawText || '')
+  let cleaned = String(rawText || '')
     // Strip ANSI escape sequences
     // eslint-disable-next-line no-control-regex
     .replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '')
@@ -452,6 +452,14 @@ export function extractCleanThreadTitle(rawText, opts = {}) {
     .replace(/^\s*(?:#{1,6}\s+|>\s+|[-*+]\s+)/gm, '')
     .replace(/\s+/g, ' ')
     .trim()
+
+  // Unwrap noisy boilerplate Chinese/English bracket headers like "【严格只读调研任务——...】实际需求"
+  const bracketMatch = cleaned.match(/^[【\[]([^】\]]{2,80})[】\]]\s*(.*)$/)
+  if (bracketMatch) {
+    const inner = bracketMatch[1].trim()
+    const rest = bracketMatch[2].trim()
+    cleaned = rest.length >= 6 ? rest : inner
+  }
   return cleaned ? cleaned.slice(0, maxChars) : fallback
 }
 

@@ -1,8 +1,41 @@
-import React, { useEffect, useState } from 'react'
-import { ArrowUpRight, FolderGit2, Loader2, ShieldAlert } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { ArrowUpRight, Check, FolderGit2, Loader2, ShieldAlert } from 'lucide-react'
 import { formatElapsed, formatRelativeTime } from '../../../ui-shared/ipc'
 import { AgentBadge } from '../../../ui-shared/VendorIcon'
 import { SupervisorSnapshot, ThreadSummary } from '../lib/types'
+
+function normalizePathKey(p: string | null | undefined): string {
+  return String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
+}
+
+function deriveProjectLabel(t: { worktreePath?: string | null; worktreeName?: string | null }): string {
+  const wn = String(t?.worktreeName || '').trim()
+  if (wn.includes(' · ')) {
+    const head = wn.split(' · ')[0].trim()
+    if (head) return head
+  }
+  const wp = normalizePathKey(t?.worktreePath)
+  if (wp) {
+    const segs = wp.split('/').filter(Boolean)
+    const last = segs.at(-1) || ''
+    if (/^(main|master)$/i.test(last) && segs.length >= 2) {
+      return segs.at(-2) || last
+    }
+    if (last) return last
+  }
+  return wn || '未归类工作区'
+}
+
+function threadBelongsToProject(
+  t: { worktreePath?: string | null; worktreeName?: string | null },
+  curWsNorm: string,
+  curProjectLabel: string
+): boolean {
+  if (!curWsNorm) return false
+  const tp = normalizePathKey(t?.worktreePath)
+  if (tp && tp === curWsNorm) return true
+  return Boolean(curProjectLabel && deriveProjectLabel(t).toLowerCase() === curProjectLabel.toLowerCase())
+}
 
 function LiveElapsed({ startedAt }: { startedAt?: number | null }) {
   const [now, setNow] = useState(() => Date.now())
@@ -16,42 +49,117 @@ function LiveElapsed({ startedAt }: { startedAt?: number | null }) {
 
 export function OverviewView({
   snap,
-  onSelectThread
+  currentWorkspacePath = null,
+  onSelectThread,
+  onJumpExecution,
+  onAcknowledgeThread
 }: {
   snap: SupervisorSnapshot
+  currentWorkspacePath?: string | null
   onSelectThread: (id: string) => void
+  onJumpExecution?: (filter: 'all' | 'person' | 'working' | 'idle') => void
+  onAcknowledgeThread?: (id: string) => void
 }) {
+  const [scope, setScope] = useState<'all' | 'project'>('all')
   const ov = snap.overview || {}
-  const threads = snap.threads || []
+  const allThreads = snap.threads || []
+  const curWsNorm = normalizePathKey(currentWorkspacePath || snap.focusedWorkspace?.path || '')
+  const curProjectLabel = curWsNorm ? deriveProjectLabel({ worktreePath: curWsNorm }) : ''
+
+  const projectThreads = useMemo(
+    () => (curWsNorm ? allThreads.filter((t) => threadBelongsToProject(t, curWsNorm, curProjectLabel)) : allThreads),
+    [allThreads, curWsNorm, curProjectLabel]
+  )
+  const threads = scope === 'project' && curWsNorm ? projectThreads : allThreads
+
   const needsPerson = threads.filter((t) => t.stage?.group === 'person')
   const working = threads.filter((t) => t.running || t.stage?.group === 'working')
   const restThreads = threads.filter(
     (t) => t.stage?.group !== 'person' && !(t.running || t.stage?.group === 'working')
   )
-  const activeWorkers = ov.activeWorkers || []
+  const activeWorkers = (ov.activeWorkers || []).filter((w: any) =>
+    scope === 'project' && curWsNorm ? threads.some((t) => t.id === w.threadId) : true
+  )
+
+  const groupedRest = useMemo(() => {
+    const map = new Map<string, { label: string; isCurrent: boolean; items: ThreadSummary[] }>()
+    for (const t of restThreads) {
+      const label = deriveProjectLabel(t)
+      const isCurrent = threadBelongsToProject(t, curWsNorm, curProjectLabel)
+      const key = label.toLowerCase()
+      let g = map.get(key)
+      if (!g) {
+        g = { label, isCurrent, items: [] }
+        map.set(key, g)
+      } else if (isCurrent) {
+        g.isCurrent = true
+      }
+      g.items.push(t)
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1
+      return Number(b.items[0]?.updatedAt || 0) - Number(a.items[0]?.updatedAt || 0)
+    })
+  }, [restThreads, curWsNorm, curProjectLabel])
 
   return (
     <div className="fd-board-scroll">
       <div className="fd-board-inner">
-        <div className="fd-kpi-row">
-          <div className="fd-kpi-card">
-            <div className="fd-kpi-label">需你拍板 / 审阅</div>
-            <div className={`fd-kpi-val tnum ${(ov.attentionCount || 0) > 0 ? 'tone-danger' : ''}`}>
-              {ov.attentionCount || 0}
+        {curWsNorm && (
+          <div className="fd-board-scope-bar">
+            <div className="fd-seg">
+              <button
+                type="button"
+                className={`fd-seg-btn${scope === 'all' ? ' is-active' : ''}`}
+                onClick={() => setScope('all')}
+              >
+                全部项目 ({allThreads.length})
+              </button>
+              <button
+                type="button"
+                className={`fd-seg-btn${scope === 'project' ? ' is-active' : ''}`}
+                onClick={() => setScope('project')}
+              >
+                仅 {curProjectLabel || '当前项目'} ({projectThreads.length})
+              </button>
             </div>
           </div>
-          <div className="fd-kpi-card">
+        )}
+
+        <div className="fd-kpi-row">
+          <button
+            type="button"
+            className="fd-kpi-card is-clickable"
+            onClick={() => onJumpExecution?.('person')}
+            title="点击查看所有待拍板或审阅工单"
+          >
+            <div className="fd-kpi-label">需你拍板 / 审阅</div>
+            <div className={`fd-kpi-val tnum ${needsPerson.length > 0 ? 'tone-danger' : ''}`}>
+              {needsPerson.length}
+            </div>
+          </button>
+          <button
+            type="button"
+            className="fd-kpi-card is-clickable"
+            onClick={() => onJumpExecution?.('working')}
+            title="点击查看运行中工单"
+          >
             <div className="fd-kpi-label">运行中工单</div>
-            <div className="fd-kpi-val tnum tone-accent">{ov.workingCount || 0}</div>
-          </div>
+            <div className="fd-kpi-val tnum tone-accent">{working.length}</div>
+          </button>
           <div className="fd-kpi-card">
             <div className="fd-kpi-label">24h Worker 派发</div>
             <div className="fd-kpi-val tnum">{ov.last24h?.workerCalls || 0}</div>
           </div>
-          <div className="fd-kpi-card">
+          <button
+            type="button"
+            className="fd-kpi-card is-clickable"
+            onClick={() => onJumpExecution?.('all')}
+            title="点击查看全部工单"
+          >
             <div className="fd-kpi-label">总工单数</div>
             <div className="fd-kpi-val tnum">{threads.length}</div>
-          </div>
+          </button>
         </div>
 
         <section className="fd-board-sec">
@@ -60,24 +168,41 @@ export function OverviewView({
             <div className="fd-rail-empty">当前没有阻塞或待拍板的工单。</div>
           ) : (
             <div className="fd-board-list">
-              {needsPerson.map((t) => (
-                <button key={t.id} type="button" className="fd-board-row is-danger" onClick={() => onSelectThread(t.id)}>
-                  <ShieldAlert size={14} className="fd-danger-icon" />
-                  <div className="fd-board-row-body">
-                    <div className="fd-board-row-title">{t.title}</div>
-                    <div className="fd-board-row-sub">
-                      <span className="fd-board-row-tag">{t.worktreeName || '工作区'}</span>
-                      {t.attention?.question && (
-                        <span className="fd-board-row-tail" title={t.attention.question}>
-                          · {t.attention.question}
-                        </span>
-                      )}
+              {needsPerson.map((t) => {
+                const canAck = t.stage?.code === 'blocked' || t.stage?.code === 'needs_review'
+                return (
+                  <div key={t.id} className="fd-board-row is-danger" onClick={() => onSelectThread(t.id)} role="button" tabIndex={0}>
+                    <ShieldAlert size={14} className="fd-danger-icon" />
+                    <div className="fd-board-row-body">
+                      <div className="fd-board-row-title">{t.title}</div>
+                      <div className="fd-board-row-sub">
+                        <span className="fd-board-row-tag">{t.worktreeName || '工作区'}</span>
+                        {t.attention?.question && (
+                          <span className="fd-board-row-tail" title={t.attention.question}>
+                            · {t.attention.question}
+                          </span>
+                        )}
+                      </div>
                     </div>
+                    {canAck && onAcknowledgeThread && (
+                      <button
+                        type="button"
+                        className="fd-btn-ghost fd-btn-xs"
+                        title="清除此条红点提醒（不删除对话）"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onAcknowledgeThread(t.id)
+                        }}
+                      >
+                        <Check size={11} />
+                        <span>已知悉</span>
+                      </button>
+                    )}
+                    <span className="fd-status-pill tone-danger">{t.stage?.label || '需拍板'}</span>
+                    <ArrowUpRight size={13} className="fd-muted-icon" />
                   </div>
-                  <span className="fd-status-pill tone-danger">{t.stage?.label || '需拍板'}</span>
-                  <ArrowUpRight size={13} className="fd-muted-icon" />
-                </button>
-              ))}
+                )
+              })}
             </div>
           )}
         </section>
@@ -145,27 +270,39 @@ export function OverviewView({
 
         <section className="fd-board-sec">
           <h2 className="fd-board-title">已就绪 / 近期对话 ({restThreads.length})</h2>
-          {restThreads.length === 0 ? (
+          {groupedRest.length === 0 ? (
             <div className="fd-rail-empty">暂无其他空闲或待追问工单。</div>
           ) : (
-            <div className="fd-board-list">
-              {restThreads.map((t) => (
-                <button key={t.id} type="button" className="fd-board-row" onClick={() => onSelectThread(t.id)}>
-                  <span className="fd-live-dot tone-ok" />
-                  <div className="fd-board-row-body">
-                    <div className="fd-board-row-title">{t.title || '新协作对话'}</div>
-                    <div className="fd-board-row-sub">
-                      <FolderGit2 size={11} />
-                      <span className="fd-board-row-tag">{t.worktreeName || '活跃工作区'}</span>
-                      <span className="tnum">· {Math.ceil((t.messageCount || 0) / 2)} 轮</span>
-                      {t.updatedAt ? <span>· {formatRelativeTime(t.updatedAt)}</span> : null}
-                    </div>
+            <div className="fd-board-groups">
+              {groupedRest.map((grp) => (
+                <div key={grp.label} className="fd-board-group">
+                  <div className="fd-board-group-head">
+                    <FolderGit2 size={12} />
+                    <span>{grp.label}</span>
+                    {grp.isCurrent && <span className="fd-thread-group-cur">当前项目</span>}
+                    <span className="fd-thread-group-cnt tnum">{grp.items.length}</span>
                   </div>
-                  <span className={`fd-status-pill tone-${t.stage?.tone || 'neutral'}`}>
-                    {t.stage?.label || '等待追问'}
-                  </span>
-                  <ArrowUpRight size={13} className="fd-muted-icon" />
-                </button>
+                  <div className="fd-board-list">
+                    {grp.items.map((t) => (
+                      <button key={t.id} type="button" className="fd-board-row" onClick={() => onSelectThread(t.id)}>
+                        <span className={`fd-live-dot ${t.stage?.tone === 'neutral' ? 'tone-neutral' : 'tone-ok'}`} />
+                        <div className="fd-board-row-body">
+                          <div className="fd-board-row-title">{t.title || '新协作对话'}</div>
+                          <div className="fd-board-row-sub">
+                            <FolderGit2 size={11} />
+                            <span className="fd-board-row-tag">{t.worktreeName || grp.label}</span>
+                            <span className="tnum">· {Math.ceil((t.messageCount || 0) / 2)} 轮</span>
+                            {t.updatedAt ? <span>· {formatRelativeTime(t.updatedAt)}</span> : null}
+                          </div>
+                        </div>
+                        <span className={`fd-status-pill tone-${t.stage?.tone || 'neutral'}`}>
+                          {t.stage?.label || '等待追问'}
+                        </span>
+                        <ArrowUpRight size={13} className="fd-muted-icon" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           )}
@@ -177,14 +314,31 @@ export function OverviewView({
 
 export function ExecutionView({
   snap,
+  currentWorkspacePath = null,
+  initialFilter = 'all',
   onSelectThread
 }: {
   snap: SupervisorSnapshot
+  currentWorkspacePath?: string | null
+  initialFilter?: 'all' | 'person' | 'working' | 'idle'
   onSelectThread: (id: string) => void
 }) {
-  const [filter, setFilter] = useState<'all' | 'person' | 'working' | 'idle'>('all')
+  const [filter, setFilter] = useState<'all' | 'person' | 'working' | 'idle'>(initialFilter)
+  const [scope, setScope] = useState<'all' | 'project'>('all')
   const [query, setQuery] = useState('')
-  const threads: ThreadSummary[] = snap.threads || []
+  const allThreads: ThreadSummary[] = snap.threads || []
+  const curWsNorm = normalizePathKey(currentWorkspacePath || snap.focusedWorkspace?.path || '')
+  const curProjectLabel = curWsNorm ? deriveProjectLabel({ worktreePath: curWsNorm }) : ''
+
+  useEffect(() => {
+    setFilter(initialFilter)
+  }, [initialFilter])
+
+  const projectThreads = useMemo(
+    () => (curWsNorm ? allThreads.filter((t) => threadBelongsToProject(t, curWsNorm, curProjectLabel)) : allThreads),
+    [allThreads, curWsNorm, curProjectLabel]
+  )
+  const threads = scope === 'project' && curWsNorm ? projectThreads : allThreads
 
   const filtered = threads.filter((t) => {
     if (filter === 'person' && t.stage?.group !== 'person') return false
@@ -218,10 +372,28 @@ export function ExecutionView({
               </button>
             ))}
           </div>
+          {curWsNorm && (
+            <div className="fd-seg">
+              <button
+                type="button"
+                className={`fd-seg-btn${scope === 'all' ? ' is-active' : ''}`}
+                onClick={() => setScope('all')}
+              >
+                全部项目
+              </button>
+              <button
+                type="button"
+                className={`fd-seg-btn${scope === 'project' ? ' is-active' : ''}`}
+                onClick={() => setScope('project')}
+              >
+                仅 {curProjectLabel || '本项目'}
+              </button>
+            </div>
+          )}
           <input
             type="text"
             className="fd-input fd-exec-search"
-            placeholder="按标题或仓库筛选…"
+            placeholder="按标题、仓库或 ID 筛选…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -236,7 +408,7 @@ export function ExecutionView({
             {filtered.map((t) => (
               <button key={t.id} type="button" className="fd-board-row" onClick={() => onSelectThread(t.id)}>
                 <span
-                  className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : 'tone-ok'}`}
+                  className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : t.stage?.tone === 'neutral' ? 'tone-neutral' : 'tone-ok'}`}
                 />
                 <div className="fd-board-row-body">
                   <div className="fd-board-row-title">{t.title || '新协作对话'}</div>

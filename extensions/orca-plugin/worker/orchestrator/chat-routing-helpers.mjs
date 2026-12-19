@@ -949,7 +949,11 @@ export function resolveChatSlashPreflight({ text = '', roster = [] } = {}) {
  * combining async wakeup job facts (`_wakeupFact`) with settled turn delegations and
  * retaining head+tail excerpts (up to 1,400 chars) so long digest summaries are verified accurately.
  */
-export function buildGroundingExecutionFacts(assistantMsg, extractReadableFn = (s) => String(s || '')) {
+export function buildGroundingExecutionFacts(
+  assistantMsg,
+  extractReadableFn = (s) => String(s || ''),
+  { thread = null, maxPriorSiblings = 4 } = {}
+) {
   const out = []
   if (assistantMsg?._wakeupFact) out.push(assistantMsg._wakeupFact)
   for (const d of assistantMsg?.delegations || []) {
@@ -959,6 +963,9 @@ export function buildGroundingExecutionFacts(assistantMsg, extractReadableFn = (
       readable.length > 2600 ? `${readable.slice(0, 1700)}\n...\n${readable.slice(-880)}` : readable
     out.push({
       title: d.title || d.agentLabel || '步骤',
+      worker: d.agentLabel || d.agentId || '',
+      model: d.modelUsed || '',
+      elapsedSec: d.elapsedMs ? Math.round(Number(d.elapsedMs) / 1000) : null,
       status: d.status || 'done',
       exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
       error: d.error || null,
@@ -967,6 +974,37 @@ export function buildGroundingExecutionFacts(assistantMsg, extractReadableFn = (
         : [],
       outputTail: excerpt
     })
+  }
+  // For multi-track async wakeup synthesis, include up to 4 prior completed sibling facts from the
+  // same thread so Gate 3 does not falsely penalize cross-track progress summaries.
+  if (assistantMsg?.isAsyncWakeup && Array.isArray(thread?.messages) && maxPriorSiblings > 0) {
+    const currentJobId = assistantMsg.wakeupJobId || null
+    const siblings = []
+    for (let i = thread.messages.length - 1; i >= 0 && siblings.length < maxPriorSiblings; i -= 1) {
+      const m = thread.messages[i]
+      if (!m || m.id === assistantMsg.id || m.role !== 'assistant') continue
+      for (const d of [...(m.delegations || [])].reverse()) {
+        if (siblings.length >= maxPriorSiblings) break
+        if (!d || d.status === 'working') continue
+        if (currentJobId && d.jobId === currentJobId) continue
+        const readable = extractReadableFn(String(d.output || '')).trim()
+        siblings.push({
+          title: d.title || d.agentLabel || '前置任务',
+          worker: d.agentLabel || d.agentId || '',
+          model: d.modelUsed || '',
+          elapsedSec: d.elapsedMs ? Math.round(Number(d.elapsedMs) / 1000) : null,
+          status: d.status || 'done',
+          exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
+          error: d.error || null,
+          changedFiles: Array.isArray(d.changedFiles)
+            ? d.changedFiles.slice(0, 6).map((f) => `${f.status || 'M'}:${f.path || ''}`)
+            : [],
+          outputTail: readable.slice(0, 600),
+          isPriorSibling: true
+        })
+      }
+    }
+    for (const s of siblings.reverse()) out.push(s)
   }
   return out
 }

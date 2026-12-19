@@ -1216,6 +1216,11 @@ export async function evaluateResponseGrounding({
   }
   const compactFacts = executionFacts.slice(-8).map((f) => ({
     title: String(f.title || '').slice(0, 80),
+    ...(f.worker ? { worker: String(f.worker).slice(0, 48) } : {}),
+    ...(f.model ? { model: String(f.model).slice(0, 48) } : {}),
+    ...(f.elapsedSec !== undefined && f.elapsedSec !== null ? { elapsedSec: Number(f.elapsedSec) } : {}),
+    ...(f.mergeSummary ? { mergeSummary: String(f.mergeSummary).slice(0, 140) } : {}),
+    ...(f.isPriorSibling ? { isPriorSibling: true } : {}),
     status: String(f.status || ''),
     exitCode: f.exitCode ?? null,
     error: f.error ? String(f.error).slice(0, 220) : null,
