@@ -126,7 +126,7 @@ html.dark {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme="light"]):not(.light) {
     color-scheme: dark;
 
     --bg-canvas: #0B0C0E;

@@ -287,12 +287,8 @@ export default async function activate(orca) {
     const activeView = snap.views.find((v) => v.id === snap.activeViewId) || snap.views[0]
     const label = activeView ? activeView.name : '全部'
     const runBadge = snap.stats.runningAgents > 0 ? ` · ⚡${snap.stats.runningAgents}` : ''
-    const text = `视图: ${label} (${snap.stats.visible}/${snap.stats.nonArchived})${runBadge}`
-    const tone = snap.stats.runningAgents > 0
-      ? 'positive'
-      : snap.activeViewId !== 'all'
-        ? 'accent'
-        : 'neutral'
+    const text = `${label}${runBadge}`
+    const tone = snap.stats.runningAgents > 0 ? 'positive' : 'neutral'
     const tooltip = [
       `当前场景: ${label}`,
       `已显示 ${snap.stats.visible} 个 / 共 ${snap.stats.nonArchived} 个项目（隐藏 ${snap.stats.hidden}）`,

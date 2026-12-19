@@ -9,10 +9,10 @@ const sharedTokensPath = path.join(repoRoot, 'extensions', 'shared-ui', 'tokens.
 const sharedPrimitivesPath = path.join(repoRoot, 'extensions', 'shared-ui', 'primitives.css')
 
 const TARGETS = [
-  { name: 'orca-workspace-views/panel', dir: path.join(repoRoot, 'extensions', 'orca-workspace-views', 'panel'), sharedDesignSystem: false },
+  { name: 'orca-workspace-views/panel', dir: path.join(repoRoot, 'extensions', 'orca-workspace-views', 'panel'), sharedDesignSystem: true },
   { name: 'orca-plugin/panel', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'panel'), sharedDesignSystem: true },
   { name: 'orca-plugin/editor', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'editor'), sharedDesignSystem: true },
-  { name: 'orca-toolkit/panel', dir: path.join(repoRoot, 'extensions', 'orca-toolkit', 'panel'), sharedDesignSystem: false }
+  { name: 'orca-toolkit/panel', dir: path.join(repoRoot, 'extensions', 'orca-toolkit', 'panel'), sharedDesignSystem: true }
 ]
 
 const sharedCssBundle = `${fs.readFileSync(sharedTokensPath, 'utf8')}\n\n${fs.readFileSync(sharedPrimitivesPath, 'utf8')}`
