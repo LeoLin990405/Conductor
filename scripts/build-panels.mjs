@@ -5,17 +5,20 @@ import * as esbuild from 'esbuild'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..')
-const sharedTokensPath = path.join(repoRoot, 'extensions', 'orca-plugin', 'ui-shared', 'tokens.css')
+const sharedTokensPath = path.join(repoRoot, 'extensions', 'shared-ui', 'tokens.css')
+const sharedPrimitivesPath = path.join(repoRoot, 'extensions', 'shared-ui', 'primitives.css')
 
 const TARGETS = [
-  { name: 'orca-workspace-views/panel', dir: path.join(repoRoot, 'extensions', 'orca-workspace-views', 'panel'), sharedTokens: false },
-  { name: 'orca-plugin/panel', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'panel'), sharedTokens: true },
-  { name: 'orca-plugin/editor', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'editor'), sharedTokens: true },
-  { name: 'orca-toolkit/panel', dir: path.join(repoRoot, 'extensions', 'orca-toolkit', 'panel'), sharedTokens: false }
+  { name: 'orca-workspace-views/panel', dir: path.join(repoRoot, 'extensions', 'orca-workspace-views', 'panel'), sharedDesignSystem: false },
+  { name: 'orca-plugin/panel', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'panel'), sharedDesignSystem: true },
+  { name: 'orca-plugin/editor', dir: path.join(repoRoot, 'extensions', 'orca-plugin', 'editor'), sharedDesignSystem: true },
+  { name: 'orca-toolkit/panel', dir: path.join(repoRoot, 'extensions', 'orca-toolkit', 'panel'), sharedDesignSystem: false }
 ]
 
+const sharedCssBundle = `${fs.readFileSync(sharedTokensPath, 'utf8')}\n\n${fs.readFileSync(sharedPrimitivesPath, 'utf8')}`
+
 await Promise.all(
-  TARGETS.map(async ({ name, dir, sharedTokens }) => {
+  TARGETS.map(async ({ name, dir, sharedDesignSystem }) => {
     const distDir = path.join(dir, 'dist')
     fs.mkdirSync(distDir, { recursive: true })
     await esbuild.build({
@@ -31,7 +34,7 @@ await Promise.all(
       define: { 'process.env.NODE_ENV': '"production"' }
     })
     const ownCss = fs.readFileSync(path.join(dir, 'src', 'styles.css'), 'utf8')
-    const combinedCss = sharedTokens ? `${fs.readFileSync(sharedTokensPath, 'utf8')}\n\n${ownCss}` : ownCss
+    const combinedCss = sharedDesignSystem ? `${sharedCssBundle}\n\n${ownCss}` : ownCss
     fs.writeFileSync(path.join(distDir, 'styles.css'), combinedCss, 'utf8')
     const jsKB = (fs.statSync(path.join(distDir, 'app.js')).size / 1024).toFixed(1)
     const cssKB = (fs.statSync(path.join(distDir, 'styles.css')).size / 1024).toFixed(1)

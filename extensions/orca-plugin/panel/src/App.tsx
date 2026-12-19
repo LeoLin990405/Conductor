@@ -372,7 +372,7 @@ export default function App() {
                       >
                         <div className="sp-row-top">
                           <span
-                            className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : 'tone-ok'}`}
+                            className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : t.stage?.tone === 'neutral' ? 'tone-neutral' : 'tone-ok'}`}
                           />
                           <span className="sp-row-title">{t.title || '新协作对话'}</span>
                           <span className={`sp-chip ${t.running ? 'tone-accent' : t.stage?.group === 'person' ? 'tone-danger' : ''}`}>

@@ -259,9 +259,9 @@ export function TopBar({
                 <button type="button" className="fd-thread-trigger" title="切换或管理协作工单">
                   <span className="fd-thread-title">{activeThread?.title || '新协作对话'}</span>
                   {activeThread?.worktreeName && (
-                    <span className="fd-repo-tag">
+                    <span className="fd-repo-tag" title={activeThread.worktreeName}>
                       <FolderGit2 size={11} />
-                      <span>{activeThread.worktreeName}</span>
+                      <span className="fd-repo-tag-text">{activeThread.worktreeName}</span>
                     </span>
                   )}
                   <ChevronDown size={12} className="fd-muted-icon" />

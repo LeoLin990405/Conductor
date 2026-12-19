@@ -1,0 +1,247 @@
+/* ============================================================================
+   Quiet Instrument — Shared Design System Tokens (v1.0)
+   Linear × macOS Native · Neutral Zinc Surfaces · Signal Cobalt Accent
+   ============================================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces (Neutral Zinc · macOS Native Clarity) */
+  --bg-canvas: #FAFAFA;
+  --bg-surface: #FFFFFF;
+  --bg-recessed: #F4F4F5;
+  --bg-elevated: #FFFFFF;
+  --bg-code: #F4F4F5;
+  --bg-hover: rgba(9, 9, 11, 0.04);
+  --bg-active: rgba(9, 9, 11, 0.075);
+
+  /* Ink */
+  --ink-1: #09090B;
+  --ink-2: #52525B;
+  --ink-3: #8E8E93;
+
+  /* 1px Structural Hairlines */
+  --line-1: rgba(9, 9, 11, 0.08);
+  --line-2: rgba(9, 9, 11, 0.14);
+  --line-focus: rgba(37, 99, 235, 0.55);
+
+  /* Single Signature Brand Accent — Signal Cobalt */
+  --accent: #2563EB;
+  --accent-solid: #2563EB;
+  --accent-solid-hover: #1D4ED8;
+  --accent-on: #FFFFFF;
+  --accent-soft: rgba(37, 99, 235, 0.085);
+  --accent-border: rgba(37, 99, 235, 0.24);
+  --accent-ring: rgba(37, 99, 235, 0.14);
+
+  /* Semantic Status Signals (Strictly for state, never decoration) */
+  --ok: #15803D;
+  --ok-soft: rgba(21, 128, 61, 0.09);
+  --ok-border: rgba(21, 128, 61, 0.24);
+
+  --warn: #B45309;
+  --warn-soft: rgba(180, 83, 9, 0.09);
+  --warn-border: rgba(180, 83, 9, 0.26);
+
+  --danger: #DC2626;
+  --danger-soft: rgba(220, 38, 38, 0.085);
+  --danger-border: rgba(220, 38, 38, 0.26);
+
+  /* Chrome Geometry (Unified Across All 4 Plugins) */
+  --bar-h: 38px;
+  --tab-h: 34px;
+  --control-h: 26px;
+  --control-h-sm: 22px;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+
+  /* Elevation (Restrained — hairlines carry structure, shadows carry only floating layers) */
+  --shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.04);
+  --shadow-card: 0 1px 2px rgba(9, 9, 11, 0.04), 0 0 0 1px rgba(9, 9, 11, 0.02);
+  --shadow-pop: 0 12px 32px -4px rgba(9, 9, 11, 0.14), 0 2px 6px rgba(9, 9, 11, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --overlay-scrim: rgba(9, 9, 11, 0.28);
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+
+  /* Motion Physics (Emil Kowalski × Apple Fluid Interfaces) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --dur-press: 100ms;
+  --dur-fast: 140ms;
+  --dur-panel: 180ms;
+}
+
+:root[data-theme="dark"],
+html.dark {
+  color-scheme: dark;
+
+  --bg-canvas: #0B0C0E;
+  --bg-surface: #111316;
+  --bg-recessed: #181B20;
+  --bg-elevated: #1C1F26;
+  --bg-code: #0E1014;
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(255, 255, 255, 0.08);
+
+  --ink-1: #F4F4F5;
+  --ink-2: #A1A1AA;
+  --ink-3: #71717A;
+
+  --line-1: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+  --line-focus: rgba(59, 130, 246, 0.6);
+
+  --accent: #60A5FA;
+  --accent-solid: #2563EB;
+  --accent-solid-hover: #3B82F6;
+  --accent-on: #FFFFFF;
+  --accent-soft: rgba(59, 130, 246, 0.15);
+  --accent-border: rgba(59, 130, 246, 0.34);
+  --accent-ring: rgba(59, 130, 246, 0.22);
+
+  --ok: #34D399;
+  --ok-soft: rgba(52, 211, 153, 0.14);
+  --ok-border: rgba(52, 211, 153, 0.3);
+
+  --warn: #FBBF24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+  --warn-border: rgba(251, 191, 36, 0.32);
+
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --danger-border: rgba(248, 113, 113, 0.34);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.42);
+  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --overlay-scrim: rgba(0, 0, 0, 0.56);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --bg-canvas: #0B0C0E;
+    --bg-surface: #111316;
+    --bg-recessed: #181B20;
+    --bg-elevated: #1C1F26;
+    --bg-code: #0E1014;
+    --bg-hover: rgba(255, 255, 255, 0.045);
+    --bg-active: rgba(255, 255, 255, 0.08);
+
+    --ink-1: #F4F4F5;
+    --ink-2: #A1A1AA;
+    --ink-3: #71717A;
+
+    --line-1: rgba(255, 255, 255, 0.08);
+    --line-2: rgba(255, 255, 255, 0.14);
+    --line-focus: rgba(59, 130, 246, 0.6);
+
+    --accent: #60A5FA;
+    --accent-solid: #2563EB;
+    --accent-solid-hover: #3B82F6;
+    --accent-on: #FFFFFF;
+    --accent-soft: rgba(59, 130, 246, 0.15);
+    --accent-border: rgba(59, 130, 246, 0.34);
+    --accent-ring: rgba(59, 130, 246, 0.22);
+
+    --ok: #34D399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --ok-border: rgba(52, 211, 153, 0.3);
+
+    --warn: #FBBF24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --warn-border: rgba(251, 191, 36, 0.32);
+
+    --danger: #F87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+    --danger-border: rgba(248, 113, 113, 0.34);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36);
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.42);
+    --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --overlay-scrim: rgba(0, 0, 0, 0.56);
+  }
+}
+
+/* Base Reset & Optical Rendering */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  color: var(--ink-1);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scrollbars (Quiet translucent thumbs) */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-3);
+}
+
+/* Reduced Motion Respect */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
