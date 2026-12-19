@@ -795,12 +795,12 @@ export function ComposerDock({
             {isRunning && asyncMode && (
               <button
                 type="button"
-                className="fd-claude-stop-pill"
+                className="fd-claude-stop-icon-btn"
                 onClick={onCancelTurn}
                 title="停止当前主管推理回合"
+                aria-label="停止当前主管推理回合"
               >
-                <Square size={10} fill="currentColor" />
-                <span>停主管</span>
+                <Square size={11} fill="currentColor" />
               </button>
             )}
 

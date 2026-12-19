@@ -47,7 +47,8 @@ function renderInline(text: string): React.ReactNode[] {
   const out: React.ReactNode[] = []
   let rest = String(text || '')
   let key = 0
-  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+(?<!\s)\*|\[[^\]\n]+\]\([^)\n]+\))/
+  const re =
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+(?<!\s)\*|\[[^\]\n]+\]\([^)\n]+\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'")\]。，；：！？])/
   while (rest.length > 0) {
     const m = rest.match(re)
     if (!m || m.index === undefined) {
@@ -87,6 +88,12 @@ function renderInline(text: string): React.ReactNode[] {
       } else {
         out.push(tok)
       }
+    } else if (/^https?:\/\//i.test(tok)) {
+      out.push(
+        <a key={key++} className="md-link" href={tok} target="_blank" rel="noreferrer">
+          {tok}
+        </a>
+      )
     }
     rest = rest.slice(m.index + tok.length)
   }

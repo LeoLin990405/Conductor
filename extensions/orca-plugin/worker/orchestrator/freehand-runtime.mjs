@@ -489,15 +489,15 @@ function normalizeFreehandActionObject(obj) {
  * tool calls, JSON arrays of objects, and multiple fenced ```json blocks).
  */
 export function extractTopLevelJsonObjects(rawText) {
-  const cleaned = String(rawText || '').replace(/```(?:json)?/gi, ' ')
+  const src = String(rawText || '')
   const objects = []
   let depth = 0
   let inString = false
   let escape = false
   let start = -1
 
-  for (let i = 0; i < cleaned.length; i += 1) {
-    const ch = cleaned[i]
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i]
     if (inString) {
       if (escape) {
         escape = false
@@ -508,7 +508,7 @@ export function extractTopLevelJsonObjects(rawText) {
       }
       continue
     }
-    if (ch === '"') {
+    if (ch === '"' && depth > 0) {
       inString = true
       continue
     }
@@ -519,7 +519,7 @@ export function extractTopLevelJsonObjects(rawText) {
       if (depth > 0) {
         depth -= 1
         if (depth === 0 && start >= 0) {
-          const slice = cleaned.slice(start, i + 1)
+          const slice = src.slice(start, i + 1)
           try {
             const parsed = JSON.parse(slice)
             if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {

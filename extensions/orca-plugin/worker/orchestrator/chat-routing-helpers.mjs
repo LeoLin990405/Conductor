@@ -837,7 +837,7 @@ export async function callSupervisorBrain({
             ? reasoningAccum
                 .trim()
                 .split(/\r?\n/)
-                .map((l) => l.trim())
+                .map((l) => l.trim().replace(/^#{1,6}\s+/, '').replace(/[*`~_]+/g, ''))
                 .filter(Boolean)
                 .at(-1)
                 ?.slice(0, 96) || ''

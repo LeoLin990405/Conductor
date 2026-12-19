@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { healStreamingMarkdown } from '../editor/src/lib/stream-markdown.mjs'
-import { extractPartialReplyStream } from '../worker/orchestrator/freehand-runtime.mjs'
+import { extractPartialReplyStream, extractTopLevelJsonObjects, parseFreehandActions } from '../worker/orchestrator/freehand-runtime.mjs'
 import { callSupervisorBrain } from '../worker/orchestrator/chat-routing-helpers.mjs'
 
 test('v9.5 healStreamingMarkdown stabilizes partial inline bold/code/links and code fences without raw-token flash', () => {
@@ -108,4 +108,19 @@ test('v9.5 callSupervisorBrain flushes final SSE tail even when all chunks arriv
   assert.equal(last.phase, 'reply')
   assert.equal(last.content, '第一段，完整结尾。')
   assert.equal(last.force, true)
+})
+
+test('v9.5.1 extractTopLevelJsonObjects & parseFreehandActions preserve triple-backtick code fences inside reply content', () => {
+  const md = '## 简报\n\n```ts\nconst x = 1;\n```\n\n```json\n{"ok":true}\n```'
+  const fencedEnvelope = '```json\n' + JSON.stringify({ action: 'reply', content: md }) + '\n```'
+  const objs = extractTopLevelJsonObjects(fencedEnvelope)
+  assert.equal(objs.length, 1)
+  assert.equal(objs[0].content, md)
+
+  const actions = parseFreehandActions(fencedEnvelope)
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].action, 'reply')
+  assert.equal(actions[0].content, md)
+  assert.match(actions[0].content, /```ts\nconst x = 1;\n```/)
+  assert.match(actions[0].content, /```json\n\{"ok":true\}\n```/)
 })
