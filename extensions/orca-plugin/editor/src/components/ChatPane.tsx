@@ -67,6 +67,27 @@ interface ChatPaneProps {
   onToast: (msg: string) => void
 }
 
+function renderUserContentWithSlash(raw: string) {
+  const text = String(raw || '')
+  const m = text.match(/^((?:\/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,40}\s*){1,3})([\s\S]*)$/)
+  if (!m) return text
+  const tokens = m[1].trim().split(/\s+/).filter((t) => /^\/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,40}$/.test(t) && !/^\/[^/]+\//.test(t))
+  if (tokens.length === 0) return text
+  const rest = m[2] || ''
+  return (
+    <>
+      <span className="fd-user-slash-row">
+        {tokens.map((tok, i) => (
+          <span key={`${tok}-${i}`} className="fd-user-slash-pill mono">
+            {tok}
+          </span>
+        ))}
+      </span>
+      {rest ? ` ${rest}` : ''}
+    </>
+  )
+}
+
 function LiveClock({ startedAt, fallbackMs }: { startedAt?: number | null; fallbackMs?: number }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -722,7 +743,7 @@ export function ChatPane({
                 if (msg.role === 'user') {
                   return (
                     <article key={msg.id} data-msg-id={msg.id} className="fd-msg fd-msg--user">
-                      <div className="fd-user-bubble">{msg.content}</div>
+                      <div className="fd-user-bubble">{renderUserContentWithSlash(msg.content)}</div>
                     </article>
                   )
                 }
@@ -986,7 +1007,7 @@ export function ChatPane({
               {optimisticTurn && (!optimisticTurn.threadId || optimisticTurn.threadId === activeThread?.id) && (
                 <>
                   <article className="fd-msg fd-msg--user is-optimistic">
-                    <div className="fd-user-bubble">{optimisticTurn.text}</div>
+                    <div className="fd-user-bubble">{renderUserContentWithSlash(optimisticTurn.text)}</div>
                   </article>
                   <article className="fd-msg fd-msg--assistant is-optimistic">
                     <div className="fd-asst-head">

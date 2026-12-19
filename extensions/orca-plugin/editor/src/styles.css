@@ -1611,16 +1611,33 @@
   z-index: 40;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 4px;
+  gap: 4px;
+  padding: 6px;
   border-radius: var(--radius-md);
   border: 1px solid var(--line-2);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-pop), var(--shadow-specular);
-  max-height: 240px;
+  max-height: 310px;
   overflow-y: auto;
   transform-origin: bottom center;
   animation: qi-pop-in var(--dur-fast) var(--ease-out);
+}
+.fd-slash-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.fd-slash-group + .fd-slash-group {
+  border-top: 1px solid var(--line-1);
+  padding-top: 5px;
+  margin-top: 2px;
+}
+.fd-slash-group-head {
+  padding: 2px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink-3);
 }
 .fd-slash-item {
   display: flex;
@@ -1635,6 +1652,7 @@
   font-size: 12px;
   text-align: left;
   cursor: pointer;
+  transition: background-color 90ms ease;
 }
 .fd-slash-item:hover,
 .fd-slash-item.is-active {
@@ -1643,14 +1661,102 @@
 .fd-slash-cmd {
   font-weight: 600;
   color: var(--accent);
-  min-width: 78px;
+  min-width: 84px;
+  flex-shrink: 0;
 }
 .fd-slash-desc {
+  flex: 1;
+  min-width: 0;
   color: var(--ink-2);
   font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.fd-slash-vendor {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.fd-slash-btn {
+  padding: 0 7px;
+  gap: 3px;
+  font-weight: 600;
+}
+.fd-slash-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px 5px 12px;
+  border-bottom: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
+}
+.fd-slash-preview-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.fd-slash-preview-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.fd-slash-preview-pill.is-instant {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+.fd-slash-preview-note {
+  font-size: 11px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fd-slash-preview-clear {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.fd-slash-preview-clear:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+.fd-user-slash-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: baseline;
+}
+.fd-user-slash-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .fd-edd-card,

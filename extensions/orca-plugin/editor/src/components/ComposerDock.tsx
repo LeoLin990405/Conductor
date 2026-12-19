@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
 import {
   ArrowRight,
@@ -11,8 +11,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Square,
+  Terminal,
+  X,
   Zap
 } from 'lucide-react'
+import { callWorker } from '../../../ui-shared/ipc'
 import { SupervisorSnapshot } from '../lib/types'
 
 const CONFIRM_OPTIONS = [
@@ -49,17 +52,72 @@ const GATE_MODE_LABELS: Record<string, string> = {
   enforce: '拦截'
 }
 
-const SLASH_HINTS = [
-  { cmd: '/review', mode: '只读', desc: '跨厂代码审查与风险定位' },
-  { cmd: '/plan', mode: '只读', desc: '架构拆解与分步实施计划' },
-  { cmd: '/security', mode: '只读', desc: '权限、注入与密钥安全审计' },
-  { cmd: '/test', mode: '改码', desc: '运行或补全单测与回归验证' },
-  { cmd: '/fix', mode: '改码', desc: '定位根因并修复缺陷' },
-  { cmd: '/explain', mode: '只读', desc: '梳理模块调用链与数据流' },
-  { cmd: '/diff', mode: '只读', desc: '总结当前工作树改动与影响面' },
-  { cmd: '/status', mode: '只读', desc: '盘点仓库与后台任务状态' },
-  { cmd: '/compact', mode: '只读', desc: '压缩整理上下文与工作记忆' }
-] as const
+interface SlashCatalogItem {
+  cmd: string
+  category: 'freehand' | 'engineering' | 'local' | 'skill-hub'
+  modeLabel: string
+  desc: string
+  keywords?: string
+  vendorLabel?: string
+  composable?: boolean
+  instant?: boolean
+}
+
+const DEFAULT_SLASH_ITEMS: SlashCatalogItem[] = [
+  { cmd: '/goal', category: 'freehand', modeLabel: '编排', desc: '长程自动推进：解除唤醒上限、分阶段验证直至达成目标', keywords: 'goal 目标 自动推进 持续', vendorLabel: 'Freehand', composable: true },
+  { cmd: '/swarm', category: 'freehand', modeLabel: '并行', desc: '多厂蜂群并发：按子任务并发派发多路 Worker（改码自动隔离）', keywords: 'swarm 蜂群 并行 并发 多厂', vendorLabel: 'Freehand', composable: true },
+  { cmd: '/audit', category: 'freehand', modeLabel: '跨厂审查', desc: '双厂独立只读审计：同时派发两家不同厂商 Worker 交叉核查', keywords: 'audit 审计 复核 交叉', vendorLabel: 'Freehand', composable: true },
+  { cmd: '/skill', category: 'freehand', modeLabel: '技能召回', desc: '按需召回 Skill Hub / 本机技能规范注入当前任务上下文', keywords: 'skill 技能 动效 前端 设计 召回', vendorLabel: 'Skill Hub', composable: true },
+  { cmd: '/brief', category: 'freehand', modeLabel: '即时', desc: '即时生成当前仓库 Git 状态、改动与任务简报（0 Token）', keywords: 'brief 简报 git 状态', vendorLabel: '0 Token', instant: true },
+  { cmd: '/stop', category: 'freehand', modeLabel: '即时', desc: '立即停止当前主管回合与本对话全部后台 Worker', keywords: 'stop 停止 取消 中断', vendorLabel: '0 Token', instant: true },
+  { cmd: '/review', category: 'engineering', modeLabel: '只读', desc: '跨厂代码审查与风险定位', keywords: 'review 审查 评审 代码', vendorLabel: '跨厂' },
+  { cmd: '/plan', category: 'engineering', modeLabel: '只读', desc: '架构拆解与分步实施计划', keywords: 'plan 规划 方案 架构', vendorLabel: '跨厂' },
+  { cmd: '/security', category: 'engineering', modeLabel: '只读', desc: '权限、注入与密钥安全审计', keywords: 'security 安全 注入 密钥', vendorLabel: '跨厂' },
+  { cmd: '/test', category: 'engineering', modeLabel: '改码', desc: '运行或补全单测与回归验证', keywords: 'test 测试 单测 回归', vendorLabel: '跨厂' },
+  { cmd: '/fix', category: 'engineering', modeLabel: '改码', desc: '定位根因并做最小化缺陷修复', keywords: 'fix 修复 bug 排障', vendorLabel: '跨厂' },
+  { cmd: '/explain', category: 'engineering', modeLabel: '只读', desc: '梳理模块调用链与数据流', keywords: 'explain 解释 原理 调用链', vendorLabel: '跨厂' },
+  { cmd: '/diff', category: 'engineering', modeLabel: '只读', desc: '总结当前工作树改动与影响面', keywords: 'diff 变更 差异 改动', vendorLabel: '跨厂' },
+  { cmd: '/status', category: 'engineering', modeLabel: '即时', desc: '即时盘点仓库、后台任务与额度护栏（带参数则主管分析）', keywords: 'status 状态 进度 额度', vendorLabel: '即时 / 主管', instant: true },
+  { cmd: '/compact', category: 'engineering', modeLabel: '整理', desc: '压缩整理上下文与工作记忆', keywords: 'compact 压缩 记忆 清理', vendorLabel: '即时 / 主管', instant: true }
+]
+
+const CATEGORY_LABELS: Record<string, string> = {
+  freehand: 'Freehand 编排 · 即时命令',
+  engineering: '跨厂工程快捷派发',
+  local: '本机命令模板与技能',
+  'skill-hub': 'Skill Hub 冷仓技能（按需召回）'
+}
+
+/**
+ * Detect active slash query at start of input OR after composable leading slash prefixes
+ * (e.g. `/rev`, `/goal /sw`, `/安全`, `/`).
+ */
+function parseActiveSlashToken(draft: string): { prefix: string; query: string } | null {
+  const trimmed = draft.trimStart()
+  if (!trimmed.startsWith('/')) return null
+  // Match leading chain of completed `/cmd ` followed by an in-progress `/...` token at the end
+  const m = trimmed.match(/^((?:\/[a-zA-Z0-9._:-]+\s+){0,2})(\/[^\s]*)$/)
+  if (!m) return null
+  return { prefix: m[1] || '', query: m[2].toLowerCase() }
+}
+
+function extractLeadingSlashChain(draft: string, catalogByCmd: Map<string, SlashCatalogItem>): {
+  matched: SlashCatalogItem[]
+  rest: string
+} {
+  const matched: SlashCatalogItem[] = []
+  let cursor = draft.trimStart()
+  for (let i = 0; i < 3; i += 1) {
+    const m = cursor.match(/^(\/[a-zA-Z0-9._:-]+)(?:\s+([\s\S]*)|$)/)
+    if (!m) break
+    const hit = catalogByCmd.get(m[1].toLowerCase())
+    if (!hit) break
+    matched.push(hit)
+    cursor = (m[2] || '').trimStart()
+    if (!hit.composable) break
+  }
+  return { matched, rest: cursor }
+}
 
 interface ComposerDockProps {
   snap: SupervisorSnapshot
@@ -114,20 +172,101 @@ export function ComposerDock({
   const [strategyOpen, setStrategyOpen] = useState(false)
   const [slashIdx, setSlashIdx] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
+  const [slashForcedOpen, setSlashForcedOpen] = useState(false)
+  const [slashCatalog, setSlashCatalog] = useState<SlashCatalogItem[]>(DEFAULT_SLASH_ITEMS)
 
-  const trimmedDraft = draft.trimStart()
-  const slashQuery =
-    !slashDismissed && /^\/[a-z-]*$/i.test(trimmedDraft) ? trimmedDraft.toLowerCase() : null
-  const slashMatches = slashQuery ? SLASH_HINTS.filter((s) => s.cmd.startsWith(slashQuery)) : []
+  const activeThread = snap.activeThread
+
+  // Load live Freehand + 15-CLI + local templates + Skill Hub slash catalog
+  useEffect(() => {
+    let cancelled = false
+    callWorker(
+      'supervisor.slashCommands',
+      { threadId: activeThread?.id || null, worktreePath: activeThread?.worktreePath || '' },
+      6000
+    )
+      .then((res) => {
+        if (!cancelled && res?.ok && Array.isArray(res.commands) && res.commands.length > 0) {
+          setSlashCatalog(res.commands)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [activeThread?.id, activeThread?.worktreePath])
+
+  const catalogByCmd = useMemo(() => {
+    const map = new Map<string, SlashCatalogItem>()
+    for (const it of slashCatalog) map.set(it.cmd.toLowerCase(), it)
+    return map
+  }, [slashCatalog])
+
+  const activeToken = !slashDismissed ? parseActiveSlashToken(draft) : null
+  const slashMatches = useMemo(() => {
+    const q = activeToken ? activeToken.query : slashForcedOpen ? '/' : null
+    if (q === null) return []
+    const needle = q.slice(1).trim().toLowerCase()
+    if (!needle) {
+      // Show Freehand + engineering + top 6 local/skill-hub items cleanly
+      const core = slashCatalog.filter((it) => it.category === 'freehand' || it.category === 'engineering')
+      const extra = slashCatalog.filter((it) => it.category === 'local' || it.category === 'skill-hub').slice(0, 8)
+      return [...core, ...extra]
+    }
+    const prefixHits: SlashCatalogItem[] = []
+    const fuzzyHits: SlashCatalogItem[] = []
+    for (const it of slashCatalog) {
+      const cmdLow = it.cmd.toLowerCase()
+      if (cmdLow.startsWith(`/${needle}`)) {
+        prefixHits.push(it)
+      } else {
+        const hay = `${cmdLow} ${it.desc || ''} ${it.keywords || ''} ${it.vendorLabel || ''}`.toLowerCase()
+        if (hay.includes(needle)) fuzzyHits.push(it)
+      }
+    }
+    return [...prefixHits, ...fuzzyHits].slice(0, 18)
+  }, [activeToken, slashForcedOpen, slashCatalog])
+
+  const activeSlashChain = useMemo(() => extractLeadingSlashChain(draft, catalogByCmd), [draft, catalogByCmd])
 
   useEffect(() => {
     setSlashIdx(0)
-    if (!draft.trimStart().startsWith('/')) setSlashDismissed(false)
+    if (!draft.trimStart().startsWith('/')) {
+      setSlashDismissed(false)
+    }
   }, [draft])
 
-  const pickSlash = (cmd: string) => {
-    onDraftChange(`${cmd} `)
+  const pickSlash = (item: SlashCatalogItem) => {
+    const prefix = activeToken ? activeToken.prefix : ''
+    const nextDraft = activeToken
+      ? `${prefix}${item.cmd} `
+      : draft.trim()
+        ? `${item.cmd} ${draft.trimStart()}`
+        : `${item.cmd} `
+    onDraftChange(nextDraft)
     setSlashDismissed(true)
+    setSlashForcedOpen(false)
+    taRef.current?.focus()
+  }
+
+  const toggleSlashPaletteButton = () => {
+    if (showSlashMenu) {
+      setSlashForcedOpen(false)
+      setSlashDismissed(true)
+      return
+    }
+    setSlashDismissed(false)
+    setSlashForcedOpen(true)
+    if (!draft.trim()) {
+      onDraftChange('/')
+    }
+    taRef.current?.focus()
+  }
+
+  const clearSlashPrefix = () => {
+    onDraftChange(activeSlashChain.rest)
+    setSlashForcedOpen(false)
+    setSlashDismissed(false)
     taRef.current?.focus()
   }
 
@@ -147,19 +286,22 @@ export function ComposerDock({
         if (taRef.current && !taRef.current.disabled) {
           e.preventDefault()
           taRef.current.focus()
+          if (!taRef.current.value.trim()) {
+            setSlashDismissed(false)
+            onDraftChange('/')
+          }
         }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [onDraftChange])
 
   const activeJobs = snap.activeJobs || []
   const asyncMode = Boolean(snap.asyncWorkers)
   const autoContinue = snap.autoContinueOnWakeup !== false
   const lockComposer = isRunning && !asyncMode
   const showSlashMenu = !lockComposer && slashMatches.length > 0
-  const activeThread = snap.activeThread
   const isPinned = Boolean(activeThread?.worktreePath && (activeThread?.messages?.length || 0) > 0)
   const worktrees = snap.worktrees || []
   const hasWorktreeOption = worktree === 'active' || worktrees.some((w: any) => `id:${w.id}` === worktree)
@@ -186,6 +328,40 @@ export function ComposerDock({
     enforceCount > 0 ? ` · 护栏${enforceCount}` : ''
   }${asyncMode && !autoContinue ? ' · 仅汇报' : ''}`
   const strategyWarn = asyncMode && !autoContinue
+
+  const slashPreviewNote = useMemo(() => {
+    const items = activeSlashChain.matched
+    if (items.length === 0) return ''
+    if (items.length === 1 && items[0].instant && !activeSlashChain.rest) {
+      return '即时本机执行 · 0 Token · Enter 立即生效'
+    }
+    const parts: string[] = []
+    for (const it of items) {
+      if (it.cmd === '/goal') parts.push('自动推进不限轮')
+      else if (it.cmd === '/swarm') parts.push('多厂并发 Worktree 隔离')
+      else if (it.cmd === '/audit') parts.push('双厂独立只读审计')
+      else if (it.cmd === '/skill') parts.push('按需召回 Skill Hub')
+      else if (it.vendorLabel) parts.push(`${it.vendorLabel} · ${it.modeLabel}`)
+      else parts.push(it.modeLabel)
+    }
+    return parts.join(' · ')
+  }, [activeSlashChain])
+
+  // Group palette matches by category while preserving global keyboard index
+  const groupedSlashMatches = useMemo(() => {
+    const groups: { category: string; label: string; items: { item: SlashCatalogItem; flatIndex: number }[] }[] = []
+    const map = new Map<string, { category: string; label: string; items: { item: SlashCatalogItem; flatIndex: number }[] }>()
+    slashMatches.forEach((item, flatIndex) => {
+      let g = map.get(item.category)
+      if (!g) {
+        g = { category: item.category, label: CATEGORY_LABELS[item.category] || item.category, items: [] }
+        map.set(item.category, g)
+        groups.push(g)
+      }
+      g.items.push({ item, flatIndex })
+    })
+    return groups
+  }, [slashMatches])
 
   return (
     <div className="fd-composer-wrap">
@@ -215,26 +391,65 @@ export function ComposerDock({
 
       <div className={`fd-composer-box${lockComposer ? ' is-locked' : ''}`}>
         {showSlashMenu && (
-          <div className="fd-slash-menu" role="listbox" aria-label="斜杠命令补全">
-            {slashMatches.map((item, idx) => (
-              <button
-                key={item.cmd}
-                type="button"
-                role="option"
-                aria-selected={idx === slashIdx}
-                className={`fd-slash-item${idx === slashIdx ? ' is-active' : ''}`}
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  pickSlash(item.cmd)
-                }}
-              >
-                <span className="fd-slash-cmd mono">{item.cmd}</span>
-                <span className={`fd-chip-meta ${item.mode === '改码' ? 'tone-warn' : 'tone-accent'}`}>{item.mode}</span>
-                <span className="fd-slash-desc">{item.desc}</span>
-              </button>
+          <div className="fd-slash-menu" role="listbox" aria-label="Freehand 斜杠命令与技能补全">
+            {groupedSlashMatches.map((grp) => (
+              <div key={grp.category} className="fd-slash-group">
+                <div className="fd-slash-group-head">{grp.label}</div>
+                {grp.items.map(({ item, flatIndex }) => (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    role="option"
+                    aria-selected={flatIndex === slashIdx}
+                    className={`fd-slash-item${flatIndex === slashIdx ? ' is-active' : ''}`}
+                    onMouseEnter={() => setSlashIdx(flatIndex)}
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      pickSlash(item)
+                    }}
+                  >
+                    <span className="fd-slash-cmd mono">{item.cmd}</span>
+                    <span
+                      className={`fd-chip-meta ${
+                        item.modeLabel === '改码'
+                          ? 'tone-warn'
+                          : item.instant
+                            ? 'tone-ok'
+                            : 'tone-accent'
+                      }`}
+                    >
+                      {item.modeLabel}
+                    </span>
+                    <span className="fd-slash-desc">{item.desc}</span>
+                    {item.vendorLabel && <span className="fd-slash-vendor">{item.vendorLabel}</span>}
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
         )}
+
+        {activeSlashChain.matched.length > 0 && (
+          <div className="fd-slash-preview">
+            <div className="fd-slash-preview-left">
+              {activeSlashChain.matched.map((it) => (
+                <span key={it.cmd} className={`fd-slash-preview-pill mono${it.instant ? ' is-instant' : ''}`}>
+                  {it.cmd}
+                </span>
+              ))}
+              <span className="fd-slash-preview-note">{slashPreviewNote}</span>
+            </div>
+            <button
+              type="button"
+              className="fd-slash-preview-clear"
+              title="清除斜杠命令前缀"
+              onClick={clearSlashPrefix}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
+
         <textarea
           ref={taRef}
           className="fd-composer-input"
@@ -243,12 +458,15 @@ export function ComposerDock({
           value={draft}
           placeholder={
             lockComposer
-              ? '同步等待执行中，可点击右下角停止…'
+              ? '同步等待执行中，可输入 /stop 立即中断或点击右下角停止…'
               : activeJobs.length > 0
-                ? `后台有 ${activeJobs.length} 个任务并行推进中，可随时追问或输入 /review 等斜杠命令…（Enter 发送）`
-                : '下达任务、追问进度，或输入 /review /plan /security 快捷派发…（Enter 发送，Shift+Enter 换行）'
+                ? `后台有 ${activeJobs.length} 个任务并行推进中，可随时追问或输入 /status /stop /swarm…`
+                : '下达任务、追问进度，或输入 /goal /swarm /review /skill 快捷编排…（Enter 发送，Shift+Enter 换行）'
           }
-          onChange={(e) => onDraftChange(e.target.value)}
+          onChange={(e) => {
+            setSlashForcedOpen(false)
+            onDraftChange(e.target.value)
+          }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
             if (showSlashMenu) {
@@ -262,15 +480,31 @@ export function ComposerDock({
                 setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
                 return
               }
-              if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+              if (e.key === 'Tab') {
                 e.preventDefault()
                 const target = slashMatches[slashIdx] || slashMatches[0]
-                if (target) pickSlash(target.cmd)
+                if (target) pickSlash(target)
+                return
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                const target = slashMatches[slashIdx] || slashMatches[0]
+                const exactTyped = activeToken && target && activeToken.query === target.cmd.toLowerCase()
+                if (exactTyped && target.instant && !activeToken.prefix) {
+                  // Allow immediate Enter execution on exact standalone instant commands like /brief, /stop, /status
+                  e.preventDefault()
+                  setSlashDismissed(true)
+                  setSlashForcedOpen(false)
+                  if (!sending) onSend()
+                  return
+                }
+                e.preventDefault()
+                if (target) pickSlash(target)
                 return
               }
               if (e.key === 'Escape') {
                 e.preventDefault()
                 setSlashDismissed(true)
+                setSlashForcedOpen(false)
                 return
               }
             }
@@ -283,6 +517,16 @@ export function ComposerDock({
 
         <div className="fd-composer-bar">
           <div className="fd-composer-controls">
+            <button
+              type="button"
+              className={`fd-toggle-chip fd-slash-btn${showSlashMenu || activeSlashChain.matched.length > 0 ? ' is-active' : ''}`}
+              title="打开 Freehand 斜杠命令与技能面板（快捷键 /）"
+              onClick={toggleSlashPaletteButton}
+            >
+              <Terminal size={11} />
+              <span className="mono">/</span>
+            </button>
+
             <div className={`fd-control-chip${isPinned ? ' is-pinned' : ''}`} title={isPinned ? `已锁定到仓库工作树：${fallbackWorktreeLabel}（防项目漂移）` : '选择目标仓库工作树'}>
               {isPinned ? <Lock size={11} /> : <FolderGit2 size={11} />}
               <select

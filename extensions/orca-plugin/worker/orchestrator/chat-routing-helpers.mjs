@@ -34,7 +34,20 @@ import {
   resolveTargetWorktreeSelector
 } from './super-agent.mjs'
 
-export { diffChangedFiles, isWorkbenchArtifactPath, mergeChangedFileLists }
+import {
+  FREEHAND_ORCHESTRATE_COMMANDS,
+  discoverFreehandSlashCommands,
+  resolveFreehandSlashPreflight
+} from './freehand-slash.mjs'
+
+export {
+  FREEHAND_ORCHESTRATE_COMMANDS,
+  diffChangedFiles,
+  discoverFreehandSlashCommands,
+  isWorkbenchArtifactPath,
+  mergeChangedFileLists,
+  resolveFreehandSlashPreflight
+}
 
 const execFileAsync = promisify(execFile)
 
@@ -866,82 +879,13 @@ export async function callSupervisorBrain({
   throw lastErr || new Error('Supervisor brain unavailable')
 }
 
-const PURE_POSIX_PATH_RE = /^\/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+$/
-
 /**
- * Preflight user chat text for canonical engineering slash commands (`/review`, `/plan`,
- * `/security`, `/test`, `/explain`, `/diff`, `/fix`, `/status`, `/compact`).
- * - Leaves ordinary text, unknown slash tokens, and POSIX paths (`/tmp/a/b.log`) untouched (`active: false`).
- * - Fails closed on shell-injected slash commands (`active: true, ok: false`).
- * - Compiles a structured `[SLASH_DISPATCH ...]` directive for the Supervisor Brain using `cli-slash-adapter.mjs`.
+ * Preflight user chat text for Freehand orchestration modifiers (`/goal`, `/swarm`, `/audit`,
+ * `/skill`), instant local runtime commands (`/stop`, `/brief`, standalone `/status` & `/compact`),
+ * canonical 9 cross-vendor commands, and local markdown commands / Skill Hub templates.
  */
-export function resolveChatSlashPreflight({ text = '', roster = [] } = {}) {
-  const raw = String(text || '').trim()
-  if (!raw.startsWith('/')) return { active: false }
-  const firstTok = raw.split(/\s+/, 1)[0] || ''
-  if (PURE_POSIX_PATH_RE.test(firstTok)) return { active: false }
-
-  const parsed = parseSlashInput(raw)
-  if (parsed.rejectedReason === 'invalid_command_syntax') {
-    return {
-      active: true,
-      ok: false,
-      error: '非法斜杠命令语法：已拦截潜在命令注入，请使用受支持的斜杠命令（如 /review、/plan、/security）。'
-    }
-  }
-  if (!parsed.isSlash || !parsed.command || !SLASH_COMMAND_CATALOG[parsed.command]) {
-    return { active: false }
-  }
-
-  const picked = selectBestVendorForSlash({
-    slashCommand: parsed.command,
-    roster: Array.isArray(roster) ? roster : [],
-    headless: true
-  })
-  const dispatch =
-    picked?.dispatch ||
-    resolveVendorSlashDispatch({
-      agentId: picked?.agent?.id || 'claude',
-      vendor: picked?.agent?.vendor || 'anthropic',
-      slashCommand: parsed.command,
-      args: parsed.args || '',
-      headless: true
-    })
-  const agentId = picked?.agent?.id || dispatch?.agentId || 'auto'
-  const vendor = picked?.agent?.vendor || dispatch?.vendor || ''
-  const role = dispatch?.recommendedRole || SLASH_COMMAND_CATALOG[parsed.command].recommendedRole || 'research'
-  const execMode = dispatch?.recommendedExecMode || SLASH_COMMAND_CATALOG[parsed.command].recommendedExecMode || 'plan'
-  const mode = dispatch?.mode || 'prompt_emulated'
-
-  const directiveLines = [
-    `[SLASH_DISPATCH command=${parsed.command} mode=${mode} recommendedAgent=${agentId} recommendedRole=${role} recommendedExecMode=${execMode}]`,
-    dispatch?.promptDirective ? dispatch.promptDirective : null,
-    '',
-    `Original user request: ${raw}`
-  ].filter((x) => x !== null)
-
-  return {
-    active: true,
-    ok: true,
-    command: parsed.command,
-    args: parsed.args || '',
-    mode,
-    agentId,
-    vendor,
-    recommendedRole: role,
-    recommendedExecMode: execMode,
-    cliArgs: Array.isArray(dispatch?.cliArgs) ? dispatch.cliArgs : [],
-    brainPrompt: directiveLines.join('\n'),
-    eventPayload: {
-      command: parsed.command,
-      mode,
-      agentId,
-      vendor,
-      recommendedRole: role,
-      recommendedExecMode: execMode,
-      argsPreview: String(parsed.args || '').slice(0, 140)
-    }
-  }
+export function resolveChatSlashPreflight({ text = '', roster = [], cwd = '', homeDir = undefined, hubDir = undefined } = {}) {
+  return resolveFreehandSlashPreflight({ text, roster, cwd, homeDir, hubDir })
 }
 
 /**

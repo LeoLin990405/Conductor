@@ -1499,6 +1499,15 @@ export function createWorkerRuntime(orca, options = {}) {
     )
 
     trackDisposable(
+      orca.panels.handle('supervisor.slashCommands', async (input) =>
+        supervisorChat.listSlashCommands({
+          threadId: typeof input?.threadId === 'string' ? input.threadId : null,
+          worktreePath: typeof input?.worktreePath === 'string' ? input.worktreePath : ''
+        })
+      )
+    )
+
+    trackDisposable(
       orca.panels.handle('supervisor.resolveSlash', async (input) => {
         const rawText = typeof input?.text === 'string' ? input.text : ''
         const parsed = rawText

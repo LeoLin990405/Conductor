@@ -70,6 +70,7 @@ import {
   buildThreadsOverview,
   callSupervisorBrain as callSupervisorBrainHelper,
   detectVerifiedTestPass,
+  discoverFreehandSlashCommands,
   findUnansweredAttention,
   matchUserExplicitAgent,
   readGitChangedFiles,
@@ -3371,19 +3372,45 @@ export function createSupervisorChatManager({
         targetHost: validatedHost || getLocalHostId()
       })
     }
-    if (!isThreadAsyncEnabled(thread) && activeAborts.has(thread.id)) {
-      throw new Error('当前对话正在执行中，请等待完成或先点击「停止」')
-    }
-
     const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
-    // v8.4: Preflight canonical slash commands via cli-slash-adapter (fail-closed on shell injection)
-    const slashPlan = resolveChatSlashPreflight({ text: clean, roster: saSnap.roster || [] })
+    // Ensure legacy unpinned threads lock back to their original repository before resolving slash templates
+    syncThreadPinnedWorktree(thread, saSnap)
+    const preflightWt = resolveWorktreeInfo(worktreeSelector || thread.worktreeSelector, clean, saSnap, {
+      fallbackPath: thread.worktreePath,
+      fallbackName: thread.worktreeName
+    })
+
+    // v9.2: Freehand composable slash preflight (fail-closed on shell injection, instant local actions, /goal /swarm /audit /skill & local templates)
+    const slashPlan = resolveChatSlashPreflight({
+      text: clean,
+      roster: saSnap.roster || [],
+      cwd: preflightWt?.path || thread.worktreePath || ''
+    })
     if (slashPlan.active && !slashPlan.ok) {
       throw new Error(slashPlan.error || '非法斜杠命令')
     }
-    const brainUserText = slashPlan.active && slashPlan.ok ? slashPlan.brainPrompt : clean
-    // Ensure legacy unpinned threads lock back to their original repository before processing this turn
-    syncThreadPinnedWorktree(thread, saSnap)
+    if (slashPlan.instantAction !== 'stop' && !isThreadAsyncEnabled(thread) && activeAborts.has(thread.id)) {
+      throw new Error('当前对话正在执行中，请等待完成或先点击「停止」')
+    }
+    let brainUserText = slashPlan.active && slashPlan.ok ? slashPlan.brainPrompt : clean
+    if (slashPlan.active && slashPlan.ok && slashPlan.modifiers?.goal) {
+      thread.asyncWorkers = true
+      thread.autoContinueOnWakeup = true
+      thread.unlimitedAutoWakeups = true
+    }
+    if (slashPlan.active && slashPlan.ok && slashPlan.modifiers?.skill && effectiveSkillHubRecaller) {
+      try {
+        const recalled = await effectiveSkillHubRecaller(slashPlan.modifiers.skillQuery || clean, {
+          force: true,
+          limit: 3
+        })
+        if (recalled?.context) {
+          brainUserText = `${brainUserText}\n\n${recalled.context}`
+        }
+      } catch {
+        // non-fatal when Skill Hub unavailable
+      }
+    }
 
     const alreadyPinned = isConcreteWorktreeSelector(thread.worktreeSelector)
     const incomingConcrete = isConcreteWorktreeSelector(worktreeSelector)
@@ -3507,6 +3534,90 @@ export function createSupervisorChatManager({
     consecutiveWakeupsByThread.set(thread.id, 0)
     consecutiveFailedWakeupsByThread.set(thread.id, 0)
     threads = [thread, ...threads.filter((t) => t.id !== thread.id)]
+
+    // v9.2: Execute instant Freehand local commands (/stop, /brief, standalone /status, standalone /compact) at 0 LLM cost
+    if (slashPlan.active && slashPlan.ok && slashPlan.instantAction) {
+      const action = slashPlan.instantAction
+      let replyMd = ''
+      if (action === 'stop') {
+        const turnRes = cancelTurn(thread.id)
+        const jobsRes = cancelAllJobs(thread.id)
+        const stoppedJobs = Array.isArray(jobsRes?.cancelledIds) ? jobsRes.cancelledIds.length : 0
+        replyMd =
+          stoppedJobs > 0 || turnRes?.cancelled
+            ? `已立即停止本对话执行（取消主管回合：${turnRes?.cancelled ? '是' : '无运行中'}，停止后台 Worker：**${stoppedJobs}** 个）。`
+            : '当前对话没有正在运行的主管回合或后台 Worker。'
+      } else if (action === 'brief') {
+        const brief = worktreeInfo.path ? await Promise.resolve(workspaceBriefReader(worktreeInfo.path)).catch(() => '') : ''
+        const diff = worktreeInfo.path ? await Promise.resolve(diffStatReader(worktreeInfo.path)).catch(() => '') : ''
+        replyMd = [
+          `### 仓库即时简报 · \`${worktreeInfo.displayName || '当前工作区'}\``,
+          brief ? String(brief).trim() : '_暂无可读仓库摘要_',
+          diff ? `\n#### 未提交改动 (\`git diff --stat\`)\n\`\`\`\n${String(diff).trim().slice(0, 1800)}\n\`\`\`` : '\n工作树干净（无未提交 diff）。'
+        ].join('\n')
+      } else if (action === 'status') {
+        const liveJobs = Array.from(activeJobs.values()).filter((j) => j.threadId === thread.id && j.status === 'running')
+        const rosterReady = (saSnap.roster || []).filter((a) => a.available && !a.depleted)
+        const topVendors = [...rosterReady]
+          .sort((a, b) => Number(b.remainingPct ?? 65) - Number(a.remainingPct ?? 65))
+          .slice(0, 6)
+          .map((a) => `${a.label || a.id} ${a.remainingPct !== null && a.remainingPct !== undefined ? `${a.remainingPct}%` : '可用'}`)
+          .join(' · ')
+        const memStat = statThreadMemoryFile(thread.id, threadsBaseDir)
+        const pol = saSnap.policy || {}
+        const dh = pol.decisionHarness || {}
+        replyMd = [
+          `### Freehand 运行态盘点 · \`${worktreeInfo.displayName || '当前工作区'}\``,
+          `- **执行模式**：${isThreadAsyncEnabled(thread) ? '异步并行' : '同步直等'} · 自动推进：${thread.autoContinueOnWakeup === false ? '关闭' : thread.unlimitedAutoWakeups ? '不限轮次 (`/goal`)' : `上限 ${pol.maxConsecutiveAutoWakeups ?? 5} 轮`}`,
+          `- **后台并行 Worker**：${liveJobs.length > 0 ? `${liveJobs.length} 个运行中（${liveJobs.map((j) => j.title).slice(0, 4).join('、')}）` : '0 个运行中'}`,
+          `- **对话与记忆**：共 ${Math.ceil(thread.messages.length / 2)} 轮 · \`$SA_MEMORY_FILE\` ${memStat.bytes >= 1024 ? `${(memStat.bytes / 1024).toFixed(1)} KB` : `${memStat.bytes} B`}`,
+          `- **可用额度池 (${rosterReady.length}/${(saSnap.roster || []).filter((a) => a.available).length})**：${topVendors || '暂无可用厂商'}`,
+          `- **SystemOne 护栏**：资料=${dh.contextReadiness || 'shadow'} · 防护=${dh.guard || 'shadow'} · 核实=${dh.grounding || 'shadow'} · 记忆=${dh.memoryGate || 'shadow'}`
+        ].join('\n')
+      } else if (action === 'compact') {
+        let trimmedDelegations = 0
+        const keepRecent = 6
+        const cutoff = Math.max(0, thread.messages.length - keepRecent)
+        for (let i = 0; i < cutoff; i += 1) {
+          const msg = thread.messages[i]
+          if (msg?.role === 'assistant' && Array.isArray(msg.delegations)) {
+            for (const d of msg.delegations) {
+              if (d?.output && d.output.length > 480) {
+                d.output = `${d.output.slice(0, 420)}\n…[已由 /compact 压缩，完整日志保留在任务台]`
+                trimmedDelegations += 1
+              }
+            }
+          }
+        }
+        const memStat = statThreadMemoryFile(thread.id, threadsBaseDir)
+        replyMd = [
+          '### 上下文与工作记忆整理完成（`/compact`）',
+          `- 已压缩历史轮次中 **${trimmedDelegations}** 条冗长 Worker 中间输出（保留最近 ${keepRecent} 条完整上下文与全部最终结论）。`,
+          `- 持久记忆文件 \`$SA_MEMORY_FILE\` 当前大小：**${memStat.bytes >= 1024 ? `${(memStat.bytes / 1024).toFixed(1)} KB` : `${memStat.bytes} B`}**。`,
+          '- 如需按主题重写工作记忆，可输入 `/compact 重点保留 <主题>` 交由主管提炼。'
+        ].join('\n')
+      }
+
+      assistantMsg.status = 'done'
+      assistantMsg.content = replyMd
+      assistantMsg.finishedAt = Date.now()
+      recordThreadEvent(thread.id, {
+        turnId: assistantMsg.id,
+        worktreePath: worktreeInfo.path,
+        worktreeName: worktreeInfo.displayName,
+        type: 'slash.resolved',
+        payload: slashPlan.eventPayload
+      })
+      recordThreadEvent(thread.id, {
+        turnId: assistantMsg.id,
+        worktreePath: worktreeInfo.path,
+        worktreeName: worktreeInfo.displayName,
+        type: 'turn.finished',
+        payload: { status: 'done', instantAction: action, zeroToken: true }
+      })
+      persistAndNotify()
+      return { ok: true, threadId: thread.id, messageId: assistantMsg.id, instantAction: action, snapshot: getSnapshot(thread.id) }
+    }
 
     const startThisTurn = async () => {
       const ac = new AbortController()
@@ -4422,8 +4533,19 @@ export function createSupervisorChatManager({
     flushPersist()
   }
 
+  function listSlashCommands({ threadId = null, worktreePath = '' } = {}) {
+    const saSnap = superAgent?.getSnapshot?.() || { roster: [] }
+    const th = threadId ? threads.find((t) => t.id === threadId) : threads[0]
+    const cwd = String(worktreePath || th?.worktreePath || '').trim()
+    return {
+      ok: true,
+      commands: discoverFreehandSlashCommands({ cwd, roster: saSnap.roster || [] })
+    }
+  }
+
   return {
     getSnapshot,
+    listSlashCommands,
     makeNewThread,
     probeFleet,
     sendMessage,
