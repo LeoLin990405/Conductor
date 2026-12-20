@@ -1271,6 +1271,12 @@ export function backfillThreadEventsIfNeeded(thread, baseDir = DEFAULT_THREADS_B
       continue
     }
     if (m.role !== 'assistant') continue
+    // Skip a brand-new in-flight turn whose live `turn.started` event is about to be recorded;
+    // otherwise getSnapshot() during sendMessage() writes a duplicate `mode: 'backfill'` event.
+    if (m.status === 'thinking' && !m.finishedAt && (!Array.isArray(m.delegations) || m.delegations.length === 0)) {
+      pendingUser = null
+      continue
+    }
     const wtPath = normalizeFsPath(m.worktreePath) || null
     const wtName = String(m.worktreeName || '')
     const turnId = m.id || `turn_${seq + 1}`

@@ -867,7 +867,7 @@ const SA_WORKER_VALUE_FLAGS = new Set([
   '--cwd', '-C', '--timeout', '-t', '--idle-timeout', '--prompt-file', '-f',
   '--output-file', '-o'
 ])
-const SA_WORKER_BOOL_FLAGS = new Set(['--with-memory', '--list', '-l'])
+const SA_WORKER_BOOL_FLAGS = new Set(['--with-memory', '--list', '-l', '--help', '-h'])
 
 function stripShellTokenQuotes(tok) {
   const s = String(tok || '')
@@ -951,6 +951,18 @@ function scanSaWorkerLeadingTokens(raw) {
 }
 
 /**
+ * True when `command` is a pure metadata/help invocation of `sa-worker`
+ * (`--help`, `-h`, `--list`), which must run synchronously as a shell command
+ * rather than being routed through the Decision Model or launched as an async worker job.
+ */
+export function isSaWorkerMetaCommand(command) {
+  const raw = String(command || '').trim()
+  if (!/^\s*sa-worker(?:\s|$)/.test(raw)) return false
+  const { flags } = scanSaWorkerLeadingTokens(raw)
+  return flags.some(([k]) => k === '--list' || k === '--help' || k === '-h')
+}
+
+/**
  * Parse a `sa-worker ...` shell command into structured options + preserved prompt tail
  * so the Pre-Dispatch Confirmation Card can display and rewrite agent/model/mode/effort/context
  * safely without corrupting quoted prompts.
@@ -958,8 +970,8 @@ function scanSaWorkerLeadingTokens(raw) {
 export function parseSaWorkerCommandSpec(command) {
   const raw = String(command || '').trim()
   if (!/(?:^|[\s({]|&&|\|\||;)sa-worker(?:\s|$)/.test(raw)) return null
-  // Only rewrite simple standalone sa-worker invocations (skip compound pipelines/subshells)
-  if (/^\s*sa-worker\s+--list(?:\s|$)/.test(raw)) return null
+  // Only rewrite simple standalone sa-worker invocations (skip compound pipelines/subshells & meta/help flags)
+  if (isSaWorkerMetaCommand(raw)) return null
   if (!/^\s*sa-worker\s+/.test(raw)) return null
 
   const { flags, tailStart } = scanSaWorkerLeadingTokens(raw)
@@ -1120,13 +1132,23 @@ export function computeTicketStage(thread, { isRunning = false, runningJobCount 
   const awaitingAnswer = Boolean(pendingAttentionMsg)
 
   if (awaitingDispatch) {
+    const firstPending = Array.isArray(pendingDispatchMsg?.dispatchApproval?.items)
+      ? pendingDispatchMsg.dispatchApproval.items[0] || null
+      : null
+    const pendingAgentInfo = firstPending
+      ? {
+          activeAgentId: firstPending.agentId || agentInfo.activeAgentId,
+          activeAgentLabel: firstPending.agentLabel || firstPending.agentId || agentInfo.activeAgentLabel,
+          activeAgentVendor: firstPending.vendor || agentInfo.activeAgentVendor
+        }
+      : agentInfo
     return {
       code: 'needs_answer',
       group: 'person',
       label: '待确认配队',
       tone: 'danger',
       actionHint: '核对预选模型、思考强度与上下文后确认派发',
-      ...agentInfo
+      ...pendingAgentInfo
     }
   }
 
@@ -1541,7 +1563,8 @@ export function extractSaWorkerSemanticTitle(command) {
  */
 export function classifyBashStep(command, explicitLabel = '') {
   const cmd = String(command || '').trim()
-  const isWorker = /(?:^|[\s({]|&&|\|\||;|(?<![><&])&(?![>&]))sa-worker(?:\s|$)/.test(cmd)
+  const isWorkerMeta = isSaWorkerMetaCommand(cmd)
+  const isWorker = !isWorkerMeta && /(?:^|[\s({]|&&|\|\||;|(?<![><&])&(?![>&]))sa-worker(?:\s|$)/.test(cmd)
   const isFleet = /(?:^|[\s({]|&&|\|\||;|(?<![><&])&(?![>&]))sa-fleet(?:\s|$)/.test(cmd)
   const isMem = /(?:^|[\s({]|&&|\|\||;|(?<![><&])&(?![>&]))sa-mem(?:\s|$)/.test(cmd)
   if (isMem) {
@@ -1616,12 +1639,56 @@ export function classifyBashStep(command, explicitLabel = '') {
 }
 
 /**
+ * Neutralize unescaped backticks (`` `...` ``) and command substitutions (`$(...)`)
+ * inside the double-quoted prompt argument of a standalone `sa-worker ... "..."` command.
+ * Flags before the prompt (such as `--output-file "$SA_SCRATCH_DIR/out.md"`) are preserved verbatim.
+ */
+export function protectSaWorkerShellPrompt(command) {
+  const raw = String(command || '')
+  if (!/^\s*sa-worker\s+/.test(raw)) return raw
+  const { tailStart } = scanSaWorkerLeadingTokens(raw)
+  if (tailStart <= 0 || tailStart >= raw.length) return raw
+  const prefix = raw.slice(0, tailStart)
+  const tailRaw = raw.slice(tailStart)
+  const leadingWs = tailRaw.match(/^\s*/)?.[0] || ''
+  const trailingWs = tailRaw.match(/\s*$/)?.[0] || ''
+  const tail = tailRaw.trim()
+  if (!tail.startsWith('"') || !tail.endsWith('"') || tail.length < 2) return raw
+
+  const inner = tail.slice(1, -1)
+  let out = ''
+  let changed = false
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]
+    if (ch === '\\' && i + 1 < inner.length) {
+      out += ch + inner[i + 1]
+      i += 1
+      continue
+    }
+    if (ch === '`') {
+      out += '\\`'
+      changed = true
+      continue
+    }
+    if (ch === '$' && inner[i + 1] === '(') {
+      out += '\\$('
+      i += 1
+      changed = true
+      continue
+    }
+    out += ch
+  }
+  if (!changed) return raw
+  return `${prefix}${leadingWs}"${out}"${trailingWs}`
+}
+
+/**
  * Auto-repair a common LLM shell typo: a subshell command starting with `(` whose trailing `)`
- * was omitted at EOF (causing `/bin/sh: -c: line 1: syntax error: unexpected end of file`).
- * Leaves already-balanced commands and non-subshell commands untouched.
+ * was omitted at EOF (causing `/bin/sh: -c: line 1: syntax error: unexpected end of file`),
+ * and neutralize accidental backtick/`$(...)` command substitution inside `sa-worker` double-quoted prompts.
  */
 export function sanitizeFreehandShellCommand(command) {
-  const raw = String(command || '')
+  const raw = protectSaWorkerShellPrompt(String(command || ''))
   const trimmed = raw.trim()
   if (!trimmed.startsWith('(')) return raw
 

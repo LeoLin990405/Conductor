@@ -881,7 +881,7 @@ export function getSkillHubStatus({ hubDir = DEFAULT_SKILL_HUB_DIR, memfwBin = u
 }
 
 const DOMAIN_SIGNAL_RE =
-  /(?:前端|界面|ui|ux|动画|动效|css|tailwind|react|vue|svelte|组件|弹窗|抽屉|按钮|手感|排版|抖动|cls|layout|hover|popover|modal|drawer|toast|sonner|spring|gesture|手势|拖拽|截断|溢出|破坏测试|break[- ]?ui|apple|linear|vercel|design|审美|视觉|样式|面板|工作台|topbar|sidebar)/i
+  /(?:前端|界面|动画|动效|组件|弹窗|抽屉|按钮|手感|排版|抖动|手势|拖拽|截断|溢出|破坏测试|审美|视觉|样式|面板|工作台)|\b(?:ui|ux|css|tailwind|react|vue|svelte|cls|layout|hover|popover|modal|drawer|toast|sonner|spring|gesture|break[- ]?ui|apple|linear|vercel|design|topbar|sidebar)\b/i
 
 /**
  * Build a compact, high-precision on-demand skill injection block for Conductor Super-Agent

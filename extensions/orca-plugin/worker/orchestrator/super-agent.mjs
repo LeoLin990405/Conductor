@@ -1486,16 +1486,30 @@ export function buildFallbackPlan({
 export function parseReviewVerdict(text) {
   const raw = String(text || '').trim()
   if (!raw) return 'unknown'
-  const explicitReject = /\bVERDICT\s*[:：]\s*(CHANGES_REQUESTED|REQUEST_CHANGES|REJECT|REJECTED|FAIL|FAILED)\b/i
-  const explicitApprove = /\bVERDICT\s*[:：]\s*(APPROVE|APPROVED|LGTM|PASS|PASSED)\b/i
-  if (explicitReject.test(raw)) return 'changes_requested'
-  if (explicitApprove.test(raw)) return 'approved'
+  // Strip Markdown bold/code emphasis (* and `) while preserving underscores inside token names
+  // like REQUEST_CHANGES, CHANGES_REQUESTED, and APPROVE_WITH_NITS.
+  const normalized = raw.replace(/[*`]+/g, '')
 
-  // Secondary heuristic when agent omitted explicit VERDICT marker
-  if (/(changes\s+requested|request\s+changes|blocking\s+issue|not\s+approved|需回炉|未通过|存在阻塞|拒绝合并)/i.test(raw)) {
+  const explicitReject =
+    /(?:\bVERDICT|结论|终审结论|评审结论)\s*[:：\n\r\s]{1,6}(CHANGES_REQUESTED|REQUEST_CHANGES|REJECT|REJECTED|FAIL|FAILED)\b/i
+  const explicitApprove =
+    /(?:\bVERDICT|结论|终审结论|评审结论)\s*[:：\n\r\s]{1,6}(APPROVE_WITH_NITS|APPROVE|APPROVED|LGTM|PASS|PASSED)\b/i
+  if (explicitReject.test(normalized)) return 'changes_requested'
+  if (explicitApprove.test(normalized)) return 'approved'
+
+  // Standalone verdict tokens on their own line (e.g. `## 结论\n\nREQUEST_CHANGES`)
+  if (/^\s*(CHANGES_REQUESTED|REQUEST_CHANGES)\s*[。.,!！]?\s*$/im.test(normalized)) {
     return 'changes_requested'
   }
-  if (/(^|\s)(lgtm|approved)(\s|$|[.,!])|(复核通过|验收通过|审查通过|全部测试通过)/i.test(raw)) {
+  if (/^\s*(APPROVE_WITH_NITS|APPROVE|APPROVED|LGTM)\s*[。.,!！]?\s*$/im.test(normalized)) {
+    return 'approved'
+  }
+
+  // Secondary heuristic when agent omitted explicit VERDICT/结论 marker
+  if (/(changes[_ ]+requested|request[_ ]+changes|blocking\s+issue|not\s+approved|需回炉|未通过|存在阻塞|拒绝合并)/i.test(normalized)) {
+    return 'changes_requested'
+  }
+  if (/(^|\s)(lgtm|approve_with_nits|approved)(\s|$|[.,!。])|(复核通过|验收通过|审查通过|全部测试通过)/i.test(normalized)) {
     return 'approved'
   }
   return 'unknown'

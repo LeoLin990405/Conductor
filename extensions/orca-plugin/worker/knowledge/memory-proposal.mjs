@@ -438,11 +438,16 @@ export function detectTrajectoryEvolutionProposals({
     })
   }
 
+  const hasActiveAsyncDispatch = delegations.some((d) => d?.status === 'working' && d?.async)
+  const hasRealFailure = delegations.some((d) => d?.status === 'error' || d?.exitCode > 0)
   if (
     proposals.length < 2 &&
     domain &&
     assistantMsg?.groundingCheck &&
-    (assistantMsg.groundingCheck.revised || assistantMsg.groundingCheck.status === 'FAIL')
+    !hasActiveAsyncDispatch &&
+    (assistantMsg.groundingCheck.revised ||
+      (assistantMsg.groundingCheck.status === 'FAIL' &&
+        (assistantMsg.groundingCheck.mode === 'enforce' || hasRealFailure)))
   ) {
     const gc = assistantMsg.groundingCheck
     proposals.push({

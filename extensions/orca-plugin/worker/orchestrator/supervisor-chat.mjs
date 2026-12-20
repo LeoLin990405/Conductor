@@ -74,13 +74,16 @@ import {
   analyzeParallelBatchPlan,
   applyApprovedDispatchOverrides,
   buildGroundingExecutionFacts,
+  buildReadOnlyWakeupGuardLine,
   buildThreadSummary,
   buildThreadsOverview,
   callSupervisorBrain as callSupervisorBrainHelper,
   detectVerifiedTestPass,
   discoverFreehandSlashCommands,
+  emitWorkerProgressEvents,
   evaluateBatchDispatchActions,
   findUnansweredAttention,
+  formatAwaitingDispatchSummary,
   matchUserExplicitAgent,
   readGitChangedFiles,
   readGitCommittedChangedFiles,
@@ -980,6 +983,7 @@ export function createSupervisorChatManager({
             ? `[EVENT_ESCALATE kind=${eventMeta.kind || eventMeta.eventKind} retries=${eventMeta.retryCount}/${eventMeta.maxRetries}] Auto-retry limit reached. Ask the user via {"action":"ask",...} whether to retry with a specific agent or skip this stream.`
             : `[EVENT_AUTO_RECOVERY kind=${eventMeta.kind || eventMeta.eventKind} retry=${eventMeta.retryCount}/${eventMeta.maxRetries} excludeVendors=${(eventMeta.excludeVendors || []).join(',')}] Policy A: automatically re-dispatch this stream via \`sa-worker --agent auto --exclude-vendor ${p.vendor || 'stepfun'}\` (the old stalled job was already superseded). Reason: ${eventMeta.reason || eventMeta.emptyReason || 'stalled/empty exit'}`
           : null
+      const readOnlyGuardLine = buildReadOnlyWakeupGuardLine(liveThread, p, effectiveJobStatus)
       const wakeupPrompt = [
         `[ASYNC_JOB_EVENT kind=${eventMeta?.kind || eventMeta?.eventKind || 'job.completed'} jobId=${job.id} status=${effectiveJobStatus} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
         `Title: ${p.title || '后台任务'}`,
@@ -990,6 +994,7 @@ export function createSupervisorChatManager({
         p.logPath ? `Full log: ${p.logPath}` : null,
         p.error ? `Error: ${p.error}` : null,
         eventDirective,
+        readOnlyGuardLine,
         `Output excerpt:\n${readableExcerpt.slice(0, 2600)}`,
         '',
         'Instruction: A background worker event just woke you up. Summarize concisely in Chinese and act on the event (auto-retry with another vendor if instructed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}).'
@@ -2036,7 +2041,9 @@ export function createSupervisorChatManager({
           if (diffStat) assistantMsg.diffStat = diffStat
           assistantMsg.status = 'awaiting_answer'
           assistantMsg.intro = ''
-          assistantMsg.content = ''
+          const askQ = String(parsed.question || '').trim()
+          const askCtx = String(parsed.context || '').trim()
+          assistantMsg.content = askCtx ? `${askQ}\n\n${askCtx}` : askQ
           assistantMsg.attention = {
             question: parsed.question,
             options: Array.isArray(parsed.options) ? parsed.options : [],
@@ -2110,7 +2117,9 @@ export function createSupervisorChatManager({
           }
           const replyHarnessCfg = sanitizeDecisionHarnessConfig(mergedDecisionHarness)
           const executedFacts = buildGroundingExecutionFacts(assistantMsg, extractReadableOutput, { thread })
-          if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent) {
+          const turnDispatchedAsync = (assistantMsg.delegations || []).some((d) => d?.status === 'working' && d?.async)
+          const hasSettledWorkerFacts = executedFacts.some((f) => f && f.status !== 'dispatched_async')
+          if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent && !(turnDispatchedAsync && !hasSettledWorkerFacts)) {
             let groundingRes = await evaluateResponseGrounding({
               mode: replyHarnessCfg.grounding,
               policy: replyPolicy,
@@ -2609,6 +2618,9 @@ export function createSupervisorChatManager({
               })
 
               assistantMsg.status = 'awaiting_dispatch'
+              if (!String(assistantMsg.content || '').trim()) {
+                assistantMsg.content = formatAwaitingDispatchSummary(assistantMsg, approvalItems)
+              }
               assistantMsg.dispatchApproval = {
                 id: `disp_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
                 step,
@@ -2971,22 +2983,10 @@ export function createSupervisorChatManager({
                 },
                 onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, procCount, cpuSec, workerMeta }) => {
                   // Only stamp worker identity onto actual `sa-worker` pills — never let `shell cat step.log` hijack pill metadata
+                  const prevFailoverNote = pill.failoverNote || ''
                   const parsedWorkerMeta = meta.isWorker ? workerMeta || parseSaWorkerMetadata(tail) : null
-              const metaChanged = meta.isWorker ? applyWorkerMeta(parsedWorkerMeta) : false
-              if (metaChanged && parsedWorkerMeta?.modelSource) {
-                recordThreadEvent(thread.id, {
-                  turnId: assistantMsg.id,
-                  type: 'worker.runtime',
-                  payload: {
-                    pillKey: pill.key,
-                    agentId: pill.agentId || '',
-                    agentLabel: pill.agentLabel || pill.agentId || '',
-                    modelProvider: pill.modelProvider || null,
-                    modelUsed: pill.modelUsed || null,
-                    modelSource: pill.modelSource || null
-                  }
-                })
-              }
+                  const metaChanged = meta.isWorker ? applyWorkerMeta(parsedWorkerMeta) : false
+                  emitWorkerProgressEvents({ threadId: thread.id, turnId: assistantMsg.id, worktreeInfo, pill, prevFailoverNote, parsedWorkerMeta, metaChanged, recordThreadEvent })
                   if (tail) {
                     pill.progressTail = tail
                     const freshEvents = extractStructuredTraceEvents(tail, { maxEvents: 12 })

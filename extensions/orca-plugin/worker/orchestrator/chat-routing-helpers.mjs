@@ -95,8 +95,10 @@ export function analyzeParallelBatchPlan(batchEntries = []) {
       SCRATCH_ONLY_READONLY_RE.test(cmd) &&
       !REPO_WRITE_INTENT_RE.test(cmd)
 
+    const usesExternalWorktree =
+      /\/tmp\/[^\s"'`]+|git\s+(?:-C\s+\S+\s+)?worktree\s+add\b/i.test(cmd)
     if (!isReadOnlyRole) {
-      if (isScratchOnlyWriter) {
+      if (isScratchOnlyWriter || usesExternalWorktree) {
         scratchOnlyEntries.push(entry)
       } else {
         repoBuildEntries.push(entry)
@@ -923,6 +925,78 @@ export function resolveChatSlashPreflight({ text = '', roster = [], cwd = '', ho
  * combining async wakeup job facts (`_wakeupFact`) with settled turn delegations and
  * retaining head+tail excerpts (up to 1,400 chars) so long digest summaries are verified accurately.
  */
+export function buildReadOnlyWakeupGuardLine(thread, pill, effectiveJobStatus) {
+  if (effectiveJobStatus !== 'done') return null
+  const origUserPrompt =
+    (thread?.messages || []).find((m) => m?.role === 'user' && String(m.content || '').trim())?.content || ''
+  const isReadOnly =
+    pill?.execMode === 'plan' ||
+    pill?.role === 'review' ||
+    /(?:只读|禁止修改任何文件|禁止.*写操作|strict(?:ly)?\s+read[- ]?only|read[- ]?only\s+review)/i.test(
+      `${origUserPrompt.slice(0, 600)}\n${pill?.title || ''}`
+    )
+  return isReadOnly
+    ? 'Read-only / review constraint: This job ran in read-only/review mode. Summarize the full findings clearly for the user via {"action":"reply",...}. Do NOT auto-dispatch code-modifying --mode build workers without asking the user first via {"action":"ask",...}.'
+    : null
+}
+
+export function formatAwaitingDispatchSummary(assistantMsg, approvalItems = []) {
+  const titles = (approvalItems || []).map((it) => it.title || it.agentId || 'Worker').join('、')
+  const wakeupLead =
+    assistantMsg?.isAsyncWakeup && assistantMsg?.wakeupJobTitle
+      ? `后台任务「${assistantMsg.wakeupJobTitle}」已${assistantMsg.wakeupJobStatus === 'done' ? '完成' : '结束'}。`
+      : ''
+  return `${wakeupLead}已准备派发 **${titles}**，等待你确认配队后执行。`
+}
+
+export function emitWorkerProgressEvents({
+  threadId,
+  turnId,
+  worktreeInfo,
+  pill,
+  prevFailoverNote,
+  parsedWorkerMeta,
+  metaChanged,
+  recordThreadEvent
+}) {
+  if (!metaChanged) return
+  if (pill.failoverNote && pill.failoverNote !== prevFailoverNote) {
+    recordThreadEvent(threadId, {
+      turnId,
+      worktreePath: worktreeInfo?.path || null,
+      worktreeName: worktreeInfo?.displayName || '',
+      type: 'worker.failover',
+      payload: {
+        pillKey: pill.key,
+        agentId: pill.agentId || '',
+        agentLabel: pill.agentLabel || pill.agentId || '',
+        vendor: pill.vendor || null,
+        failoverNote: pill.failoverNote
+      }
+    })
+  }
+  const sig = parsedWorkerMeta?.modelSource
+    ? `${pill.agentId || ''}|${pill.modelProvider || ''}|${pill.modelUsed || ''}|${pill.modelSource || ''}`
+    : ''
+  if (sig && pill._lastRuntimeSig !== sig) {
+    pill._lastRuntimeSig = sig
+    recordThreadEvent(threadId, {
+      turnId,
+      worktreePath: worktreeInfo?.path || null,
+      worktreeName: worktreeInfo?.displayName || '',
+      type: 'worker.runtime',
+      payload: {
+        pillKey: pill.key,
+        agentId: pill.agentId || '',
+        agentLabel: pill.agentLabel || pill.agentId || '',
+        modelProvider: pill.modelProvider || null,
+        modelUsed: pill.modelUsed || null,
+        modelSource: pill.modelSource || null
+      }
+    })
+  }
+}
+
 export function buildGroundingExecutionFacts(
   assistantMsg,
   extractReadableFn = (s) => String(s || ''),
@@ -931,7 +1005,20 @@ export function buildGroundingExecutionFacts(
   const out = []
   if (assistantMsg?._wakeupFact) out.push(assistantMsg._wakeupFact)
   for (const d of assistantMsg?.delegations || []) {
-    if (!d || d.status === 'working') continue
+    if (!d) continue
+    if (d.status === 'working') {
+      if (d.async) {
+        out.push({
+          title: d.title || d.agentLabel || '后台任务',
+          worker: d.agentLabel || d.agentId || '',
+          model: d.modelUsed || '',
+          status: 'dispatched_async',
+          jobId: d.jobId || null,
+          note: 'Async background worker launched; execution in progress.'
+        })
+      }
+      continue
+    }
     const readable = extractReadableFn(String(d.output || ''))
     const excerpt =
       readable.length > 2600 ? `${readable.slice(0, 1700)}\n...\n${readable.slice(-880)}` : readable
