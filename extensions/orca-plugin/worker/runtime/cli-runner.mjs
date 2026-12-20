@@ -1463,7 +1463,13 @@ export function buildHeadlessCommandSpec(
       }
       args.push('--cwd', workDir)
       if (cleanEffort) {
-        const zcodeEffort = cleanEffort === 'xhigh' || cleanEffort === 'ultra' ? 'max' : cleanEffort
+        // zcode only supports `low | high | max` (rejects `medium`); map medium -> high cleanly.
+        const zcodeEffort =
+          cleanEffort === 'xhigh' || cleanEffort === 'ultra'
+            ? 'max'
+            : cleanEffort === 'medium'
+              ? 'high'
+              : cleanEffort
         args.push('--effort', zcodeEffort)
       }
       if (model) {

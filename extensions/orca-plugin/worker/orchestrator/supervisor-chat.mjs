@@ -2118,8 +2118,7 @@ export function createSupervisorChatManager({
           const replyHarnessCfg = sanitizeDecisionHarnessConfig(mergedDecisionHarness)
           const executedFacts = buildGroundingExecutionFacts(assistantMsg, extractReadableOutput, { thread })
           const turnDispatchedAsync = (assistantMsg.delegations || []).some((d) => d?.status === 'working' && d?.async)
-          const hasSettledWorkerFacts = executedFacts.some((f) => f && f.status !== 'dispatched_async')
-          if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent && !(turnDispatchedAsync && !hasSettledWorkerFacts)) {
+          if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent && !turnDispatchedAsync) {
             let groundingRes = await evaluateResponseGrounding({
               mode: replyHarnessCfg.grounding,
               policy: replyPolicy,

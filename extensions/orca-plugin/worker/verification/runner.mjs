@@ -167,17 +167,42 @@ export function runRedGreenDifferentialCheck({
         ? { name: `rg-${idx + 1}`, cmd: c, timeoutSec: 180, required: true }
         : { name: c.name || `rg-${idx + 1}`, cmd: c.cmd, timeoutSec: c.timeoutSec || 180, required: true }
     )
+    const buildWorktreePythonPath = (wtRoot) => {
+      const entries = []
+      const srcDir = path.join(wtRoot, 'src')
+      if (fs.existsSync(srcDir)) entries.push(srcDir)
+      const pkgRoot = path.join(wtRoot, 'packages')
+      if (fs.existsSync(pkgRoot)) {
+        for (const sub of ['.', 'adapters']) {
+          const scanDir = sub === '.' ? pkgRoot : path.join(pkgRoot, sub)
+          if (!fs.existsSync(scanDir)) continue
+          try {
+            for (const ent of fs.readdirSync(scanDir, { withFileTypes: true })) {
+              if (!ent.isDirectory()) continue
+              const candidate = path.join(scanDir, ent.name, 'src')
+              if (fs.existsSync(candidate)) entries.push(candidate)
+            }
+          } catch {
+            // ignore unreadable package dir
+          }
+        }
+      }
+      entries.push(wtRoot)
+      const prev = extraEnv?.PYTHONPATH || process.env.PYTHONPATH || ''
+      return prev ? `${entries.join(path.delimiter)}${path.delimiter}${prev}` : entries.join(path.delimiter)
+    }
+
     const baseRun = runDeterministicVerificationOracle({
       cwd: baseWt,
       commands: cmdSpecs,
       isolatedHome,
-      extraEnv
+      extraEnv: { ...(extraEnv || {}), PYTHONPATH: buildWorktreePythonPath(baseWt) }
     })
     const headRun = runDeterministicVerificationOracle({
       cwd: repoPath,
       commands: cmdSpecs,
       isolatedHome,
-      extraEnv
+      extraEnv: { ...(extraEnv || {}), PYTHONPATH: buildWorktreePythonPath(repoPath) }
     })
 
     const baseFailedAsExpected = baseRun.verdict === 'FAIL'
