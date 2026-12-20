@@ -28,6 +28,12 @@ import {
 import {
   CONTEXT_PRESETS,
   expandSlashCommandPrompt,
+  isAgentExcluded,
+  isAgentInVendorCooldown,
+  isQuotaExhaustionError,
+  normalizeExcludeVendorTokens,
+  readActiveVendorCooldowns,
+  recordVendorCooldown,
   resolveEffectiveModelLabel,
   resolveWorkerExecutionProfile,
   runHeadlessWorker
@@ -73,7 +79,18 @@ function parseArgs(argv) {
     else if (a === '--context') opts.context = argv[++i] || null
     else if (a === '--exclude-vendor' || a === '-x') {
       const v = argv[++i]
-      if (v) opts.excludeVendors.push(v)
+      if (v) {
+        for (const tok of String(v).split(/[,;\s]+/)) {
+          const clean = tok.trim().toLowerCase()
+          if (clean) opts.excludeVendors.push(clean)
+        }
+      }
+    } else if (a.startsWith('--exclude-vendor=')) {
+      const v = a.slice('--exclude-vendor='.length)
+      for (const tok of String(v).split(/[,;\s]+/)) {
+        const clean = tok.trim().toLowerCase()
+        if (clean) opts.excludeVendors.push(clean)
+      }
     } else if (a === '--cwd' || a === '-C') opts.cwd = argv[++i] || opts.cwd
     else if (a === '--timeout' || a === '-t') {
       const raw = String(argv[++i] || '').trim().toLowerCase()
@@ -100,12 +117,23 @@ async function loadLiveRoster() {
   const policyPath = process.env.SA_ROUTING_POLICY || ROUTING_POLICY_PATH
   const snapshotPath = process.env.SA_CODEXBAR_SNAPSHOT || CODEXBAR_SNAPSHOT_PATH
   const policy = loadRoutingPolicy(policyPath)
+  let policyDisabledVendors = Array.isArray(policy?.disabledVendors) ? policy.disabledVendors : []
+  if (policyDisabledVendors.length === 0 && policyPath && fs.existsSync(policyPath)) {
+    try {
+      const rawPolicy = JSON.parse(fs.readFileSync(policyPath, 'utf8'))
+      if (Array.isArray(rawPolicy?.disabledVendors)) {
+        policyDisabledVendors = rawPolicy.disabledVendors
+      }
+    } catch {
+      // ignore raw policy read failure
+    }
+  }
   const rosterJsonPath = process.env.SA_ROSTER_JSON
   if (rosterJsonPath && fs.existsSync(rosterJsonPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(rosterJsonPath, 'utf8'))
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return { roster: parsed, policy }
+        return { roster: parsed, policy, policyDisabledVendors }
       }
     } catch {
       // fall through to fresh read
@@ -113,7 +141,7 @@ async function loadLiveRoster() {
   }
   const localQwenReachable = await probeLocalQwenReachable()
   const { items } = buildQuotaAwareRoster({ snapshotPath, policy, localQwenReachable })
-  return { roster: items, policy }
+  return { roster: items, policy, policyDisabledVendors }
 }
 
 async function runDirectBridge(agent, prompt, timeoutMs, onProgress = null, parentSignal = null) {
@@ -203,15 +231,39 @@ async function main() {
   }
   process.on('SIGTERM', () => handleShutdownSignal('SIGTERM'))
   process.on('SIGINT', () => handleShutdownSignal('SIGINT'))
-  const { roster, policy } = await loadLiveRoster()
+  const { roster, policy, policyDisabledVendors } = await loadLiveRoster()
+  const envExcludeRaw = String(process.env.SA_EXCLUDE_VENDORS || '').trim()
+  const envDisabledRaw = String(process.env.SA_DISABLED_VENDORS || '').trim()
+  const baseExcludeTokens = [
+    ...opts.excludeVendors,
+    ...(envExcludeRaw ? envExcludeRaw.split(/[,;\s]+/) : []),
+    ...(envDisabledRaw ? envDisabledRaw.split(/[,;\s]+/) : []),
+    ...(Array.isArray(policyDisabledVendors) ? policyDisabledVendors : [])
+  ].filter(Boolean)
+  const hardExcludedSet = normalizeExcludeVendorTokens(baseExcludeTokens)
+
+  const filterEligibleRoster = (baseRoster, extraExcluded = [], activeCooldowns = null) => {
+    const combinedExcluded = normalizeExcludeVendorTokens([...baseExcludeTokens, ...extraExcluded])
+    const cooldowns = activeCooldowns || readActiveVendorCooldowns()
+    return baseRoster.filter(
+      (a) =>
+        a &&
+        a.available &&
+        !a.depleted &&
+        !isAgentExcluded(a, combinedExcluded) &&
+        !isAgentInVendorCooldown(a, cooldowns)
+    )
+  }
 
   if (opts.list) {
+    const listCooldowns = readActiveVendorCooldowns()
     const active = roster
-      .filter((a) => a.available)
+      .filter((a) => a.available && !isAgentExcluded(a, hardExcludedSet))
       .sort((a, b) => Number(b.remainingPct ?? 65) - Number(a.remainingPct ?? 65))
     for (const a of active) {
       const rem = a.remainingPct !== null && a.remainingPct !== undefined ? `${a.remainingPct}%` : 'ok'
-      const flags = [a.depleted ? 'DEPLETED' : 'ready', a.cloudOnly ? 'cloudOnly' : 'local'].join(',')
+      const stateFlag = a.depleted ? 'DEPLETED' : isAgentInVendorCooldown(a, listCooldowns) ? 'COOLDOWN' : 'ready'
+      const flags = [stateFlag, a.cloudOnly ? 'cloudOnly' : 'local'].join(',')
       console.log(`${a.id}\t${a.label}\tvendor=${a.vendor}\trem=${rem}\t${flags}\troles=${(a.roles || []).join('/')}`)
     }
     return
@@ -315,22 +367,36 @@ function emitWorkerMeta(line) {
   }
 }
 
+  const activeCooldowns = readActiveVendorCooldowns()
   const requestedAgent = opts.agent && opts.agent !== 'auto' ? resolveAgentByQuery(roster, opts.agent) : null
+  const requestedExcluded = requestedAgent ? isAgentExcluded(requestedAgent, hardExcludedSet) : false
+  const requestedCoolingDown = requestedAgent ? isAgentInVendorCooldown(requestedAgent, activeCooldowns) : false
   let chosen = requestedAgent
-  if (!chosen || !chosen.available || chosen.depleted) {
+  if (!chosen || !chosen.available || chosen.depleted || requestedExcluded || requestedCoolingDown) {
     if (opts.agent && opts.agent !== 'auto') {
-      const reason = !chosen ? '未匹配到该 Agent ID/别名' : !chosen.available ? '未启用' : '额度已触红线'
+      const reason = !chosen
+        ? '未匹配到该 Agent ID/别名'
+        : requestedExcluded
+          ? '已被 --exclude-vendor 或 disabledVendors 禁用'
+          : requestedCoolingDown
+            ? '额度冷却期中（近期已耗尽）'
+            : !chosen.available
+              ? '未启用'
+              : '额度已触红线'
       emitWorkerMeta(`[sa-worker] notice: requested agent "${opts.agent}" (${reason}), auto-routing via CodexBar`)
     }
-    chosen = pickBestAgent(roster, {
-      role: opts.role,
-      excludeVendors: opts.excludeVendors,
-      preferredIds: chosen ? [chosen.id] : [],
-      policy
-    })
+    const eligible = filterEligibleRoster(roster, [], activeCooldowns)
+    chosen = eligible.length > 0
+      ? pickBestAgent(eligible, {
+          role: opts.role,
+          excludeVendors: [...hardExcludedSet],
+          preferredIds: chosen && !requestedExcluded && !requestedCoolingDown ? [chosen.id] : [],
+          policy
+        })
+      : null
   }
-  if (!chosen) {
-    console.error('[sa-worker] error: no available worker agent in roster')
+  if (!chosen || isAgentExcluded(chosen, hardExcludedSet) || isAgentInVendorCooldown(chosen, activeCooldowns)) {
+    console.error('[sa-worker] error: no available eligible worker agent in roster')
     process.exit(1)
   }
 
@@ -383,7 +449,12 @@ function emitWorkerMeta(line) {
         context: profile.context,
         timeoutMs,
         // Parent runFreehandBash owns the OS CPU+file activity watchdog; keep headless-runner's stdout idle guard generous
-        idleTimeoutMs: idleSec > 0 ? Math.max(idleSec * 2, 600) * 1000 : 0,
+        // while still honoring an explicit `--idle-timeout` override.
+        idleTimeoutMs: opts.idleTimeoutSec !== null
+          ? opts.idleTimeoutSec * 1000
+          : idleSec > 0
+            ? Math.max(idleSec * 2, 600) * 1000
+            : 0,
         signal: workerAbort.signal,
         onProgress: ({ tail }) => {
           const line = String(tail || '')
@@ -412,23 +483,64 @@ function emitWorkerMeta(line) {
     return result
   }
 
-  let res = await runOnce(chosen, { isFailover: false })
-  const triedVendors = new Set([...opts.excludeVendors, chosen.vendor].filter(Boolean))
+  const maybeRecordQuotaCooldown = (agent, result) => {
+    if (!agent || result?.ok || result?.cancelled) return false
+    const errText = String(result?.error || '').trim()
+    const outTail = String(result?.output || '').slice(-400)
+    const combined = errText || outTail
+    if (!isQuotaExhaustionError(combined)) return false
+    const entry = recordVendorCooldown({
+      vendor: agent.vendor,
+      agentId: agent.id,
+      reason: (errText || outTail).replace(/\s+/g, ' ').trim().slice(0, 220)
+    })
+    if (entry) {
+      const mins = Math.max(1, Math.round((entry.expiresAt - entry.recordedAt) / 60000))
+      emitWorkerMeta(
+        `[sa-worker] cooldown: ${agent.id} (vendor=${agent.vendor}) marked depleted for ${mins}m (${entry.reason.slice(0, 110)})`
+      )
+    }
+    return true
+  }
+
+  const reroutedFromRequested = Boolean(requestedAgent && chosen && chosen.id !== requestedAgent.id)
+  let res = await runOnce(chosen, { isFailover: reroutedFromRequested })
+  if (!res.ok) maybeRecordQuotaCooldown(chosen, res)
+
+  const triedVendors = normalizeExcludeVendorTokens([...baseExcludeTokens, chosen.vendor, chosen.id])
   let lastAgent = chosen
   for (let hop = 0; !res.ok && !res.cancelled && !workerAbort.signal.aborted && hop < 2; hop += 1) {
-    const alt = pickBestAgent(roster, {
-      role: opts.role,
-      excludeVendors: [...triedVendors],
-      policy
-    })
-    if (!alt || alt.id === lastAgent.id || !alt.available || alt.depleted) break
-    triedVendors.add(alt.vendor)
+    // Re-read shared cooldown file on every hop so concurrent sa-worker processes immediately
+    // skip any vendor just marked depleted by a sibling worker.
+    const freshCooldowns = readActiveVendorCooldowns()
+    const eligibleAlts = filterEligibleRoster(roster, [...triedVendors], freshCooldowns)
+    const alt = eligibleAlts.length > 0
+      ? pickBestAgent(eligibleAlts, {
+          role: opts.role,
+          excludeVendors: [...triedVendors],
+          policy
+        })
+      : null
+    if (
+      !alt ||
+      alt.id === lastAgent.id ||
+      !alt.available ||
+      alt.depleted ||
+      isAgentExcluded(alt, triedVendors) ||
+      isAgentInVendorCooldown(alt, freshCooldowns)
+    ) {
+      break
+    }
+    for (const tok of normalizeExcludeVendorTokens([alt.vendor, alt.id])) {
+      triedVendors.add(tok)
+    }
     const cleanReason = String(res.error || 'failed').replace(/\s+/g, ' ').trim().slice(0, 110)
     emitWorkerMeta(
       `[sa-worker] failover: ${lastAgent.id} failed (${cleanReason}) -> ${alt.id} (${alt.label})`
     )
     lastAgent = alt
     res = await runOnce(alt, { isFailover: true })
+    if (!res.ok) maybeRecordQuotaCooldown(alt, res)
   }
 
   if (res.ok) {

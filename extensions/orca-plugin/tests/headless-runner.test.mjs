@@ -307,7 +307,11 @@ test('v4.8 resolveWorkerExecutionProfile & buildHeadlessCommandSpec translate mo
   assert.ok(codexPlan.args.includes('-m') && codexPlan.args.includes('gpt-6.3-astra'))
 
   const grokPlan = buildHeadlessCommandSpec({ orcaAgent: 'grok' }, { prompt: 'scan', cwd, mode: 'plan', effort: 'max' })
-  assert.ok(grokPlan.args.includes('--permission-mode') && grokPlan.args.includes('plan'))
+  assert.ok(grokPlan.args.includes('--always-approve'))
+  assert.ok(grokPlan.args.includes('--disallowed-tools') && grokPlan.args.includes('write,search_replace'))
+  assert.ok(grokPlan.args.includes('--no-plan'))
+  assert.ok(!grokPlan.args.includes('--permission-mode'))
+  assert.match(grokPlan.args[1], /只读规划模式/)
   assert.ok(grokPlan.args.includes('--output-format') && grokPlan.args.includes('stream-json'))
   assert.ok(grokPlan.args.includes('--reasoning-effort') && grokPlan.args.includes('xhigh'))
   assert.equal(grokPlan.streamProtocol, 'claude-stream-json')

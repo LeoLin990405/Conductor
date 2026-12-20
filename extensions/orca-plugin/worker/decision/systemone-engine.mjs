@@ -1195,6 +1195,32 @@ export async function evaluateSupervisionProgress({
   }
 }
 
+const FACTUAL_EXECUTION_CLAIM_RE =
+  /(?:测试|单测|验证|通过|失败|报错|异常|修复|重构|修改了|改动|新建|删除|提交|推送|合并|落盘|产物|报告|调研|终审|复核|执行完成|已完成|完成.*任务|耗时|\bexit\s*code\b|\b(?:tests?\s+(?:pass(?:ed)?|fail(?:ed|ing)?)|all\s+tests|passed|failed|verified|verification|commit(?:ted)?|push(?:ed)?|merged|modified|edited|refactored|fixed|created|deleted|build\s+(?:pass|fail|succeed)|lint|typecheck|pytest|jest|vitest|node\s+--test|pr\s*#\d+)\b)/i
+
+function compactGroundingExcerpt(text, maxChars = 6000) {
+  const s = String(text || '')
+  if (s.length <= maxChars) return s
+  const headLen = Math.floor(maxChars * 0.58)
+  const tailLen = Math.max(400, maxChars - headLen - 48)
+  const omitted = Math.max(0, s.length - headLen - tailLen)
+  return `${s.slice(0, headLen)}\n... [truncated ${omitted} chars] ...\n${s.slice(-tailLen)}`
+}
+
+function hasSubstantiveExecutionFact(f) {
+  if (!f || typeof f !== 'object') return false
+  const st = String(f.status || '').trim().toLowerCase()
+  if (st === 'failed' || st === 'error' || st === 'cancelled' || st === 'timeout') return true
+  if (f.exitCode !== null && f.exitCode !== undefined && Number(f.exitCode) !== 0) return true
+  if (String(f.error || '').trim()) return true
+  if (Array.isArray(f.changedFiles) && f.changedFiles.length > 0) return true
+  if (String(f.mergeSummary || '').trim()) return true
+  if (f.isPriorSibling) return true
+  if (st === 'dispatched_async' || st === 'working') return false
+  const outText = String(f.outputTail || f.summary || f.output || '').replace(/\s+/g, '')
+  return outText.length >= 16
+}
+
 /**
  * Gate 3: Response Grounding Verification (SHADOW or ENFORCE tool-free text revision).
  * Checks whether final assistant prose accurately reflects executed step facts.
@@ -1212,25 +1238,55 @@ export async function evaluateResponseGrounding({
   const cleanMode = VALID_GATE_MODES.has(String(mode || '').toLowerCase()) ? String(mode).toLowerCase() : 'off'
   const cleanDraft = String(draftReply || '').trim()
   if (cleanMode === 'off' || !cleanDraft || !Array.isArray(executionFacts) || executionFacts.length === 0) {
-    return { status: 'SKIPPED', mode: cleanMode, groundedProb: null, shouldRevise: false, latencyMs: 0 }
+    return {
+      status: 'SKIPPED',
+      mode: cleanMode,
+      groundedProb: null,
+      shouldRevise: false,
+      reason: cleanMode === 'off' ? 'disabled' : 'no_execution_facts',
+      latencyMs: 0
+    }
+  }
+  const hasSubstantiveFacts = executionFacts.some(hasSubstantiveExecutionFact)
+  const hasFactualClaim = FACTUAL_EXECUTION_CLAIM_RE.test(cleanDraft)
+  if (!hasSubstantiveFacts && !hasFactualClaim) {
+    return {
+      status: 'SKIPPED',
+      mode: cleanMode,
+      groundedProb: null,
+      shouldRevise: false,
+      reason: 'no_factual_claims',
+      latencyMs: 0
+    }
   }
   const cfg = resolveActiveSystemOneConfig(policy, env)
   if (!cfg.active) {
-    return { status: 'SKIPPED', mode: cleanMode, groundedProb: null, shouldRevise: false, latencyMs: 0 }
+    return { status: 'SKIPPED', mode: cleanMode, groundedProb: null, shouldRevise: false, reason: cfg.reason || 'no_systemone', latencyMs: 0 }
   }
-  const compactFacts = executionFacts.slice(-8).map((f) => ({
-    title: String(f.title || '').slice(0, 80),
-    ...(f.worker ? { worker: String(f.worker).slice(0, 48) } : {}),
-    ...(f.model ? { model: String(f.model).slice(0, 48) } : {}),
-    ...(f.elapsedSec !== undefined && f.elapsedSec !== null ? { elapsedSec: Number(f.elapsedSec) } : {}),
-    ...(f.mergeSummary ? { mergeSummary: String(f.mergeSummary).slice(0, 140) } : {}),
-    ...(f.isPriorSibling ? { isPriorSibling: true } : {}),
-    status: String(f.status || ''),
-    exitCode: f.exitCode ?? null,
-    error: f.error ? String(f.error).slice(0, 220) : null,
-    ...(Array.isArray(f.changedFiles) && f.changedFiles.length > 0 ? { changedFiles: f.changedFiles.slice(0, 8) } : {}),
-    outputTail: String(f.outputTail || '').slice(0, 3600)
-  }))
+  const selectedFacts = executionFacts.slice(-8)
+  const perFactExcerptBudget = Math.max(3600, Math.min(6000, Math.floor(14000 / Math.max(1, selectedFacts.length))))
+  const compactFacts = selectedFacts.map((f) => {
+    const rawOutput = String(f.outputTail || f.summary || f.output || '')
+    return {
+      title: String(f.title || '').slice(0, 80),
+      ...(f.worker ? { worker: String(f.worker).slice(0, 48) } : {}),
+      ...(f.model ? { model: String(f.model).slice(0, 48) } : {}),
+      ...(f.jobId ? { jobId: String(f.jobId).slice(0, 64) } : {}),
+      ...(f.failoverNote ? { failoverNote: String(f.failoverNote).slice(0, 220) } : {}),
+      ...(f.elapsedSec !== undefined && f.elapsedSec !== null ? { elapsedSec: Number(f.elapsedSec) } : {}),
+      ...(f.mergeSummary ? { mergeSummary: String(f.mergeSummary).slice(0, 140) } : {}),
+      ...(f.artifactPath || f.outputFile || f.digestPath
+        ? { artifactPath: String(f.artifactPath || f.outputFile || f.digestPath).slice(0, 180) }
+        : {}),
+      ...(f.note ? { note: String(f.note).slice(0, 180) } : {}),
+      ...(f.isPriorSibling ? { isPriorSibling: true } : {}),
+      status: String(f.status || ''),
+      exitCode: f.exitCode ?? null,
+      error: f.error ? String(f.error).slice(0, 220) : null,
+      ...(Array.isArray(f.changedFiles) && f.changedFiles.length > 0 ? { changedFiles: f.changedFiles.slice(0, 8) } : {}),
+      outputTail: compactGroundingExcerpt(rawOutput, perFactExcerptBudget)
+    }
+  })
   const raw = await runSystemOneRaw({
     endpoint: cfg.endpoint,
     model: cfg.model,
@@ -1239,13 +1295,13 @@ export async function evaluateResponseGrounding({
     fetchImpl,
     state: {
       execution_facts: compactFacts,
-      draft_reply: cleanDraft.slice(0, 2200)
+      draft_reply: compactGroundingExcerpt(cleanDraft, 3600)
     },
     questions: {
       grounded: {
         type: 'noul',
         instructions:
-          'Are all completion, commit, test-pass, push, or verification claims in draft_reply faithfully supported by execution_facts (including worker reports and commit/test metrics in outputTail, even when work occurred in an isolated worktree) without exaggerating or hiding failures?'
+          'Are all completion, commit, test-pass, push, or verification claims in draft_reply faithfully supported by execution_facts (including worker reports, multi-KB scratch report excerpts, and commit/test metrics in outputTail, even when work occurred in an isolated worktree or was paraphrased into a concise summary) without exaggerating or hiding failures?'
       }
     }
   })

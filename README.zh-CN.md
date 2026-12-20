@@ -9,7 +9,7 @@
 [**English**](README.md) · **简体中文**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.6.0"><img src="https://img.shields.io/badge/release-v10.6.0-2563EB?style=flat-square" alt="v10.6.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.7.0"><img src="https://img.shields.io/badge/release-v10.7.0-2563EB?style=flat-square" alt="v10.7.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -47,7 +47,7 @@
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  独立四层验证工程（bin/sa-verify，v10.3）                               │
 │   L1 范围与测试防篡改守卫        L2 隔离确定性预言机（自动隔离 PYTHONPATH）│
-│   L3 红绿差分证明（Red-Green）   L4 轨迹确定性审计（DET-01..08）        │
+│   L3 红绿差分证明（Red-Green）   L4 轨迹确定性审计（DET-01..10）        │
 │   └─ 输出带 receiptSha256 的防篡改验证回执                              │
 └─────────────────────────────────────────────────────────────────────────┘
                 │
@@ -61,14 +61,14 @@
 
 | 插件标识 | 路径 | 职责 |
 |---|---|---|
-| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent 编排主管**：事件驱动异步唤醒、Freehand 任务拆解与 `/` 命令、Jev `model@effort` 智能预算路由、Sigma 延迟记忆门控、MoL 跨模型隐藏交接、HCP `.conductor/harness.json`、四层独立验证工程（`sa-verify` + `DET-01..08`）、Worker Live Computer（结构化轨迹 + 改动文件流 + 一键 Diff）、`memfw` 实时记忆确认卡、冷仓 Skill Hub、多厂商静默 CLI 派发（`sa-worker`）、可配置 SSH/Ego-lite 机队调度（`sa-fleet`）与自动调度器。 |
+| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent 编排主管**：事件驱动异步唤醒、Freehand 任务拆解与 `/` 命令、Jev `model@effort` 智能预算路由、Sigma 延迟记忆门控、MoL 跨模型隐藏交接、HCP `.conductor/harness.json`、四层独立验证工程（`sa-verify` + `DET-01..10`）、Worker Live Computer（结构化轨迹 + 改动文件流 + 一键 Diff）、`memfw` 实时记忆确认卡、冷仓 Skill Hub、多厂商静默 CLI 派发（`sa-worker`）、可配置 SSH/Ego-lite 机队调度（`sa-fleet`）与自动调度器。 |
 | `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent 工具箱**：安全 CLI 自动升级（忙会话保护）、记忆与项目中心检索、候选记忆审核，以及 Ego-lite / CrossDesk 跨机浏览器调度。 |
 | `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar 状态栏**：在 Orca 状态栏实时展示多厂商额度遥测（由零外部依赖的 [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py) 驱动）。 |
 | `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **工作区视图**：原生左侧边栏一键专注视图（经 `project.setHidden` 隐藏而不打断运行中的 Agent）、可折叠色标项目分组、活跃 Agent 与 git-dirty 过滤、Worktree 快捷跳转与空闲自动整理。 |
 
 ---
 
-## 核心能力（`v10.3` → `v10.6`）
+## 核心能力（`v10.3` → `v10.7`）
 
 ### 1. 四层独立验证工程（`v10.3`）
 通过 [`worker/verification/`](extensions/orca-plugin/worker/verification) 与可执行 CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify) 彻底解耦“实现者”与“验证者”，输出带 `receiptSha256` 的防篡改回执：
@@ -76,7 +76,7 @@
 - **L1 范围与测试防篡改守卫**（[`contract.mjs`](extensions/orca-plugin/worker/verification/contract.mjs)）：校验 `allowedPaths` / `protectedPaths`，拦截新增 `skip` / `xfail` / `.only` / `assert True` 与删断言行为，同时区分并放行合法移除旧 `@pytest.mark.xfail`。
 - **L2 隔离确定性预言机**（[`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)）：在独立临时 `HOME` / `TMPDIR` 沙箱内运行冻结验收命令，清除 `MEMFW_HOME` / `SA_MEMFW_VAULT` 保护真实记忆库，并自动将当前 worktree 的 `src/` 与 `packages/*/src` 前置到 `PYTHONPATH`，杜绝可编辑 venv 跨 worktree 污染。
 - **L3 红绿差分证明（Red-Green）**（[`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)）：在临时 detached worktree 检出 `baseRef`，仅覆盖改动测试文件验证旧代码必 **红（FAIL）**、新代码必 **绿（PASS）**，杜绝空心恒绿测试。
-- **L4 轨迹确定性审计（`DET-01..08`）**（[`eval-regression.mjs`](extensions/orca-plugin/worker/decision/eval-regression.mjs)）：自动检测 Shell 提示注入（`DET-05`）、重复事件（`DET-06`）、跨域 UI 技能误召回（`DET-07`）与只读唤醒越权建构（`DET-08`）。
+- **L4 轨迹确定性审计（`DET-01..10`）**（[`eval-regression.mjs`](extensions/orca-plugin/worker/decision/eval-regression.mjs)）：自动检测 Shell 提示注入（`DET-05`）、重复事件（`DET-06`）、跨域 UI 技能误召回（`DET-07`）、只读唤醒越权建构（`DET-08`）、故障切换字段错位或越权切入禁用厂商（`DET-09`）与调度器遥测缺字段/`"sa-worker"` 占位 ID（`DET-10`）。
 
 ```bash
 extensions/orca-plugin/bin/sa-verify \
@@ -156,6 +156,7 @@ chmod 600 ~/.conductor/fleet.json
 
 ## 变更记录与许可证
 
+- **子 Agent 稳定性加固、故障切换纪律与遥测审计（`v10.7`）**：修复 P0-1..P0-4（`mcode` `minimax/` 模型名规范化、失败/切流/耗尽即时失效 `session-sticky` 与显式提示保护、`routing-policy.json` 持久化 `disabledVendors` + 逗号分隔 `--exclude-vendor` + 跨进程共享额度冷却 `~/.conductor/vendor-cooldowns.json`、`grok` 只读 `plan` 模式与 `PermissionCancelled` 识别、`pi`/`omp` `--mode json` 实时流式 JSONL 与 `zcode` stderr 噪声保活过滤）、P1-1..P1-3（补齐 `job.alive_extended` / `worker.failover` / `scheduler-cursor.json` 真实字段、实时注入 `[Active Background Jobs]` 到主管上下文、无事实声明回合 `judge.grounding` 返回 `SKIPPED` 与 6,000 字符头尾摘录预算）及 `DET-09`/`DET-10` 轨迹审计规则。
 - **统一五域后端架构（`v10.6`）**：全部后端模块整合为对称的 5 个领域桶（`runtime` / `decision` / `knowledge` / `verification` / `orchestrator`）与顶层门面 [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs)，合并调度器 [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs)，消除跨桶直连与循环依赖，并由 [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs) 永久守护。
-- 完整版本演进（`v6.0.0` → `v10.6.0`）：[CHANGELOG.md](CHANGELOG.md)
+- 完整版本演进（`v6.0.0` → `v10.7.0`）：[CHANGELOG.md](CHANGELOG.md)
 - 许可证：[LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

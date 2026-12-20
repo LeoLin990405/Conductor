@@ -668,6 +668,7 @@ export function evaluateJobLiveness({
   if (alive) {
     tracker.lastAliveAt = nowMs
     tracker.stallEmitted = false
+    p.lastAliveAt = nowMs
     p.activityState = 'active'
     p.idleMs = 0
     p.livenessLabel = hasSubagents ? `活跃 · ${procCount} 子进程` : '活性保活'
@@ -794,6 +795,23 @@ export function createEventDrivenScheduler({
   const retriesByStream = new Map() // `${threadId}::${streamKey}` -> { count, lastVendor, updatedAt }
   let stopped = false
 
+  function resolveRealJobAgentId(job) {
+    const candidates = [
+      job?.pill?.agentId,
+      job?.act?._resolvedAgent,
+      job?.agentId
+    ]
+    for (const c of candidates) {
+      const clean = String(c || '').trim()
+      if (clean && clean !== 'sa-worker' && clean !== 'auto') return clean
+    }
+    const cmdMatch = String(job?.act?.command || '').match(/(?:^|\s)(?:--agent|-a)\s+([a-zA-Z0-9._-]+)/)
+    if (cmdMatch?.[1] && cmdMatch[1].toLowerCase() !== 'auto' && cmdMatch[1].toLowerCase() !== 'sa-worker') {
+      return cmdMatch[1]
+    }
+    return ''
+  }
+
   function persistCursor(threadId) {
     if (!threadId || !threadsBaseDir) return
     if (typeof isThreadAlive === 'function' && !isThreadAlive(threadId)) return
@@ -802,12 +820,18 @@ export function createEventDrivenScheduler({
     const liveIds = []
     for (const j of activeJobs.values()) {
       if (j.threadId === threadId && j.status === 'running') {
+        const tr = trackers.get(j.id)
+        const realAgentId = resolveRealJobAgentId(j)
         liveIds.push({
           jobId: j.id,
+          pillKey: j.pillKey || j.pill?.key || '',
           streamKey: j.streamKey || '',
-          title: j.pill?.title || '',
-          agentId: j.pill?.agentId || '',
-          startedAt: j.startedAt
+          title: j.pill?.title || j.act?.label || '后台任务',
+          agentId: realAgentId,
+          vendor: j.pill?.vendor && j.pill.vendor !== 'multi' ? j.pill.vendor : '',
+          outputFile: j.pill?.outputFilePath || '',
+          startedAt: j.startedAt,
+          lastAliveAt: tr?.lastAliveAt || j.pill?.lastAliveAt || j.startedAt
         })
       }
     }
@@ -886,7 +910,12 @@ export function createEventDrivenScheduler({
 
     const now = Date.now()
     if (job.pill) {
+      const resolvedId = resolveRealJobAgentId(job)
+      if (resolvedId && (!job.pill.agentId || job.pill.agentId === 'sa-worker' || job.pill.agentId === 'auto')) {
+        job.pill.agentId = resolvedId
+      }
       job.pill.livenessLabel = '活性保活'
+      job.pill.lastAliveAt = now
     }
     trackers.set(job.id, {
       jobId: job.id,
@@ -1037,6 +1066,8 @@ export function createEventDrivenScheduler({
       })
       if (res.autoExtended) {
         anyChanged = true
+        const realAgentId = resolveRealJobAgentId(job)
+        const elapsedMs = Math.max(0, nowMs - Number(job.startedAt || nowMs))
         recordThreadEvent(job.threadId, {
           turnId: job.turnId,
           worktreePath: job.worktreeInfo?.path || null,
@@ -1044,11 +1075,16 @@ export function createEventDrivenScheduler({
           type: 'job.alive_extended',
           payload: {
             jobId: job.id,
-            title: job.pill?.title || '',
+            pillKey: job.pillKey || job.pill?.key || '',
+            agentId: realAgentId,
+            vendor: job.pill?.vendor && job.pill.vendor !== 'multi' ? job.pill.vendor : '',
+            title: job.pill?.title || job.act?.label || '后台任务',
+            elapsedMs,
             procCount: res.procCount,
             newMaxSec: job.pill?.maxSec || null
           }
         })
+        persistCursor(job.threadId)
       }
       if ((job.pill?.livenessLabel || '') !== prevLabel) anyChanged = true
 
@@ -1148,6 +1184,8 @@ export function createEventDrivenScheduler({
     supersedeMatchingJobs,
     handleJobSettled,
     handleThreadCancelled,
+    refreshCursor: persistCursor,
+    getJobLastAliveAt: (jobId) => trackers.get(jobId)?.lastAliveAt || null,
     tickLiveness,
     stop
   }

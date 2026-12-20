@@ -650,22 +650,116 @@ const STRICT_UI_SIGNAL_RE =
 const READONLY_THREAD_RE =
   /(?:严格只读|只读终审|只读复核|只读复验|禁止修改任何文件|禁止.*写操作|strict(?:ly)?\s+read[- ]?only)/i
 
+const AUDIT_AGENT_TO_VENDOR = Object.freeze({
+  claude: 'anthropic',
+  codex: 'openai',
+  grok: 'xai',
+  'glm-53': 'zhipu',
+  glm: 'zhipu',
+  'minimax-m3': 'minimax',
+  minimax: 'minimax',
+  'step-5': 'stepfun',
+  stepfun: 'stepfun',
+  'doubao-21': 'bytedance',
+  doubao: 'bytedance',
+  'kimi-k31': 'moonshot',
+  kimi: 'moonshot',
+  'qwen-code': 'alibaba',
+  qwen: 'alibaba',
+  dsh: 'deepseek',
+  deepseek: 'deepseek',
+  'mimo-code': 'xiaomi',
+  mimo: 'xiaomi',
+  cursor: 'cursor',
+  antigravity: 'google',
+  gemini: 'google',
+  'local-qwen': 'local'
+})
+
+const AUDIT_LABEL_TO_VENDOR_RULES = Object.freeze([
+  [/\bgrok\b|\bxai\b/i, 'xai'],
+  [/\bstep-?5\b|\bstepfun\b|阶跃/i, 'stepfun'],
+  [/\bcursor\b/i, 'cursor'],
+  [/\bdoubao\b|\bbytedance\b|豆包/i, 'bytedance'],
+  [/\bglm\b|\bzhipu\b|\bzcode\b|智谱/i, 'zhipu'],
+  [/\bminimax\b|\bmcode\b/i, 'minimax'],
+  [/\bclaude\b|\banthropic\b/i, 'anthropic'],
+  [/\bcodex\b|\bopenai\b/i, 'openai'],
+  [/\bantigravity\b|\bgemini\b|\bgoogle\b/i, 'google'],
+  [/\bkimi\b|\bmoonshot\b/i, 'moonshot'],
+  [/\bqwen\b|\balibaba\b/i, 'alibaba'],
+  [/\bdeepseek\b|\bdsh\b/i, 'deepseek'],
+  [/\bmimo\b|\bxiaomi\b/i, 'xiaomi']
+])
+
+function resolveAuditVendor(agentOrLabel) {
+  const clean = String(agentOrLabel || '').trim().toLowerCase()
+  if (!clean) return ''
+  if (AUDIT_AGENT_TO_VENDOR[clean]) return AUDIT_AGENT_TO_VENDOR[clean]
+  for (const [re, vendor] of AUDIT_LABEL_TO_VENDOR_RULES) {
+    if (re.test(clean)) return vendor
+  }
+  return ''
+}
+
+function extractExcludedVendorsFromCommand(cmd = '') {
+  const out = new Set()
+  const text = String(cmd || '')
+  const re = /--exclude-vendor(?:=|\s+)(?:'([^']+)'|"([^"]+)"|([^\s'"]+))/gi
+  for (const m of text.matchAll(re)) {
+    const raw = m[1] || m[2] || m[3] || ''
+    for (const part of raw.split(',')) {
+      const v = part.trim().toLowerCase()
+      if (v) out.add(v)
+    }
+  }
+  return out
+}
+
+function parseFailoverNoteParticipants(note = '') {
+  const text = String(note || '').trim()
+  const failedMatch = text.match(/^\s*([a-z0-9][a-z0-9._-]{0,39})\s+(?:failed|失败|error|timed?\s*out|超时)/i)
+  const failedAgentId = failedMatch ? failedMatch[1].trim().toLowerCase() : ''
+  const arrowIdx = Math.max(text.lastIndexOf('→'), text.lastIndexOf('->'))
+  const targetText = arrowIdx >= 0 ? text.slice(arrowIdx + (text[arrowIdx] === '→' ? 1 : 2)).trim() : ''
+  return { failedAgentId, targetText }
+}
+
 /**
- * Layer 4 · Zero-LLM Deterministic Trajectory Audit over a real `events.jsonl` stream (`DET-05`..`DET-08`).
+ * Layer 4 · Zero-LLM Deterministic Trajectory Audit over a real `events.jsonl` stream (`DET-05`..`DET-10`).
  *
  * Permanently guards Conductor's own RSI invariants:
  *   - DET-05 (`shell_prompt_injection`): `/bin/sh: ... command not found` inside `sa-worker` summaries
  *   - DET-06 (`duplicate_lifecycle_event`): duplicate `turn.started` per turnId or identical `worker.runtime`
  *   - DET-07 (`off_domain_skill_recall`): UI design skills recalled on pure backend prompts
  *   - DET-08 (`readonly_wakeup_escalation`): read-only thread async wakeup trying to dispatch `--mode build`
+ *   - DET-09 (`failover_violation_or_swap`): `worker.failover` with swapped `agentId` matching failed agent in `failoverNote`, or failing over into an excluded vendor
+ *   - DET-10 (`incomplete_scheduler_telemetry`): `job.alive_extended` missing `pillKey`/`agentId`, or `step.dispatched` / cursor recording `agentId: "sa-worker"`
  */
-export function auditThreadEvents(events = []) {
+export function auditThreadEvents(events = [], options = {}) {
   const list = Array.isArray(events) ? events : []
   const findings = []
   const turnStartSeen = new Map()
   const runtimeSigSeen = new Set()
   const turnUserText = new Map()
+  const turnExcludedVendors = new Map()
+  const pillExcludedVendors = new Map()
   let threadIsReadOnly = false
+
+  const recordExclusions = (turnId, pillKey, vendors) => {
+    if (!vendors || vendors.size === 0) return
+    if (turnId) {
+      if (!turnExcludedVendors.has(turnId)) turnExcludedVendors.set(turnId, new Set())
+      const tSet = turnExcludedVendors.get(turnId)
+      for (const v of vendors) tSet.add(v)
+      if (pillKey) {
+        const pk = `${turnId}|${pillKey}`
+        if (!pillExcludedVendors.has(pk)) pillExcludedVendors.set(pk, new Set())
+        const pSet = pillExcludedVendors.get(pk)
+        for (const v of vendors) pSet.add(v)
+      }
+    }
+  }
 
   for (const ev of list) {
     if (!ev || typeof ev !== 'object') continue
@@ -744,6 +838,16 @@ export function auditThreadEvents(events = []) {
     }
 
     if (type === 'judge.guard' || type === 'step.dispatched') {
+      const cmdStr = String(payload.commandPreview || payload.command || '')
+      const cmdExcluded = extractExcludedVendorsFromCommand(cmdStr)
+      if (Array.isArray(payload.excludeVendors)) {
+        for (const v of payload.excludeVendors) {
+          const clean = String(v || '').trim().toLowerCase()
+          if (clean) cmdExcluded.add(clean)
+        }
+      }
+      recordExclusions(turnId, String(payload.pillKey || ''), cmdExcluded)
+
       const turnMode = turnStartSeen.get(turnId)
       const isBuildWrite =
         String(payload.execMode || '').toLowerCase() === 'build' ||
@@ -760,6 +864,155 @@ export function auditThreadEvents(events = []) {
           message: `Read-only thread attempted to dispatch a mutating build worker during async_wakeup (${type}).`
         })
       }
+
+      if (type === 'step.dispatched' && String(payload.agentId || '').trim().toLowerCase() === 'sa-worker') {
+        findings.push({
+          ruleId: 'DET-10',
+          code: 'incomplete_scheduler_telemetry',
+          severity: 'medium',
+          seq,
+          turnId,
+          message: `step.dispatched (${payload.pillKey || 'step'}) recorded generic agentId "sa-worker" instead of resolved worker agentId.`
+        })
+      }
+    }
+
+    if (type === 'worker.failover') {
+      const agentId = String(payload.agentId || '').trim().toLowerCase()
+      const fromAgentId = String(payload.fromAgentId || '').trim().toLowerCase()
+      const note = String(payload.failoverNote || '')
+      const { failedAgentId, targetText } = parseFailoverNoteParticipants(note)
+      const effectiveFailedAgent = failedAgentId || fromAgentId
+
+      const isSwapped = Boolean(
+        agentId && ((failedAgentId && agentId === failedAgentId) || (fromAgentId && agentId === fromAgentId))
+      )
+      if (isSwapped) {
+        findings.push({
+          ruleId: 'DET-09',
+          code: 'failover_violation_or_swap',
+          severity: 'high',
+          seq,
+          turnId,
+          message: `worker.failover has swapped agentId "${agentId}" matching failed agent in failoverNote ("${note.slice(0, 120)}").`
+        })
+      }
+
+      // Also detect stale vendor field matching the failed agent's vendor instead of the failover target's vendor
+      const rawVendor = String(payload.nextVendor || payload.vendor || '').trim().toLowerCase()
+      const failedVendor = resolveAuditVendor(effectiveFailedAgent)
+      const targetAgentVendor = !isSwapped ? resolveAuditVendor(agentId) || resolveAuditVendor(targetText) : ''
+      if (rawVendor && failedVendor && targetAgentVendor && failedVendor !== targetAgentVendor && rawVendor === failedVendor) {
+        findings.push({
+          ruleId: 'DET-09',
+          code: 'failover_violation_or_swap',
+          severity: 'high',
+          seq,
+          turnId,
+          message: `worker.failover recorded stale vendor "${rawVendor}" from failed agent "${effectiveFailedAgent}" instead of target "${agentId}" (${targetAgentVendor}).`
+        })
+      }
+
+      const excluded = new Set([
+        ...(pillExcludedVendors.get(`${turnId}|${payload.pillKey || ''}`) || []),
+        ...(turnExcludedVendors.get(turnId) || [])
+      ])
+      if (Array.isArray(payload.excludeVendors)) {
+        for (const v of payload.excludeVendors) {
+          const clean = String(v || '').trim().toLowerCase()
+          if (clean) excluded.add(clean)
+        }
+      }
+      if (excluded.size > 0) {
+        const candidateTargetVendors = new Set()
+        const explicitNextVendor = String(payload.nextVendor || '').trim().toLowerCase()
+        if (explicitNextVendor) candidateTargetVendors.add(explicitNextVendor)
+        if (agentId && !isSwapped) {
+          const mappedAgentVendor = resolveAuditVendor(agentId)
+          if (mappedAgentVendor) candidateTargetVendors.add(mappedAgentVendor)
+        }
+        if (targetText) {
+          const mappedTargetVendor = resolveAuditVendor(targetText)
+          if (mappedTargetVendor) candidateTargetVendors.add(mappedTargetVendor)
+        }
+        if (candidateTargetVendors.size === 0 && payload.vendor && !isSwapped) {
+          const rawVendor = String(payload.vendor).trim().toLowerCase()
+          const failedVendor = resolveAuditVendor(effectiveFailedAgent)
+          if (rawVendor && rawVendor !== failedVendor) {
+            candidateTargetVendors.add(rawVendor)
+          }
+        }
+        const violatedVendors = [...candidateTargetVendors].filter((v) => excluded.has(v))
+        if (violatedVendors.length > 0) {
+          findings.push({
+            ruleId: 'DET-09',
+            code: 'failover_violation_or_swap',
+            severity: 'high',
+            seq,
+            turnId,
+            message: `worker.failover targeted excluded vendor(s) [${violatedVendors.join(', ')}] (agentId="${agentId || targetText}", excluded=[${[...excluded].join(', ')}]).`
+          })
+        }
+      }
+    }
+
+    if (type === 'job.alive_extended') {
+      const missing = []
+      const pillKey = String(payload.pillKey || '').trim()
+      const agentId = String(payload.agentId || '').trim()
+      const hasElapsed =
+        payload.elapsedMs !== undefined && payload.elapsedMs !== null && Number.isFinite(Number(payload.elapsedMs))
+      if (!pillKey) missing.push('pillKey')
+      if (!agentId) missing.push('agentId')
+      if (!hasElapsed) missing.push('elapsedMs')
+      if (missing.length > 0 || agentId.toLowerCase() === 'sa-worker') {
+        findings.push({
+          ruleId: 'DET-10',
+          code: 'incomplete_scheduler_telemetry',
+          severity: 'medium',
+          seq,
+          turnId,
+          message:
+            missing.length > 0
+              ? `job.alive_extended (${payload.jobId || 'unknown'}) is missing required telemetry field(s): ${missing.join(', ')}.`
+              : `job.alive_extended (${payload.jobId || 'unknown'}) recorded generic agentId "sa-worker" instead of resolved worker agentId.`
+        })
+      }
+    }
+
+    if (Array.isArray(payload.activeJobs)) {
+      for (const job of payload.activeJobs) {
+        if (!job || typeof job !== 'object') continue
+        if (String(job.agentId || '').trim().toLowerCase() === 'sa-worker') {
+          findings.push({
+            ruleId: 'DET-10',
+            code: 'incomplete_scheduler_telemetry',
+            severity: 'medium',
+            seq,
+            turnId,
+            message: `Scheduler activeJobs entry (${job.jobId || job.pillKey || 'job'}) recorded generic agentId "sa-worker".`
+          })
+        }
+      }
+    }
+  }
+
+  const cursorJobs = Array.isArray(options?.cursor)
+    ? options.cursor
+    : Array.isArray(options?.cursor?.activeJobs)
+      ? options.cursor.activeJobs
+      : []
+  for (const job of cursorJobs) {
+    if (!job || typeof job !== 'object') continue
+    if (String(job.agentId || '').trim().toLowerCase() === 'sa-worker') {
+      findings.push({
+        ruleId: 'DET-10',
+        code: 'incomplete_scheduler_telemetry',
+        severity: 'medium',
+        seq: null,
+        turnId: String(job.turnId || ''),
+        message: `scheduler-cursor activeJobs entry (${job.jobId || job.pillKey || 'job'}) recorded generic agentId "sa-worker".`
+      })
     }
   }
 
@@ -770,7 +1023,7 @@ export function auditThreadEvents(events = []) {
   }
 }
 
-export function auditThreadEventsFile(eventsPath) {
+export function auditThreadEventsFile(eventsPath, options = {}) {
   if (!eventsPath || !fs.existsSync(eventsPath)) {
     return { verdict: 'INCONCLUSIVE', eventCount: 0, findings: [], error: `Events file not found: ${eventsPath}` }
   }
@@ -786,7 +1039,18 @@ export function auditThreadEventsFile(eventsPath) {
         // skip malformed line
       }
     }
-    return auditThreadEvents(events)
+    let cursor = options?.cursor ?? null
+    if (!cursor) {
+      const siblingCursorPath = path.join(path.dirname(eventsPath), 'scheduler-cursor.json')
+      if (fs.existsSync(siblingCursorPath)) {
+        try {
+          cursor = JSON.parse(fs.readFileSync(siblingCursorPath, 'utf8'))
+        } catch {
+          cursor = null
+        }
+      }
+    }
+    return auditThreadEvents(events, { ...options, cursor })
   } catch (err) {
     return { verdict: 'INCONCLUSIVE', eventCount: 0, findings: [], error: String(err?.message || err) }
   }

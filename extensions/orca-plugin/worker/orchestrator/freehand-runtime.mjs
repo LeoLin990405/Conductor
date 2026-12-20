@@ -32,7 +32,7 @@ import {
   isLocalFleetHost,
   stripAnsi
 } from '../runtime/index.mjs'
-import { CODEXBAR_SNAPSHOT_PATH, ROUTING_POLICY_PATH } from './super-agent.mjs'
+import { CODEXBAR_SNAPSHOT_PATH, ROUTING_POLICY_PATH, SUPER_AGENT_ROSTER } from './super-agent.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PLUGIN_BIN_DIR = path.resolve(__dirname, '..', '..', 'bin')
@@ -214,6 +214,7 @@ export function buildFreehandSystemPrompt({
   memoryFile,
   scratchDir,
   roleBindings = null,
+  disabledVendors = null,
   targetHost = null
 }) {
   const localHostId = getLocalHostId()
@@ -223,6 +224,9 @@ export function buildFreehandSystemPrompt({
     roleBindings && typeof roleBindings === 'object'
       ? Object.entries(roleBindings).filter(([, agentId]) => typeof agentId === 'string' && agentId && agentId !== 'auto')
       : []
+  const disabledList = Array.isArray(disabledVendors)
+    ? disabledVendors.map((v) => String(v || '').trim()).filter(Boolean)
+    : []
   const cleanHost = String(targetHost || localHostId).trim().toLowerCase()
   const hostObj = fleetHosts.find((h) => h.id === cleanHost) || null
   const blockedNote = blockedHosts.length > 0 ? `, blocked: ${blockedHosts.join(',')}` : ''
@@ -258,10 +262,16 @@ export function buildFreehandSystemPrompt({
       `- Pinned role bindings (applied automatically by \`sa-worker --role <role>\`): ${pinnedEntries.map(([r, a]) => `${r}=${a}`).join(', ')}`
     )
   }
+  if (disabledList.length > 0) {
+    lines.push(
+      `- Disabled vendors (policy-enforced across routing & failover): ${disabledList.join(', ')}`
+    )
+  }
   lines.push(
     '',
     'Rules (enforced at runtime):',
     '- NEVER run `git`/`ls`/`cat`/`rg`/`grep`/edits on repo files yourself (blocked). Only read `$SA_MEMORY_FILE`/`$SA_SCRATCH_DIR`; delegate repo work via `sa-worker`.',
+    '- NEVER run `ps`/`date`/`for` to poll running workers; live job status is automatically injected in `[Active Background Jobs]`.',
     '- Verify unfamiliar frameworks via fast `research` worker before asking.',
     '- After `implement` edits, run cross-vendor `--role review --exclude-vendor <coder-vendor>` before replying.',
     '- Name workers by real model/brand (e.g. `MiniMax-M4`, `豆包 2.2`, `GLM-5.3`), not legacy IDs (`minimax-m3`, `doubao-21`).',
@@ -390,6 +400,66 @@ export function formatMeter({
     .join(', ')
 
   return `[METER] step=${step}/${maxSteps} | elapsed=${sec}s | ctx=${ctxK} chars | memory=${memStr} (${memoryLines}L)${quotaItems ? ` | quotas: ${quotaItems}` : ''}`
+}
+
+/**
+ * Format a compact real-time `[Active Background Jobs]` block for Brain turn context
+ * (both `new` turns and `async_wakeup` turns) so Brain always knows which background jobs
+ * are alive, their elapsed/last-alive times, real `agentId`, and `outputFile`, preventing
+ * blocked `ps`/`date`/`for` polling or false failure claims.
+ */
+export function formatActiveBackgroundJobsBlock(jobs = [], { nowMs = Date.now(), excludeJobId = null } = {}) {
+  const list = (Array.isArray(jobs) ? jobs : []).filter((j) => {
+    if (!j) return false
+    const id = j.id || j.jobId
+    if (excludeJobId && id === excludeJobId) return false
+    const status = String(j.status || 'running').toLowerCase()
+    return status === 'running' || status === 'working'
+  })
+  if (list.length === 0) return ''
+
+  const resolveAgentId = (j) => {
+    const candidates = [
+      j.pill?.agentId,
+      j.act?._resolvedAgent,
+      j.agentId
+    ]
+    for (const c of candidates) {
+      const clean = String(c || '').trim()
+      if (clean && clean !== 'sa-worker' && clean !== 'auto') return clean
+    }
+    const cmdMatch = String(j.act?.command || '').match(/(?:^|\s)(?:--agent|-a)\s+([a-zA-Z0-9._-]+)/)
+    if (cmdMatch?.[1] && cmdMatch[1].toLowerCase() !== 'auto') return cmdMatch[1]
+    return String(j.pill?.agentId || j.agentId || 'worker').trim()
+  }
+
+  const lines = list.map((j) => {
+    const p = j.pill || {}
+    const jobId = j.id || j.jobId || 'unknown'
+    const title = String(p.title || j.title || j.act?.label || '后台任务').replace(/\s+/g, ' ').trim()
+    const agentId = resolveAgentId(j)
+    const startedAt = Number(j.startedAt || p.startedAt || nowMs)
+    const elapsedSec =
+      typeof j.elapsedSec === 'number' && Number.isFinite(j.elapsedSec)
+        ? Math.max(0, Math.round(j.elapsedSec))
+        : Math.max(0, Math.round((nowMs - startedAt) / 1000))
+    const lastAliveAt = Number(p.lastAliveAt || j.lastAliveAt || 0)
+    const lastAliveSec =
+      typeof j.lastAliveSec === 'number' && Number.isFinite(j.lastAliveSec)
+        ? Math.max(0, Math.round(j.lastAliveSec))
+        : lastAliveAt > 0
+          ? Math.max(0, Math.round((nowMs - lastAliveAt) / 1000))
+          : Math.max(0, Math.round(Number(p.idleMs ?? j.idleMs ?? 0) / 1000))
+    const outputFile = String(p.outputFilePath || j.outputFilePath || j.outputFile || '').trim() || 'none'
+    const procCount = Number(p.procCount ?? j.procCount ?? 1)
+    const state = String(p.activityState || j.activityState || 'active')
+    const procs = procCount > 1 ? ` · ${procCount} procs` : ''
+    const tailRaw = String(p.progressTail || j.progressTail || '').replace(/\s+/g, ' ').trim()
+    const tail = tailRaw ? ` | tail: ${tailRaw.slice(-100)}` : ''
+    return `- jobId=${jobId} | title="${title}" | agentId=${agentId} | elapsedSec=${elapsedSec}s | lastAliveSec=${lastAliveSec}s | outputFile=${outputFile} | state=${state}${procs}${tail}`
+  })
+
+  return `[Active Background Jobs (${list.length}) — LIVE & actively monitored by Conductor watchdog; do NOT run ps/date/for to poll them, do NOT report them as failed, and do NOT re-dispatch unless user asks]\n${lines.join('\n')}`
 }
 
 function unescapeXmlEntities(str) {
@@ -726,8 +796,21 @@ export function parseSaWorkerMetadata(rawText) {
   let contextPreset = null
   let failoverNote = null
   let failoverFromAgentId = null
+  let failoverToAgentId = null
+  let failoverToAgentLabel = null
   let failoverReason = null
   let savedOutputPath = null
+
+  const lookupVendorForAgentId = (aid) => {
+    const clean = String(aid || '').trim().toLowerCase()
+    if (!clean) return null
+    const hit = SUPER_AGENT_ROSTER.find(
+      (a) =>
+        String(a.id || '').toLowerCase() === clean ||
+        String(a.orcaAgent || '').toLowerCase() === clean
+    )
+    return hit?.vendor || null
+  }
 
   const agentRe = /\[sa-worker\]\s+agent=([^\s(]+)\s+\((.+)\)\s*$/gm
   let agentMatch = null
@@ -768,17 +851,26 @@ export function parseSaWorkerMetadata(rawText) {
   while ((fm = failoverRe.exec(txt)) !== null) failoverMatch = fm
   if (failoverMatch) {
     const rawFailPrefix = failoverMatch[1].trim()
-    failoverNote = `${rawFailPrefix} → ${failoverMatch[3].trim()}`
+    failoverToAgentId = failoverMatch[2].trim()
+    failoverToAgentLabel = failoverMatch[3].trim()
+    failoverNote = `${rawFailPrefix} → ${failoverToAgentLabel}`
     const fromM = rawFailPrefix.match(/^([a-zA-Z0-9._-]+)\s+failed(?:\s*\((.*)\))?$/i)
     if (fromM) {
       failoverFromAgentId = fromM[1].trim()
       failoverReason = (fromM[2] || '').trim()
     }
-    // If no newer `[sa-worker] agent=...` line arrived after this failover line, reflect the target agent immediately.
-    // Never keep the failed attempt's provider/model: the backup may use a different identity.
-    if (!agentMatch || agentMatch.index < failoverMatch.index) {
-      agentId = failoverMatch[2].trim()
-      agentLabel = failoverMatch[3].trim()
+    // Reflect the failover target immediately if no newer post-failover `[sa-worker] agent=...` line arrived,
+    // or if a stale duplicate `agent=<failed>` line appeared out of order.
+    // Never keep the failed attempt's vendor/provider/model: the backup is a different vendor.
+    const isStaleFailedAgentMatch = Boolean(
+      agentMatch &&
+        failoverFromAgentId &&
+        String(agentId || '').trim().toLowerCase() === failoverFromAgentId.toLowerCase()
+    )
+    if (!agentMatch || agentMatch.index < failoverMatch.index || isStaleFailedAgentMatch) {
+      agentId = failoverToAgentId
+      agentLabel = failoverToAgentLabel
+      vendor = lookupVendorForAgentId(failoverToAgentId)
       modelUsed = null
       modelProvider = null
       modelSource = null
@@ -820,6 +912,8 @@ export function parseSaWorkerMetadata(rawText) {
     ...(contextPreset ? { contextPreset } : {}),
     failoverNote,
     ...(failoverFromAgentId ? { failoverFromAgentId } : {}),
+    ...(failoverToAgentId ? { failoverToAgentId } : {}),
+    ...(failoverToAgentLabel ? { failoverToAgentLabel } : {}),
     ...(failoverReason ? { failoverReason } : {}),
     ...(savedOutputPath ? { savedOutputPath } : {})
   }
@@ -999,7 +1093,22 @@ export function parseSaWorkerCommandSpec(command) {
   const tier = getFlagVal('--tier') || null
   const model = getFlagVal('--model', '-m') || null
   const context = getFlagVal('--context') || null
-  const excludeVendor = getFlagVal('--exclude-vendor', '-x') || null
+  const outputFile = getFlagVal('--output-file', '-o') || null
+  const excludeVendors = []
+  const seenExcluded = new Set()
+  for (const [k, v] of flags) {
+    if ((k === '--exclude-vendor' || k === '-x') && v !== null) {
+      const clean = stripShellTokenQuotes(v).trim()
+      for (const part of clean.split(/[,;\s]+/)) {
+        const norm = part.trim().toLowerCase()
+        if (norm && !seenExcluded.has(norm)) {
+          seenExcluded.add(norm)
+          excludeVendors.push(norm)
+        }
+      }
+    }
+  }
+  const excludeVendor = excludeVendors.length > 0 ? excludeVendors.join(',') : null
 
   // Extract a readable brief preview from the prompt tail (never from flags)
   const tail = raw.slice(tailStart).replace(/^--\s+/, '').trim()
@@ -1022,7 +1131,9 @@ export function parseSaWorkerCommandSpec(command) {
     tier,
     model,
     context,
+    outputFile,
     excludeVendor,
+    excludeVendors,
     briefPreview
   }
 }
@@ -1056,6 +1167,28 @@ export function rewriteSaWorkerCommand(command, overrides = {}) {
   if (overrides.mode !== undefined) applyFlag('--mode', null, overrides.mode)
   if (overrides.effort !== undefined) applyFlag('--effort', null, overrides.effort)
   if (overrides.context !== undefined) applyFlag('--context', null, overrides.context)
+
+  if (Array.isArray(overrides.excludeVendors) && overrides.excludeVendors.length > 0) {
+    const existingExcluded = new Set()
+    for (const [k, v] of flags) {
+      if ((k === '--exclude-vendor' || k === '-x') && v !== null) {
+        const clean = stripShellTokenQuotes(v).trim()
+        for (const part of clean.split(/[,;\s]+/)) {
+          const norm = part.trim().toLowerCase()
+          if (norm) existingExcluded.add(norm)
+        }
+      }
+    }
+    for (const rawEx of overrides.excludeVendors) {
+      for (const part of String(rawEx || '').split(/[,;\s]+/)) {
+        const norm = part.trim().toLowerCase()
+        if (norm && !existingExcluded.has(norm)) {
+          existingExcluded.add(norm)
+          additions.push(['--exclude-vendor', norm])
+        }
+      }
+    }
+  }
 
   const kept = flags.filter(([k]) => !dropKeys.has(k))
   const finalFlags = [...kept, ...additions]
@@ -1774,6 +1907,8 @@ export function runFreehandBash({
   rosterFile = '',
   recalledMemoriesFile = '',
   memfwVaultRoot = '',
+  excludeVendors = [],
+  disabledVendors = [],
   targetHost = null,
   signal = null,
   onProgress = null,
@@ -1828,6 +1963,23 @@ export function runFreehandBash({
       }
     }
 
+    const normalizedExcludeEnv = Array.from(
+      new Set(
+        (Array.isArray(excludeVendors) ? excludeVendors : [])
+          .flatMap((v) => String(v || '').split(/[,;\s]+/))
+          .map((v) => v.trim().toLowerCase())
+          .filter(Boolean)
+      )
+    )
+    const normalizedDisabledEnv = Array.from(
+      new Set(
+        (Array.isArray(disabledVendors) ? disabledVendors : [])
+          .flatMap((v) => String(v || '').split(/[,;\s]+/))
+          .map((v) => v.trim().toLowerCase())
+          .filter(Boolean)
+      )
+    )
+
     const childEnv = {
       ...process.env,
       PATH: DEFAULT_SHELL_PATH,
@@ -1840,6 +1992,8 @@ export function runFreehandBash({
       ...(metaFile ? { SA_WORKER_META_FILE: metaFile } : {}),
       ...(recalledMemoriesFile ? { SA_RECALLED_MEMORIES_FILE: recalledMemoriesFile } : {}),
       ...(memfwVaultRoot ? { SA_MEMFW_VAULT: memfwVaultRoot } : {}),
+      ...(normalizedExcludeEnv.length > 0 ? { SA_EXCLUDE_VENDORS: normalizedExcludeEnv.join(',') } : {}),
+      ...(normalizedDisabledEnv.length > 0 ? { SA_DISABLED_VENDORS: normalizedDisabledEnv.join(',') } : {}),
       SA_TARGET_HOST: String(targetHost || getLocalHostId()),
       SA_CODEXBAR_SNAPSHOT: CODEXBAR_SNAPSHOT_PATH,
       SA_ROUTING_POLICY: ROUTING_POLICY_PATH
@@ -1891,12 +2045,25 @@ export function runFreehandBash({
       else signal.addEventListener('abort', onAbort, { once: true })
     }
 
+    const selectWorkerMetaSource = () => {
+      if (!stderrBuf) return metaBuf || ''
+      if (!metaBuf) return stderrBuf
+      const countLines = (s) => (String(s).match(/\[sa-worker\]/g) || []).length
+      // Both streams append the same monotonic [sa-worker] lines; NEVER concatenate them
+      // or a stale metaBuf snapshot can appear AFTER a newer failover line in stderrBuf.
+      const primary = countLines(metaBuf) >= countLines(stderrBuf) ? metaBuf : stderrBuf
+      const cliInitLines = String(stderrBuf)
+        .split(/\r?\n/)
+        .filter((l) => /模型已就绪:/.test(l))
+      return cliInitLines.length > 0 ? `${primary}\n${cliInitLines.join('\n')}` : primary
+    }
+
     let lastMetaSig = ''
     let lastProcCount = 1
     const emitProgress = (force = false) => {
       if (typeof onProgress !== 'function') return
       readMetaFileIfGrown()
-      const metaSource = stderrBuf && metaBuf ? `${stderrBuf}\n${metaBuf}` : (stderrBuf || metaBuf)
+      const metaSource = selectWorkerMetaSource()
       const workerMeta = parseSaWorkerMetadata(metaSource)
       const metaSig = workerMeta ? `${workerMeta.agentId || ''}|${workerMeta.modelUsed || ''}|${workerMeta.failoverNote || ''}` : ''
       const metaChanged = Boolean(metaSig && metaSig !== lastMetaSig)
@@ -2036,7 +2203,7 @@ export function runFreehandBash({
       }
 
       const cleanOut = stripAnsi(stdoutBuf).trim()
-      const metaSource = stderrBuf && metaBuf ? `${stderrBuf}\n${metaBuf}` : (stderrBuf || metaBuf)
+      const metaSource = selectWorkerMetaSource()
       const workerMeta = parseSaWorkerMetadata(metaSource)
       const cleanErr = stripAnsi(stderrBuf)
         .split(/\r?\n/)

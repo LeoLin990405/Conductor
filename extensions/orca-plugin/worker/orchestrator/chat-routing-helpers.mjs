@@ -35,7 +35,10 @@ import {
 import {
   DEEPSEEK_FALLBACK_MODEL,
   DEEPSEEK_PLANNER_MODEL,
+  SUPER_AGENT_ROSTER,
+  buildExcludedVendorSet,
   formatWorktreeDisplayName,
+  isAgentInVendorSet,
   pickBestAgent,
   readGitRemoteRepoName,
   resolveTargetWorktreeSelector
@@ -224,21 +227,172 @@ export function detectVerifiedTestPass(output) {
 }
 
 export const USER_AGENT_MENTION_PATTERNS = Object.freeze({
-  claude: /\bclaude\b|anthropic/i,
+  claude: /\bclaude(?:[-.\s]?(?:opus|sonnet|haiku|[\d.]+))?\b|anthropic/i,
   codex: /\bcodex\b|\bopenai\b|\bgpt[-\s]?[56]/i,
-  grok: /\bgrok\b|\bxai\b/i,
-  'glm-53': /\bglm\b|\bzcode\b|智谱/i,
-  'kimi-k31': /\bkimi\b|月之暗面|moonshot/i,
-  'step-5': /\bstep[-\s]?5\b|\bstepfun\b|阶跃/i,
-  'doubao-21': /\bdoubao\b|\bomp\b|豆包/i,
-  'minimax-m3': /\bminimax\b/i,
-  'mimo-code': /\bmimo\b|小米/i,
-  'qwen-code': /\bqwen\b|千问|通义/i,
+  grok: /\bgrok(?:[-.\s]?\d+)?\b|\bxai\b/i,
+  'glm-53': /\bglm(?:[-.\s]?\d(?:\.\d)?)?\b|\bzcode\b|智谱/i,
+  'kimi-k31': /\bkimi(?:[-.\s]?k\d+(?:\.\d)?)?\b|月之暗面|moonshot/i,
+  'step-5': /\bstep(?:[-\s]?\d+(?:\.\d)?)?\b|\bstepfun\b|阶跃/i,
+  'doubao-21': /\bdoubao(?:[-.\s]?[\d.]+)?\b|\bomp\b|豆包/i,
+  'minimax-m3': /\bminimax(?:[-.\s]?m\d+(?:\.\d)?)?\b|\bmcode\b/i,
+  'mimo-code': /\bmimo(?:[-.\s]?code)?\b|小米/i,
+  'qwen-code': /\bqwen(?:[-.\s]?(?:code|\d+))?\b|千问|通义/i,
   dsh: /\bdeepseek\b|\bdsh\b/i,
   cursor: /\bcursor\b/i,
   'manus-research': /\bmanus\b/i,
   antigravity: /\bantigravity\b|\bagy\b|\bgemini\b/i
 })
+
+const DISPATCH_AGENT_ALIASES = Object.freeze({
+  glm: 'glm-53',
+  zcode: 'glm-53',
+  zhipu: 'glm-53',
+  kimi: 'kimi-k31',
+  moonshot: 'kimi-k31',
+  step: 'step-5',
+  stepfun: 'step-5',
+  pi: 'step-5',
+  doubao: 'doubao-21',
+  omp: 'doubao-21',
+  bytedance: 'doubao-21',
+  minimax: 'minimax-m3',
+  mcode: 'minimax-m3',
+  'minimax-code': 'minimax-m3',
+  grok: 'grok',
+  xai: 'grok',
+  qwen: 'qwen-code',
+  alibaba: 'qwen-code',
+  mimo: 'mimo-code',
+  xiaomi: 'mimo-code',
+  deepseek: 'dsh',
+  dsh: 'dsh',
+  agy: 'antigravity',
+  gemini: 'antigravity',
+  google: 'antigravity',
+  claude: 'claude',
+  anthropic: 'claude',
+  codex: 'codex',
+  openai: 'codex',
+  cursor: 'cursor',
+  manus: 'manus-research'
+})
+
+const QUOTA_DEPLETION_RE =
+  /(?:you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,50}(?:usage\s+)?limit|usage\s+limit\s+(?:reached|exceeded)|quota\s+(?:exceeded|exhausted|depleted)|insufficient[_\s]+quota|rate\s+limit[^\n]{0,30}(?:exhausted|exceeded|daily|monthly)|credits?\s+(?:exhausted|depleted)|billing\s+hard\s+limit|out\s+of\s+(?:quota|credits)|余额不足|额度(?:已用尽|已耗尽|不足|触红线))/i
+
+/**
+ * Detect vendor quota / usage-limit exhaustion errors (including curly apostrophes like `You’ve`).
+ */
+export function isQuotaDepletionError(text) {
+  return QUOTA_DEPLETION_RE.test(String(text || ''))
+}
+
+/**
+ * Immediately clear/invalidate broken sticky route entries on `thread.stickyRoutes`
+ * when a worker fails, fails over, stalls, or hits quota depletion.
+ * Clears the specified `role` AND any other role pinned to the failed `agentId` or `vendor`.
+ */
+export function invalidateStickySessionRoute(
+  thread,
+  { role = null, agentId = null, vendor = null, roster = SUPER_AGENT_ROSTER, reason = '' } = {}
+) {
+  if (!thread || typeof thread !== 'object' || !thread.stickyRoutes || typeof thread.stickyRoutes !== 'object') {
+    return { cleared: [], reason }
+  }
+  const cleanRole = String(role || '').trim().toLowerCase()
+  const cleanAgent = String(agentId || '').trim().toLowerCase()
+  const vendorSet = vendor ? buildExcludedVendorSet([vendor]) : null
+  const rosterList = Array.isArray(roster) && roster.length > 0 ? roster : SUPER_AGENT_ROSTER
+  const cleared = []
+
+  for (const [rKey, lock] of Object.entries(thread.stickyRoutes)) {
+    if (!lock) continue
+    const lockRole = String(rKey || '').trim().toLowerCase()
+    const lockAgent = String(lock.agentId || '').trim().toLowerCase()
+    let shouldClear = false
+    if (cleanRole && (cleanRole === '*' || cleanRole === 'all' || lockRole === cleanRole)) {
+      shouldClear = true
+    }
+    if (!shouldClear && cleanAgent && cleanAgent !== 'sa-worker' && cleanAgent !== 'auto' && lockAgent === cleanAgent) {
+      shouldClear = true
+    }
+    if (!shouldClear && vendorSet && vendorSet.size > 0 && lockAgent) {
+      const lockObj = rosterList.find((a) => String(a?.id || '').toLowerCase() === lockAgent) || { id: lockAgent }
+      if (isAgentInVendorSet(lockObj, vendorSet)) {
+        shouldClear = true
+      }
+    }
+    if (shouldClear) {
+      delete thread.stickyRoutes[rKey]
+      cleared.push({ role: rKey, agentId: lock.agentId || '', reason })
+    }
+  }
+  return { cleared, reason }
+}
+
+function resolveRosterAgentFromToken(raw, roster = []) {
+  const q = String(raw || '').trim().toLowerCase()
+  if (!q || q === 'auto') return null
+  const list = Array.isArray(roster) ? roster : []
+  const byId = new Map(list.map((a) => [String(a?.id || '').toLowerCase(), a]))
+  if (byId.has(q)) return byId.get(q)
+  const aliased = DISPATCH_AGENT_ALIASES[q]
+  if (aliased && byId.has(aliased)) return byId.get(aliased)
+  return (
+    list.find(
+      (a) =>
+        a &&
+        (String(a.orcaAgent || '').toLowerCase() === q || String(a.vendor || '').toLowerCase() === q)
+    ) || null
+  )
+}
+
+const NEGATED_VENDOR_CLAUSE_RE =
+  /(?:停用|禁用|排除|避开|别用|不用|不要用|勿用|disable|disabled|exclude|excluded|without|skip)\s*[:：]?\s*(?:vendor\s+)?(?:[a-zA-Z0-9._-]+|智谱|阶跃|豆包|千问|通义|小米|月之暗面)(?:\s*[/、,，]\s*(?:[a-zA-Z0-9._-]+|智谱|阶跃|豆包|千问|通义|小米|月之暗面))*/gi
+
+function matchRosterAgentInText(rawText, roster = []) {
+  const stripped = String(rawText || '').replace(NEGATED_VENDOR_CLAUSE_RE, ' ').trim()
+  if (!stripped) return null
+  const list = Array.isArray(roster) ? roster : []
+  for (const [agentId, pat] of Object.entries(USER_AGENT_MENTION_PATTERNS)) {
+    if (pat.test(stripped)) {
+      const hit = list.find((a) => a && String(a.id || '').toLowerCase() === agentId.toLowerCase())
+      if (hit) return hit
+    }
+  }
+  // Also match model-family names (e.g. "opus", "sonnet", "gpt-5.4")
+  if (/\b(?:opus|sonnet|haiku)\b/i.test(stripped)) {
+    const hit = list.find((a) => a && a.id === 'claude')
+    if (hit) return hit
+  }
+  return null
+}
+
+/**
+ * Extract an explicit target agent/vendor hint from dispatch label/title, `--agent`, or `--model`.
+ * Used to ensure `session-sticky` NEVER hijacks explicit re-dispatches such as title 「重派GLM」
+ * or explicit `--agent glm-53` / `--model glm-5.3`.
+ */
+export function extractExplicitDispatchHint({ spec = null, dispatchLabel = '', roster = [] } = {}) {
+  const label = String(dispatchLabel || spec?.title || '').trim()
+  if (label) {
+    const fromLabel = matchRosterAgentInText(label, roster)
+    if (fromLabel) return { agent: fromLabel, source: 'label', rawHint: label }
+  }
+  const rawAgent = String(spec?.agent || '').trim()
+  if (rawAgent && rawAgent.toLowerCase() !== 'auto') {
+    const fromAgent = resolveRosterAgentFromToken(rawAgent, roster)
+    if (fromAgent) return { agent: fromAgent, source: 'agent', rawHint: rawAgent }
+  }
+  const rawModel = String(spec?.model || '').trim()
+  if (rawModel) {
+    const fromModel =
+      matchRosterAgentInText(rawModel, roster) ||
+      (rawModel.includes('/') ? resolveRosterAgentFromToken(rawModel.split('/')[0], roster) : null)
+    if (fromModel) return { agent: fromModel, source: 'model', rawHint: rawModel }
+  }
+  return null
+}
 
 /**
  * Return the roster agent ONLY when the Brain passed `--agent <x>` AND the user
@@ -284,6 +438,7 @@ export function matchUserExplicitAgent(userText, specAgent, roster = []) {
 export function resolveUnifiedWorkerDispatch({
   spec,
   userText = '',
+  dispatchLabel = '',
   roster = [],
   livePolicy = {},
   learnedRec = null,
@@ -293,15 +448,16 @@ export function resolveUnifiedWorkerDispatch({
   stickySession = null,
   excludeVendors = []
 } = {}) {
-  const excludedSet = new Set(
-    [...(excludeVendors || []), spec?.excludeVendor]
-      .map((v) => String(v || '').trim().toLowerCase())
-      .filter(Boolean)
-  )
+  const excludedSet = buildExcludedVendorSet([
+    ...(Array.isArray(excludeVendors) ? excludeVendors : [excludeVendors]),
+    ...(Array.isArray(spec?.excludeVendors) ? spec.excludeVendors : []),
+    spec?.excludeVendor,
+    ...(Array.isArray(livePolicy?.disabledVendors) ? livePolicy.disabledVendors : [])
+  ])
   const isEligible = (a) => {
-    if (!a || !a.available || a.depleted) return false
+    if (!a || !a.available || a.depleted || a.disabledByPolicy) return false
     if (a.cloudOnly && spec?.role !== 'research') return false
-    if (excludedSet.has(String(a.vendor || '').trim().toLowerCase())) return false
+    if (isAgentInVendorSet(a, excludedSet)) return false
     return true
   }
   const byId = new Map((roster || []).map((a) => [a.id, a]))
@@ -311,6 +467,22 @@ export function resolveUnifiedWorkerDispatch({
   let suggestedModel = null
   let suggestedEffort = null
   let suggestedContext = null
+  let stickyBreakReason = stickySession?.breakReason || null
+
+  const explicitHint = extractExplicitDispatchHint({ spec, dispatchLabel, roster })
+  const rawSpecAgent = String(spec?.agent || '').trim().toLowerCase()
+  const stickyLockAgentId = stickySession?.lock?.agentId || null
+  const stickyBlockedByExplicitHint = Boolean(
+    stickySession?.hit &&
+      stickyLockAgentId &&
+      ((explicitHint?.agent?.id && explicitHint.agent.id !== stickyLockAgentId) ||
+        (rawSpecAgent &&
+          rawSpecAgent !== 'auto' &&
+          resolveRosterAgentFromToken(rawSpecAgent, roster)?.id !== stickyLockAgentId))
+  )
+  if (stickyBlockedByExplicitHint) {
+    stickyBreakReason = 'explicit_dispatch_hint'
+  }
 
   // 1. User explicitly named agent in prompt
   const userNamed = matchUserExplicitAgent(userText, spec?.agent, roster)
@@ -342,15 +514,24 @@ export function resolveUnifiedWorkerDispatch({
     }
   }
 
+  // 3.2. Explicit vendor/agent hint in dispatch title/label (e.g. 「重派GLM」) — NEVER let session-sticky hijack it
+  if (!agent && explicitHint?.source === 'label' && explicitHint.agent && isEligible(explicitHint.agent)) {
+    agent = explicitHint.agent
+    authority = 'dispatch-hint'
+  }
+
   // 3.5. Session-level Sticky Routing (Conductor v10.4 — preserves prompt cache & tool protocol across turns)
-  if (!agent && learningMode !== 'shadow' && stickySession?.hit && stickySession.lock?.agentId) {
-    const stickyAgent = byId.get(stickySession.lock.agentId)
+  // NEVER overrides --exclude-vendor, disabledVendors, or explicit vendor/model hints in command/title.
+  if (!agent && learningMode !== 'shadow' && stickySession?.hit && stickyLockAgentId && !stickyBlockedByExplicitHint) {
+    const stickyAgent = byId.get(stickyLockAgentId)
     if (isEligible(stickyAgent)) {
       agent = stickyAgent
       authority = 'session-sticky'
       suggestedModel = stickySession.lock.model || null
       suggestedEffort =
         stickySession.lock.effort && stickySession.lock.effort !== 'auto' ? stickySession.lock.effort : null
+    } else if (!stickyBreakReason) {
+      stickyBreakReason = 'sticky_ineligible'
     }
   }
 
@@ -364,6 +545,12 @@ export function resolveUnifiedWorkerDispatch({
       suggestedEffort = learnedRec.effort && learnedRec.effort !== 'auto' ? learnedRec.effort : null
       suggestedContext = learnedRec.context && learnedRec.context !== 'auto' ? learnedRec.context : null
     }
+  }
+
+  // 4.5. Explicit --agent / --model hint that intentionally broke a sticky route
+  if (!agent && stickyBlockedByExplicitHint && explicitHint?.agent && isEligible(explicitHint.agent)) {
+    agent = explicitHint.agent
+    authority = 'dispatch-hint'
   }
 
   // 5. Decision Model (Nemotron 3.5 / Local Bandit + verifier posterior + memfw)
@@ -426,7 +613,7 @@ export function resolveUnifiedWorkerDispatch({
     roleProfile: livePolicy?.roleProfiles?.[spec?.role] || null
   })
 
-  return { agent, authority, profile, costProfile: getAgentCostProfile(agent?.id) }
+  return { agent, authority, profile, costProfile: getAgentCostProfile(agent?.id), stickyBreakReason }
 }
 
 export function findUnansweredAttention(th) {
@@ -969,18 +1156,297 @@ export function formatAwaitingDispatchSummary(assistantMsg, approvalItems = []) 
   return `${wakeupLead}已准备派发 **${titles}**，等待你确认配队后执行。`
 }
 
+function lookupRosterEntry(agentIdOrLabel) {
+  const q = String(agentIdOrLabel || '').trim().toLowerCase()
+  if (!q) return null
+  return (
+    SUPER_AGENT_ROSTER.find(
+      (a) =>
+        String(a.id || '').toLowerCase() === q ||
+        String(a.orcaAgent || '').toLowerCase() === q ||
+        String(a.label || '').toLowerCase() === q
+    ) || null
+  )
+}
+
+export function applyWorkerMetaToPill(pill, wm, act = null) {
+  if (!wm || !pill) return false
+  let changed = false
+  const agentChanged = Boolean(wm.agentId && pill.agentId !== wm.agentId)
+  if (agentChanged) {
+    pill.agentId = wm.agentId
+    changed = true
+    // A failover target has no identity until it reports one; never carry
+    // the failed vendor's model/provider into the backup worker's status.
+    if (!wm.modelUsed) {
+      if (pill.modelUsed) changed = true
+      if (pill.modelProvider) changed = true
+      if (pill.modelSource) changed = true
+      pill.modelUsed = null
+      pill.modelProvider = null
+      pill.modelSource = null
+      if (act) act._resolvedModel = ''
+    }
+  }
+  if (wm.agentLabel && pill.agentLabel !== wm.agentLabel) {
+    pill.agentLabel = wm.agentLabel
+    changed = true
+  }
+  if (wm.vendor && pill.vendor !== wm.vendor) {
+    pill.vendor = wm.vendor
+    changed = true
+  }
+  if (wm.execMode && pill.execMode !== wm.execMode) {
+    pill.execMode = wm.execMode
+    changed = true
+  }
+  if (wm.effort && pill.effort !== wm.effort) {
+    pill.effort = wm.effort
+    changed = true
+  }
+  if (wm.modelUsed !== undefined && wm.modelUsed !== null && pill.modelUsed !== wm.modelUsed) {
+    pill.modelUsed = wm.modelUsed
+    changed = true
+  }
+  if (wm.modelProvider !== undefined && (wm.modelProvider || null) !== (pill.modelProvider || null)) {
+    pill.modelProvider = wm.modelProvider || null
+    changed = true
+  }
+  if (wm.modelSource !== undefined && (wm.modelSource || null) !== (pill.modelSource || null)) {
+    pill.modelSource = wm.modelSource || null
+    changed = true
+  }
+  if (wm.contextPreset && pill.contextPreset !== wm.contextPreset) {
+    pill.contextPreset = wm.contextPreset
+    changed = true
+  }
+  if (wm.failoverNote && pill.failoverNote !== wm.failoverNote) {
+    pill.failoverNote = wm.failoverNote
+    changed = true
+  }
+  if (wm.savedOutputPath && pill.outputFilePath !== wm.savedOutputPath) {
+    pill.outputFilePath = wm.savedOutputPath
+    changed = true
+  }
+  return changed
+}
+
+export function resolveInitialWorkerPillIdentity({ act, stepSpec, meta, roster = [], scratchDir = '' } = {}) {
+  let initialWorkerAgent = null
+  if (meta?.isWorker) {
+    const rawCandidates = [act?._resolvedAgent, stepSpec?.agent]
+    const allKnown = [...(Array.isArray(roster) ? roster : []), ...SUPER_AGENT_ROSTER]
+    for (const raw of rawCandidates) {
+      const clean = String(raw || '').trim()
+      if (!clean || clean.toLowerCase() === 'auto' || clean.toLowerCase() === 'sa-worker') continue
+      const hit = allKnown.find(
+        (a) =>
+          a &&
+          (String(a.id || '').toLowerCase() === clean.toLowerCase() ||
+            String(a.orcaAgent || '').toLowerCase() === clean.toLowerCase())
+      )
+      initialWorkerAgent = hit || { id: clean, label: clean, vendor: '' }
+      break
+    }
+  }
+  const outputFilePath = stepSpec?.outputFile
+    ? String(stepSpec.outputFile).replace(/\$(?:SA_SCRATCH_DIR|\{SA_SCRATCH_DIR\})/g, scratchDir || '')
+    : null
+  return {
+    agentId: meta?.isFleet
+      ? 'sa-fleet'
+      : meta?.isWorker
+        ? initialWorkerAgent?.id || 'sa-worker'
+        : 'shell',
+    agentLabel: meta?.isWorker && initialWorkerAgent?.label ? initialWorkerAgent.label : meta?.agentLabel || '',
+    vendor: meta?.isFleet ? 'homelab' : meta?.isWorker ? initialWorkerAgent?.vendor || 'multi' : 'local',
+    outputFilePath
+  }
+}
+
+export function buildAsyncWakeupPromptAndFact({
+  job,
+  res,
+  eventMeta = null,
+  isStallWakeup = false,
+  liveThread = null,
+  liveSiblingJobsBlock = '',
+  extractReadableFn = (s) => String(s || ''),
+  formatModelIdentityFn = (s) => String(s || ''),
+  formatCleanWakeupWorkerLabelFn = (l, id) => l || id || 'worker'
+} = {}) {
+  const p = job?.pill || {}
+  const sec = Math.round(Number(p.elapsedMs || 0) / 1000)
+  const filesTxt =
+    Array.isArray(p.changedFiles) && p.changedFiles.length > 0
+      ? p.changedFiles.slice(0, 12).map((f) => `${f.status}:${f.path}`).join(', ')
+      : 'none'
+  let readableExcerpt = extractReadableFn(String(p.output || '(no output)'))
+  if (p.outputFilePath) {
+    try {
+      const diskOut = fs.existsSync(p.outputFilePath) ? fs.readFileSync(p.outputFilePath, 'utf8').trim() : ''
+      if (diskOut.length > readableExcerpt.length) readableExcerpt = diskOut
+    } catch {
+      // ignore unreadable scratch file
+    }
+  }
+  const effectiveJobStatus = isStallWakeup ? 'stalled' : job?.status || 'done'
+  const eventDirective =
+    eventMeta?.kind === 'job.stalled' || eventMeta?.eventKind === 'job.empty_exit'
+      ? eventMeta.escalateToHuman
+        ? `[EVENT_ESCALATE kind=${eventMeta.kind || eventMeta.eventKind} retries=${eventMeta.retryCount}/${eventMeta.maxRetries}] Auto-retry limit reached. Ask the user via {"action":"ask",...} whether to retry with a specific agent or skip this stream.`
+        : `[EVENT_AUTO_RECOVERY kind=${eventMeta.kind || eventMeta.eventKind} retry=${eventMeta.retryCount}/${eventMeta.maxRetries} excludeVendors=${(eventMeta.excludeVendors || []).join(',')}] Policy A: automatically re-dispatch this stream via \`sa-worker --agent auto --exclude-vendor ${p.vendor || 'stepfun'}\` (the old stalled job was already superseded). Reason: ${eventMeta.reason || eventMeta.emptyReason || 'stalled/empty exit'}`
+      : null
+  const readOnlyGuardLine = buildReadOnlyWakeupGuardLine(liveThread, p, effectiveJobStatus)
+  const wakeupPrompt = [
+    `[ASYNC_JOB_EVENT kind=${eventMeta?.kind || eventMeta?.eventKind || 'job.completed'} jobId=${job?.id} status=${effectiveJobStatus} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
+    `Title: ${p.title || '后台任务'}`,
+    `Worker: ${p.agentLabel || p.agentId || 'worker'}${p.modelUsed ? ` / ${formatModelIdentityFn(p.modelUsed)}` : ''}`,
+    `Changed files: ${filesTxt}`,
+    p.outputFilePath ? `Saved output file: ${p.outputFilePath}` : null,
+    p.digestPath ? `Digest file: ${p.digestPath}` : null,
+    p.logPath ? `Full log: ${p.logPath}` : null,
+    p.failoverNote ? `Failover: ${p.failoverNote}` : null,
+    p.error ? `Error: ${p.error}` : null,
+    eventDirective,
+    readOnlyGuardLine,
+    liveSiblingJobsBlock || null,
+    `Output excerpt:\n${readableExcerpt.slice(0, 2600)}`,
+    '',
+    'Instruction: A background worker event just woke you up. Summarize concisely in Chinese and act on the event (auto-retry with another vendor if instructed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}).'
+  ]
+    .filter((x) => x !== null)
+    .join('\n')
+
+  const wakeupFact = {
+    title: p.title || '后台任务',
+    worker: formatCleanWakeupWorkerLabelFn(p.agentLabel, p.agentId, p.modelUsed),
+    model: p.modelUsed || '',
+    elapsedSec: sec,
+    ...(p.isolatedBranch ? { mergeSummary: p.mergeConflictBranch ? `merge_conflict:${p.mergeConflictBranch}` : `merged:${p.isolatedBranch}` } : {}),
+    ...(p.failoverNote ? { failoverNote: p.failoverNote } : {}),
+    ...(p.outputFilePath ? { outputFile: p.outputFilePath } : {}),
+    status: effectiveJobStatus,
+    exitCode: res?.exitCode ?? (effectiveJobStatus === 'done' ? 0 : 1),
+    error: p.error || null,
+    changedFiles: Array.isArray(p.changedFiles)
+      ? p.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
+      : [],
+    outputTail: sliceReportExcerpt(readableExcerpt, 5400)
+  }
+
+  return { effectiveJobStatus, wakeupPrompt, wakeupFact }
+}
+
+export function handleWorkerStickyAndCooldown({
+  thread,
+  role = 'implement',
+  pill = null,
+  act = null,
+  res = null,
+  workerMeta = null,
+  prevAgentId = '',
+  cooledSet = null,
+  roster = SUPER_AGENT_ROSTER,
+  recordInfraCooldown = null,
+  classifyFailureKindFn = null,
+  isFailover = false
+} = {}) {
+  const failedFrom = workerMeta?.failoverFromAgentId || prevAgentId || ''
+  if (isFailover && failedFrom) {
+    invalidateStickySessionRoute(thread, { role, agentId: failedFrom, roster, reason: 'worker_failover' })
+    if (typeof recordInfraCooldown === 'function' && (!cooledSet || !cooledSet.has(failedFrom))) {
+      cooledSet?.add(failedFrom)
+      recordInfraCooldown(failedFrom, workerMeta?.failoverReason || 'failover')
+    }
+  }
+  if (!res || res.cancelled) return { quotaDepleted: false }
+  const quotaDepleted = isQuotaDepletionError(pill?.error || '') || isQuotaDepletionError(pill?.output || '')
+  if (!res.ok || quotaDepleted) {
+    const targetAgent = pill?.agentId || act?._resolvedAgent || null
+    invalidateStickySessionRoute(thread, {
+      role,
+      agentId: targetAgent,
+      vendor: quotaDepleted ? pill?.vendor || null : null,
+      roster,
+      reason: quotaDepleted ? 'quota_depleted' : 'worker_failed'
+    })
+    const fKind =
+      typeof classifyFailureKindFn === 'function'
+        ? classifyFailureKindFn(pill?.error || pill?.output || '', { model: pill?.modelUsed || '' })
+        : null
+    if ((fKind === 'infra_error' || quotaDepleted) && targetAgent && typeof recordInfraCooldown === 'function') {
+      if (!cooledSet || !cooledSet.has(targetAgent)) {
+        cooledSet?.add(targetAgent)
+        recordInfraCooldown(targetAgent, pill?.error || (quotaDepleted ? 'quota_depleted' : 'infra_error'))
+      }
+    }
+  }
+  return { quotaDepleted }
+}
+
 export function emitWorkerProgressEvents({
   threadId,
   turnId,
   worktreeInfo,
   pill,
   prevFailoverNote,
+  prevAgentId = null,
+  prevVendor = null,
+  excludeVendors = [],
   parsedWorkerMeta,
   metaChanged,
   recordThreadEvent
 }) {
   if (!metaChanged) return
   if (pill.failoverNote && pill.failoverNote !== prevFailoverNote) {
+    const noteStr = String(pill.failoverNote || '')
+    const noteFromMatch = noteStr.match(/^\s*([a-zA-Z0-9._-]+)\s+failed/i)
+    const noteTargetMatch = noteStr.match(/(?:→|->)\s*([^\r\n]+)$/)
+    const rawFromAgent =
+      parsedWorkerMeta?.failoverFromAgentId ||
+      noteFromMatch?.[1]?.trim() ||
+      (prevAgentId && prevAgentId !== 'sa-worker' && prevAgentId !== pill.agentId ? prevAgentId : '')
+    const fromRoster = lookupRosterEntry(rawFromAgent)
+    const fromAgentId = fromRoster?.id || rawFromAgent || null
+
+    let nextAgentId = parsedWorkerMeta?.failoverToAgentId || ''
+    if (!nextAgentId && pill.agentId && pill.agentId !== 'sa-worker' && pill.agentId !== fromAgentId) {
+      nextAgentId = pill.agentId
+    }
+    if (!nextAgentId && noteTargetMatch?.[1]) {
+      const byTargetLabel = lookupRosterEntry(noteTargetMatch[1].trim())
+      if (byTargetLabel?.id) nextAgentId = byTargetLabel.id
+    }
+    const nextRoster = lookupRosterEntry(nextAgentId)
+    const nextAgentLabel =
+      parsedWorkerMeta?.failoverToAgentLabel ||
+      nextRoster?.label ||
+      (pill.agentId === nextAgentId ? pill.agentLabel : '') ||
+      nextAgentId ||
+      ''
+
+    const resolvedPrevVendor =
+      fromRoster?.vendor ||
+      (prevVendor && prevVendor !== 'multi' && prevVendor !== nextRoster?.vendor ? prevVendor : null)
+    const resolvedNextVendor =
+      nextRoster?.vendor ||
+      (pill.vendor && pill.vendor !== 'multi' && pill.vendor !== resolvedPrevVendor ? pill.vendor : null)
+
+    // Keep live pill aligned with the failover target so UI/cursor never display stale failed identity
+    if (nextAgentId && pill.agentId !== nextAgentId) pill.agentId = nextAgentId
+    if (nextAgentLabel && pill.agentLabel !== nextAgentLabel) pill.agentLabel = nextAgentLabel
+    if (resolvedNextVendor && pill.vendor !== resolvedNextVendor) pill.vendor = resolvedNextVendor
+
+    const activeExcludes = Array.from(
+      new Set(
+        (Array.isArray(excludeVendors) ? excludeVendors : [])
+          .flatMap((v) => String(v || '').split(/[,;\s]+/))
+          .map((v) => v.trim().toLowerCase())
+          .filter(Boolean)
+      )
+    )
+
     recordThreadEvent(threadId, {
       turnId,
       worktreePath: worktreeInfo?.path || null,
@@ -988,10 +1454,15 @@ export function emitWorkerProgressEvents({
       type: 'worker.failover',
       payload: {
         pillKey: pill.key,
-        agentId: pill.agentId || '',
-        agentLabel: pill.agentLabel || pill.agentId || '',
-        vendor: pill.vendor || null,
-        failoverNote: pill.failoverNote
+        fromAgentId,
+        prevVendor: resolvedPrevVendor,
+        agentId: nextAgentId || '',
+        agentLabel: nextAgentLabel,
+        vendor: resolvedNextVendor,
+        nextVendor: resolvedNextVendor,
+        failoverNote: pill.failoverNote,
+        ...(parsedWorkerMeta?.failoverReason ? { reason: parsedWorkerMeta.failoverReason } : {}),
+        ...(activeExcludes.length > 0 ? { excludeVendors: activeExcludes } : {})
       }
     })
   }
@@ -1017,10 +1488,23 @@ export function emitWorkerProgressEvents({
   }
 }
 
+export function sliceReportExcerpt(rawText, maxChars = 2600) {
+  const text = String(rawText || '')
+  const limit = Math.max(400, Number(maxChars || 2600))
+  if (text.length <= limit) return text
+  const sep = '\n...\n'
+  const usable = limit - sep.length * 2
+  const headLen = Math.floor(usable * 0.45)
+  const midLen = Math.floor(usable * 0.25)
+  const tailLen = usable - headLen - midLen
+  const midStart = Math.max(headLen, Math.floor((text.length - midLen) / 2))
+  return `${text.slice(0, headLen)}${sep}${text.slice(midStart, midStart + midLen)}${sep}${text.slice(-tailLen)}`
+}
+
 export function buildGroundingExecutionFacts(
   assistantMsg,
   extractReadableFn = (s) => String(s || ''),
-  { thread = null, maxPriorSiblings = 4 } = {}
+  { thread = null, maxPriorSiblings = 4, maxOutputTailChars = 2600, maxPriorSiblingChars = 1200 } = {}
 ) {
   const out = []
   if (assistantMsg?._wakeupFact) out.push(assistantMsg._wakeupFact)
@@ -1040,16 +1524,18 @@ export function buildGroundingExecutionFacts(
       continue
     }
     const readable = extractReadableFn(String(d.output || ''))
-    const excerpt =
-      readable.length > 2600 ? `${readable.slice(0, 1700)}\n...\n${readable.slice(-880)}` : readable
+    const excerpt = sliceReportExcerpt(readable, maxOutputTailChars)
     out.push({
       title: d.title || d.agentLabel || '步骤',
+      role: d.role || 'shell',
       worker: d.agentLabel || d.agentId || '',
       model: d.modelUsed || '',
       elapsedSec: d.elapsedMs ? Math.round(Number(d.elapsedMs) / 1000) : null,
       status: d.status || 'done',
       exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
       error: d.error || null,
+      ...(d.failoverNote ? { failoverNote: d.failoverNote } : {}),
+      ...(d.outputFilePath ? { outputFile: d.outputFilePath } : {}),
       changedFiles: Array.isArray(d.changedFiles)
         ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
         : [],
@@ -1071,16 +1557,19 @@ export function buildGroundingExecutionFacts(
         const readable = extractReadableFn(String(d.output || '')).trim()
         siblings.push({
           title: d.title || d.agentLabel || '前置任务',
+          role: d.role || 'worker',
           worker: d.agentLabel || d.agentId || '',
           model: d.modelUsed || '',
           elapsedSec: d.elapsedMs ? Math.round(Number(d.elapsedMs) / 1000) : null,
           status: d.status || 'done',
           exitCode: d.exitCode ?? (d.status === 'error' ? 1 : 0),
           error: d.error || null,
+          ...(d.failoverNote ? { failoverNote: d.failoverNote } : {}),
+          ...(d.outputFilePath ? { outputFile: d.outputFilePath } : {}),
           changedFiles: Array.isArray(d.changedFiles)
             ? d.changedFiles.slice(0, 6).map((f) => `${f.status || 'M'}:${f.path || ''}`)
             : [],
-          outputTail: readable.slice(0, 600),
+          outputTail: sliceReportExcerpt(readable, maxPriorSiblingChars),
           isPriorSibling: true
         })
       }
@@ -1144,35 +1633,37 @@ export async function evaluateBatchDispatchActions({
       worktreePath
     })
 
-    const baseExcludeVendors = [
-      ...(spec.excludeVendor ? [spec.excludeVendor] : []),
+    const baseExcludeVendorSet = buildExcludedVendorSet([
+      ...(Array.isArray(spec.excludeVendors) ? spec.excludeVendors : []),
+      spec.excludeVendor,
+      ...(Array.isArray(livePolicy?.disabledVendors) ? livePolicy.disabledVendors : []),
       ...(spec.role === 'review' && assistantMsg?._lastImplementVendor ? [assistantMsg._lastImplementVendor] : [])
-    ]
+    ])
+    const baseExcludeVendors = Array.from(baseExcludeVendorSet)
 
     // Auto-spread parallel fan-out across distinct vendors when agent is `auto` and remaining distinct vendors exist
     let excludeVendors = [...baseExcludeVendors]
     const isAutoAgent = !spec.agent || spec.agent === 'auto'
     if (isParallelFanOut && isAutoAgent && batchUsedVendors.length > 0) {
-      const candidateExclude = Array.from(new Set([...baseExcludeVendors, ...batchUsedVendors]))
+      const candidateExcludeSet = buildExcludedVendorSet([...baseExcludeVendors, ...batchUsedVendors])
       const remainingDistinct = (roster || []).filter((a) => {
-        if (!a?.available || a.id === 'manus-research') return false
+        if (!a?.available || a.depleted || a.disabledByPolicy || a.id === 'manus-research') return false
         const v = String(a.vendor || '').trim().toLowerCase()
         if (!v) return false
         const rem = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : 65
         if (rem <= 5) return false
-        return !candidateExclude.some((ex) => String(ex || '').trim().toLowerCase() === v)
+        return !isAgentInVendorSet(a, candidateExcludeSet)
       })
       if (remainingDistinct.length > 0) {
-        excludeVendors = candidateExclude
+        excludeVendors = Array.from(candidateExcludeSet)
       }
     }
 
+    const effectiveExcludeSet = buildExcludedVendorSet(excludeVendors)
     const learnedRec = recommendForRoleFn({
       role: spec.role,
       repo: repoKey,
-      roster: (roster || []).filter(
-        (a) => !excludeVendors.some((v) => String(v).toLowerCase() === String(a?.vendor || '').toLowerCase())
-      ),
+      roster: (roster || []).filter((a) => !a?.disabledByPolicy && !isAgentInVendorSet(a, effectiveExcludeSet)),
       ledger: expEntries,
       trustedOnly: learningMode === 'auto_trusted',
       ledgerPath: experiencePath,
@@ -1192,6 +1683,19 @@ export async function evaluateBatchDispatchActions({
       isParallelFanOut,
       stickyEnabled: utilityCfg.stickySession !== false
     })
+    if (
+      thread &&
+      !stickySession.hit &&
+      stickySession.lock?.agentId &&
+      ['upstream_unhealthy', 'upstream_infra_cooldown'].includes(stickySession.breakReason)
+    ) {
+      invalidateStickySessionRoute(thread, {
+        role: spec.role,
+        agentId: stickySession.lock.agentId,
+        roster,
+        reason: stickySession.breakReason
+      })
+    }
 
     const decision = await decisionRunner({
       backend: livePolicy.decisionBackend || 'local-bandit',
@@ -1256,6 +1760,7 @@ export async function evaluateBatchDispatchActions({
     const unified = resolveUnifiedWorkerDispatch({
       spec,
       userText,
+      dispatchLabel: act.label || '',
       roster,
       livePolicy,
       learnedRec,
@@ -1268,10 +1773,14 @@ export async function evaluateBatchDispatchActions({
 
     // Lock resolved single-worker non-review arm onto thread for subsequent turns / async_wakeup continuity
     if (thread && !isParallelFanOut && spec.role !== 'review' && unified.agent?.id && utilityCfg.stickySession !== false) {
+      let stickyModel = resolveEffectiveModelLabelFn(unified.agent, unified.profile).model || unified.profile?.model || ''
+      if (unified.agent.id === 'minimax-m3' && stickyModel && !stickyModel.includes('/')) {
+        stickyModel = `minimax/${stickyModel}`
+      }
       recordStickySessionRoute(thread, {
         role: spec.role,
         agentId: unified.agent.id,
-        model: resolveEffectiveModelLabelFn(unified.agent, unified.profile).model || unified.profile?.model || '',
+        model: stickyModel,
         effort: unified.profile?.effort || budgetDecision?.chosen?.effort || 'auto',
         utilityPreset: budgetDecision?.utilityPreset || utilityCfg.preset
       })
@@ -1300,6 +1809,7 @@ export async function evaluateBatchDispatchActions({
     act._requestedAgent = spec.agent || 'auto'
     act._resolvedAgent = unified.agent?.id || ''
     act._resolvedModel = resolveEffectiveModelLabelFn(unified.agent, unified.profile).model || ''
+    act._excludeVendors = baseExcludeVendors
     act._decisionScore = effectiveDecision
       ? {
           engine: effectiveDecision.engine,
@@ -1316,7 +1826,7 @@ export async function evaluateBatchDispatchActions({
           escalationReason: budgetDecision.escalationReason || null,
           requiresVerification: Boolean(budgetDecision.requiresVerification),
           stickyHit: Boolean(stickySession.hit && unified.authority === 'session-sticky'),
-          stickyBreakReason: stickySession.breakReason || null,
+          stickyBreakReason: unified.stickyBreakReason || stickySession.breakReason || null,
           maskedUnhealthyCount: (budgetDecision.maskedUnhealthyAgents || []).length
         }
       : null

@@ -2,6 +2,35 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [10.7.0] — 2026-12-20
+
+### Fixed & Hardened
+- **P0-1 Sticky-Route Failure Invalidation & `mcode` Model Normalization** (`worker/runtime/cli-runner.mjs`, `worker/orchestrator/chat-routing-helpers.mjs`, `worker/orchestrator/supervisor-chat.mjs`):
+  - Normalized bare `minimax-m3` (`mcode exec`) model names (e.g. `MiniMax-M4` → `minimax/MiniMax-M4`, preserving optional `#variant`) so `mcode exec` never fails on missing `provider/model` prefix.
+  - Added immediate `invalidateStickySessionRoute` + `handleWorkerStickyAndCooldown` on worker failure, failover, stall, or quota depletion, and blocked `session-sticky` from overriding `--exclude-vendor`, policy `disabledVendors`, or explicit dispatch title/command vendor hints.
+- **P0-2 Failover Exclusion Discipline, Persistent `disabledVendors`, & Cross-Process Quota Cooldown** (`bin/sa-worker`, `worker/runtime/cli-runner.mjs`, `worker/orchestrator/super-agent.mjs`, `worker/orchestrator/freehand-runtime.mjs`):
+  - Fixed comma/semicolon/whitespace splitting for `--exclude-vendor` / `-x` across CLI and orchestrator, persisted `disabledVendors: []` in `routing-policy.json`, propagated exclusions via `--exclude-vendor` + `SA_EXCLUDE_VENDORS` + `SA_DISABLED_VENDORS`, and hard-blocked excluded/disabled vendors across routing and every failover hop.
+  - Added atomic shared vendor cooldown store (`~/.conductor/vendor-cooldowns.json`, `0600`) triggered on usage-limit / quota exhaustion errors (handling both straight `'` and curly `’` apostrophes) so concurrent `sa-worker` processes immediately stop hammering depleted vendors.
+- **P0-3 `grok --mode plan` Read-Only Execution & Cancel Detection** (`worker/runtime/cli-runner.mjs`):
+  - Switched `grok` `plan` mode from `--permission-mode plan` to `--always-approve --disallowed-tools write,search_replace --no-plan` with an explicit read-only prompt guard so research tasks execute without `PermissionCancelled`.
+  - Updated `parseStructuredCliEvent` (`claude-stream-json`) to flag `stop_reason === 'cancelled'`, `PermissionCancelled`, and `toolNotRun === 'cancelled'` as explicit errors instead of silent exit-0 successes.
+- **P0-4 Streaming JSONL for `pi`/`omp` & `zcode` Stderr-Noise Idle Guard** (`worker/runtime/cli-runner.mjs`):
+  - Enabled `--mode json --no-session` (`pi-jsonl`) on `pi` (`step-5`) and `omp` (`doubao-21`) with full JSONL progress/tool/retry event parsing to eliminate 600s/840s silent idle timeouts during active execution.
+  - Filtered benign `zcode` CDN/built-in stderr noise so pure noise chunks no longer mask stalled processes by resetting `lastActivityAt`.
+- **P1-1 Telemetry & Cursor Integrity** (`worker/orchestrator/scheduler.mjs`, `worker/orchestrator/chat-routing-helpers.mjs`, `worker/orchestrator/freehand-runtime.mjs`, `worker/orchestrator/supervisor-chat.mjs`):
+  - `job.alive_extended` now emits real `pillKey`, `agentId`, `vendor`, `title`, and `elapsedMs` and refreshes `scheduler-cursor.json`.
+  - Fixed `worker.failover` swapped/stale fields by replacing `stderrBuf + metaBuf` concatenation with monotonic `selectWorkerMetaSource`, resetting target `vendor` on failover, and emitting explicit `fromAgentId`/`prevVendor` vs `agentId`/`nextVendor` + `excludeVendors`.
+  - Initialized worker pills and `scheduler-cursor.json` `activeJobs` with resolved real `agentId` upfront (never `"sa-worker"`).
+- **P1-2 Live `[Active Background Jobs]` Injection** (`worker/orchestrator/freehand-runtime.mjs`, `worker/orchestrator/supervisor-chat.mjs`):
+  - Injected a compact real-time `[Active Background Jobs]` summary (`jobId`, `title`, `agentId`, `elapsedSec`, `lastAliveSec`, `outputFile`) into Brain context on both `new` and `async_wakeup` turns to prevent blocked `ps`/`date`/`for` polling and false failure reports.
+- **P1-3 Grounding False-FAIL Elimination & Multi-KB Report Excerpt Budget** (`worker/decision/systemone-engine.mjs`, `worker/orchestrator/chat-routing-helpers.mjs`):
+  - `evaluateResponseGrounding` returns `SKIPPED` (`no_factual_claims`) on pure policy/preference/async-ack turns with zero substantive execution output, while still checking fabricated claims; expanded per-fact head+tail excerpt budget up to 6,000 chars and preserved `artifactPath`/`failoverNote`/`jobId`.
+
+### Added
+- **L4 Trajectory Audit Rules `DET-09` & `DET-10`** (`worker/decision/eval-regression.mjs`):
+  - `DET-09` (`failover_violation_or_swap`): flags swapped/stale `worker.failover` agent/vendor fields and failovers into excluded vendors.
+  - `DET-10` (`incomplete_scheduler_telemetry`): flags `job.alive_extended` missing `pillKey`/`agentId`/`elapsedMs` and `step.dispatched` / `scheduler-cursor.json` recording generic `agentId: "sa-worker"`.
+
 ## [10.6.0] — 2026-12-20
 
 ### Refactored & Unified

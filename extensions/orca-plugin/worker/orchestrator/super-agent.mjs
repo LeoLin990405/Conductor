@@ -129,6 +129,115 @@ export function sanitizeMaxConsecutiveAutoWakeups(raw, fallback = 5) {
   return Math.max(1, Math.min(50, rounded))
 }
 
+export const VENDOR_ALIAS_MAP = Object.freeze({
+  grok: 'xai',
+  xai: 'xai',
+  cursor: 'cursor',
+  claude: 'anthropic',
+  anthropic: 'anthropic',
+  codex: 'openai',
+  openai: 'openai',
+  glm: 'zhipu',
+  'glm-53': 'zhipu',
+  zcode: 'zhipu',
+  zhipu: 'zhipu',
+  zai: 'zhipu',
+  step: 'stepfun',
+  'step-5': 'stepfun',
+  stepfun: 'stepfun',
+  pi: 'stepfun',
+  doubao: 'bytedance',
+  'doubao-21': 'bytedance',
+  omp: 'bytedance',
+  bytedance: 'bytedance',
+  kimi: 'moonshot',
+  'kimi-k31': 'moonshot',
+  moonshot: 'moonshot',
+  minimax: 'minimax',
+  'minimax-m3': 'minimax',
+  'minimax-code': 'minimax',
+  dsh: 'deepseek',
+  deepseek: 'deepseek',
+  qwen: 'alibaba',
+  'qwen-code': 'alibaba',
+  alibaba: 'alibaba',
+  'alibaba-token-plan': 'alibaba',
+  mimo: 'xiaomi',
+  'mimo-code': 'xiaomi',
+  xiaomi: 'xiaomi',
+  antigravity: 'google',
+  agy: 'google',
+  gemini: 'google',
+  google: 'google',
+  manus: 'manus',
+  'manus-research': 'manus',
+  local: 'local',
+  'local-qwen': 'local'
+})
+
+export function normalizeVendorToken(raw) {
+  const s = String(raw || '').trim().toLowerCase()
+  if (!s) return ''
+  return VENDOR_ALIAS_MAP[s] || s
+}
+
+export function sanitizeDisabledVendors(raw) {
+  const tokens = []
+  if (typeof raw === 'string') {
+    tokens.push(...raw.split(/[,;\s]+/))
+  } else if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        tokens.push(...item.split(/[,;\s]+/))
+      }
+    }
+  }
+  const seen = new Set()
+  const out = []
+  for (const tok of tokens) {
+    const clean = String(tok || '').trim().toLowerCase()
+    if (!clean || !/^[a-z0-9._-]{1,48}$/.test(clean) || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+    if (out.length >= 32) break
+  }
+  return out
+}
+
+export function buildExcludedVendorSet(list = []) {
+  const set = new Set()
+  const items = typeof list === 'string' ? [list] : Array.isArray(list) ? list : []
+  for (const item of items) {
+    if (!item) continue
+    for (const part of String(item).split(/[,;\s]+/)) {
+      const clean = part.trim().toLowerCase()
+      if (!clean) continue
+      set.add(clean)
+      const mapped = VENDOR_ALIAS_MAP[clean]
+      if (mapped) set.add(mapped)
+    }
+  }
+  return set
+}
+
+export function isAgentInVendorSet(agent, vendorSet) {
+  if (!agent || !vendorSet || vendorSet.size === 0) return false
+  const candidates = [
+    agent.vendor,
+    agent.id,
+    agent.orcaAgent,
+    agent.quotaKey
+  ]
+  for (const raw of candidates) {
+    const c = String(raw || '').trim().toLowerCase()
+    if (!c) continue
+    if (vendorSet.has(c)) return true
+    const mapped = VENDOR_ALIAS_MAP[c]
+    if (mapped && vendorSet.has(mapped)) return true
+  }
+  return false
+}
+
 export const DEFAULT_ROUTING_POLICY = {
   autoPaused: false,
   maxConcurrentWorkers: 2,
@@ -147,6 +256,7 @@ export const DEFAULT_ROUTING_POLICY = {
   decisionModel: DEFAULT_DECISION_MODEL,
   decisionConfidenceThreshold: DEFAULT_CONFIDENCE_THRESHOLD,
   decisionHarness: { ...DEFAULT_DECISION_HARNESS_CONFIG },
+  disabledVendors: [],
   roleBindings: { ...DEFAULT_ROLE_BINDINGS },
   roleProfiles: sanitizeRoleProfiles(DEFAULT_ROLE_PROFILES),
   rolePreferences: {
@@ -192,6 +302,7 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
           DEFAULT_ROUTING_POLICY.decisionConfidenceThreshold
         ),
         decisionHarness: sanitizeDecisionHarnessConfig(raw?.decisionHarness, DEFAULT_DECISION_HARNESS_CONFIG),
+        disabledVendors: sanitizeDisabledVendors(raw?.disabledVendors),
         roleBindings: sanitizeRoleBindings(raw?.roleBindings),
         roleProfiles: sanitizeRoleProfiles(raw?.roleProfiles),
         rolePreferences: {
@@ -206,6 +317,7 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
   return {
     ...DEFAULT_ROUTING_POLICY,
     decisionHarness: { ...DEFAULT_DECISION_HARNESS_CONFIG },
+    disabledVendors: [],
     roleBindings: { ...DEFAULT_ROLE_BINDINGS },
     roleProfiles: sanitizeRoleProfiles(DEFAULT_ROLE_PROFILES),
     rolePreferences: { ...DEFAULT_ROUTING_POLICY.rolePreferences }
@@ -302,6 +414,10 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
             current.decisionHarness || DEFAULT_DECISION_HARNESS_CONFIG
           )
         : sanitizeDecisionHarnessConfig(current.decisionHarness, DEFAULT_DECISION_HARNESS_CONFIG),
+    disabledVendors:
+      patch?.disabledVendors !== undefined
+        ? sanitizeDisabledVendors(patch.disabledVendors)
+        : sanitizeDisabledVendors(current.disabledVendors),
     roleBindings:
       patch?.roleBindings && typeof patch.roleBindings === 'object'
         ? sanitizeRoleBindings({ ...current.roleBindings, ...patch.roleBindings })
@@ -971,6 +1087,7 @@ export function buildQuotaAwareRoster({
   const ocModelSet = openCodeModelIds ? new Set(openCodeModelIds) : null
   const hardStop = Math.max(50, Math.min(100, Number(policy?.quotaHardStopPct) || 95))
   const failClosedUnknown = Boolean(policy?.failClosedOnUnknownQuota)
+  const disabledSet = buildExcludedVendorSet(policy?.disabledVendors)
 
   const items = SUPER_AGENT_ROSTER.map((entry) => {
     const q = entry.quotaKey ? map.get(entry.quotaKey) : null
@@ -1021,6 +1138,10 @@ export function buildQuotaAwareRoster({
     if (entry.id === 'local-qwen' && localQwenReachable === false) {
       available = false
     }
+    const disabledByPolicy = isAgentInVendorSet(entry, disabledSet)
+    if (disabledByPolicy) {
+      available = false
+    }
     const hasKnownMetric = usedPct !== null || balance !== null
     const unknownBlocked = failClosedUnknown && entry.quotaKey !== null && !hasKnownMetric
     const balanceDepleted = balance !== null && balance.amount <= 0
@@ -1041,6 +1162,7 @@ export function buildQuotaAwareRoster({
       surface: resolvedSurface,
       model: resolvedModel,
       available,
+      disabledByPolicy,
       usedPct,
       remainingPct,
       balance,
@@ -1062,19 +1184,26 @@ export function pickBestAgent(
   rosterItems,
   { role = 'implement', excludeVendors = [], preferredIds = [], policy = DEFAULT_ROUTING_POLICY } = {}
 ) {
-  const excluded = new Set(excludeVendors)
+  const disabledSet = buildExcludedVendorSet(policy?.disabledVendors)
+  const excluded = buildExcludedVendorSet([...(excludeVendors || []), ...(policy?.disabledVendors || [])])
   const pinnedForRole =
     policy?.roleBindings && typeof policy.roleBindings[role] === 'string' && policy.roleBindings[role] !== 'auto'
       ? policy.roleBindings[role].trim()
       : null
   const combinedPreferred = pinnedForRole ? [...preferredIds, pinnedForRole] : [...preferredIds]
   const explicitPreferred = new Set(combinedPreferred)
+  // Policy-disabled vendors are hard-excluded from both routing and failover (never selected even as fallback).
+  const nonDisabledRoster = (rosterItems || []).filter(
+    (a) => a && !a.disabledByPolicy && !isAgentInVendorSet(a, disabledSet)
+  )
+  if (nonDisabledRoster.length === 0) return null
+
   // Cloud-only agents (e.g. Manus research) are only eligible when explicitly requested in preferredIds/roleBindings
   // (and never for coding/implement roles), so depleted local coding pools properly trip the circuit breaker.
-  const eligible = rosterItems.filter(
-    (a) => !a.cloudOnly || (explicitPreferred.has(a.id) && a.roles.includes(role))
+  const eligible = nonDisabledRoster.filter(
+    (a) => !a.cloudOnly || (explicitPreferred.has(a.id) && (a.roles || []).includes(role))
   )
-  const effectiveRoster = eligible.length > 0 ? eligible : rosterItems
+  const effectiveRoster = eligible.length > 0 ? eligible : nonDisabledRoster
   const available = effectiveRoster.filter((a) => a.available && !a.depleted)
   const pool = available.length > 0 ? available : effectiveRoster.filter((a) => a.available)
   if (pool.length === 0) return effectiveRoster[0]
@@ -1088,19 +1217,19 @@ export function pickBestAgent(
 
   // 1. Honor explicit user preference or saved role binding if valid, non-depleted (when healthy pool exists), and not excluded
   for (const pid of combinedPreferred) {
-    const hit = pool.find((a) => a.id === pid && !excluded.has(a.vendor))
+    const hit = pool.find((a) => a.id === pid && !isAgentInVendorSet(a, excluded))
     if (hit) return hit
   }
 
   // 2. Role match + vendor exclusion + policy-weighted score
   const roleAndVendor = pool
-    .filter((a) => a.roles.includes(role) && !excluded.has(a.vendor))
+    .filter((a) => (a.roles || []).includes(role) && !isAgentInVendorSet(a, excluded))
     .sort((a, b) => scoreWithPolicy(b) - scoreWithPolicy(a))
   if (roleAndVendor.length > 0) return roleAndVendor[0]
 
   // 3. Any non-excluded vendor
   const anyOtherVendor = pool
-    .filter((a) => !excluded.has(a.vendor))
+    .filter((a) => !isAgentInVendorSet(a, excluded))
     .sort((a, b) => scoreWithPolicy(b) - scoreWithPolicy(a))
   if (anyOtherVendor.length > 0) return anyOtherVendor[0]
 
@@ -2046,14 +2175,18 @@ export function createSuperAgentManager({
       task.role === 'review' && policy.enforceCrossVendorReview !== false
         ? mission.tasks.filter((x) => x.key !== task.key && x.role !== 'review').map((x) => x.vendor)
         : []
-    const excludeSet = new Set([...failedVendors, ...upstreamVendors])
+    const excludeSet = buildExcludedVendorSet([
+      ...failedVendors,
+      ...upstreamVendors,
+      ...(policy.disabledVendors || [])
+    ])
 
     const roster = getRoster().items
-    const candidates = roster.filter((a) => a.available && !a.depleted && !excludeSet.has(a.vendor))
+    const candidates = roster.filter((a) => a.available && !a.depleted && !isAgentInVendorSet(a, excludeSet))
     if (candidates.length === 0) return false
 
     const nextAgent = pickBestAgent(candidates, { role: task.role, excludeVendors: [...excludeSet], policy })
-    if (!nextAgent || excludeSet.has(nextAgent.vendor)) return false
+    if (!nextAgent || isAgentInVendorSet(nextAgent, excludeSet)) return false
 
     const prevLabel = task.agentLabel || task.agentId
     task.failedVendors = failedVendors

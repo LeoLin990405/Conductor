@@ -75,8 +75,9 @@ import {
   USER_AGENT_MENTION_PATTERNS,
   analyzeParallelBatchPlan,
   applyApprovedDispatchOverrides,
+  applyWorkerMetaToPill,
+  buildAsyncWakeupPromptAndFact,
   buildGroundingExecutionFacts,
-  buildReadOnlyWakeupGuardLine,
   buildThreadSummary,
   buildThreadsOverview,
   callSupervisorBrain as callSupervisorBrainHelper,
@@ -86,12 +87,16 @@ import {
   evaluateBatchDispatchActions,
   findUnansweredAttention,
   formatAwaitingDispatchSummary,
+  handleWorkerStickyAndCooldown,
+  invalidateStickySessionRoute,
+  isQuotaDepletionError,
   matchUserExplicitAgent,
   readGitChangedFiles,
   readGitCommittedChangedFiles,
   readGitDiffStat,
   readGitHead,
   resolveChatSlashPreflight,
+  resolveInitialWorkerPillIdentity,
   resolveUnifiedWorkerDispatch,
   resolveWorktreeInfo as resolveWorktreeInfoHelper,
   shellQuote
@@ -147,6 +152,7 @@ import {
   computeTicketStage,
   ensureThreadWorkspace,
   extractStructuredTraceEvents,
+  formatActiveBackgroundJobsBlock,
   formatMeter,
   looksLikeMalformedProtocolOutput,
   parseFreehandAction,
@@ -428,6 +434,15 @@ export function createSupervisorChatManager({
     return out
   }
 
+  function buildLiveJobsContextBlock(threadId, { excludeJobId = null } = {}) {
+    const liveJobs = getRunningJobsForThread(threadId).map((j) => {
+      const trackedAliveAt =
+        typeof eventScheduler?.getJobLastAliveAt === 'function' ? eventScheduler.getJobLastAliveAt(j.id) : null
+      return trackedAliveAt ? { ...j, lastAliveAt: trackedAliveAt } : j
+    })
+    return formatActiveBackgroundJobsBlock(liveJobs, { nowMs: Date.now(), excludeJobId })
+  }
+
   function collectThreadJobsHistory(th, limit = 24) {
     return collectThreadJobsHistoryFromStore(th, th?.id ? getRunningJobsForThread(th.id) : [], limit)
   }
@@ -662,6 +677,17 @@ export function createSupervisorChatManager({
     if (stopped || !job || (job.status === 'cancelled' && !isStallWakeup)) return
     const th = threads.find((t) => t.id === job.threadId)
     if (!th) return
+
+    const pInit = job.pill || {}
+    const jobQuotaDepleted = isQuotaDepletionError(pInit.error || '') || isQuotaDepletionError(pInit.output || '')
+    if (job.status === 'failed' || isStallWakeup || eventMeta?.eventKind === 'job.empty_exit' || jobQuotaDepleted) {
+      invalidateStickySessionRoute(th, {
+        role: parseSaWorkerCommandSpec(job.act?.command || '')?.role || 'implement',
+        agentId: pInit.agentId || job.act?._resolvedAgent || null,
+        vendor: jobQuotaDepleted ? pInit.vendor || null : null,
+        reason: isStallWakeup ? 'job_stalled' : eventMeta?.eventKind === 'job.empty_exit' ? 'job_empty_exit' : jobQuotaDepleted ? 'quota_depleted' : 'job_failed'
+      })
+    }
 
     // 1. Attention Pinning: if the user already has an unanswered `awaiting_answer` question,
     // NEVER silently overwrite or auto-push past their decision! Just record completion in the
@@ -965,44 +991,18 @@ export function createSupervisorChatManager({
           : liveFleetHosts.find((h) => h.id === hostId) || liveFleetHosts[0]
 
       const now = Date.now()
-      const filesTxt =
-        Array.isArray(p.changedFiles) && p.changedFiles.length > 0
-          ? p.changedFiles.slice(0, 12).map((f) => `${f.status}:${f.path}`).join(', ')
-          : 'none'
-      let readableExcerpt = extractReadableOutput(String(p.output || '(no output)'))
-      if (p.outputFilePath) {
-        try {
-          const diskOut = fs.existsSync(p.outputFilePath) ? fs.readFileSync(p.outputFilePath, 'utf8').trim() : ''
-          if (diskOut.length > readableExcerpt.length) readableExcerpt = diskOut
-        } catch {
-          // ignore unreadable scratch file
-        }
-      }
-      const effectiveJobStatus = isStallWakeup ? 'stalled' : job.status || 'done'
-      const eventDirective =
-        eventMeta?.kind === 'job.stalled' || eventMeta?.eventKind === 'job.empty_exit'
-          ? eventMeta.escalateToHuman
-            ? `[EVENT_ESCALATE kind=${eventMeta.kind || eventMeta.eventKind} retries=${eventMeta.retryCount}/${eventMeta.maxRetries}] Auto-retry limit reached. Ask the user via {"action":"ask",...} whether to retry with a specific agent or skip this stream.`
-            : `[EVENT_AUTO_RECOVERY kind=${eventMeta.kind || eventMeta.eventKind} retry=${eventMeta.retryCount}/${eventMeta.maxRetries} excludeVendors=${(eventMeta.excludeVendors || []).join(',')}] Policy A: automatically re-dispatch this stream via \`sa-worker --agent auto --exclude-vendor ${p.vendor || 'stepfun'}\` (the old stalled job was already superseded). Reason: ${eventMeta.reason || eventMeta.emptyReason || 'stalled/empty exit'}`
-          : null
-      const readOnlyGuardLine = buildReadOnlyWakeupGuardLine(liveThread, p, effectiveJobStatus)
-      const wakeupPrompt = [
-        `[ASYNC_JOB_EVENT kind=${eventMeta?.kind || eventMeta?.eventKind || 'job.completed'} jobId=${job.id} status=${effectiveJobStatus} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
-        `Title: ${p.title || '后台任务'}`,
-        `Worker: ${p.agentLabel || p.agentId || 'worker'}${p.modelUsed ? ` / ${formatModelIdentity(p.modelUsed)}` : ''}`,
-        `Changed files: ${filesTxt}`,
-        p.outputFilePath ? `Saved output file: ${p.outputFilePath}` : null,
-        p.digestPath ? `Digest file: ${p.digestPath}` : null,
-        p.logPath ? `Full log: ${p.logPath}` : null,
-        p.error ? `Error: ${p.error}` : null,
-        eventDirective,
-        readOnlyGuardLine,
-        `Output excerpt:\n${readableExcerpt.slice(0, 2600)}`,
-        '',
-        'Instruction: A background worker event just woke you up. Summarize concisely in Chinese and act on the event (auto-retry with another vendor if instructed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}).'
-      ]
-        .filter((x) => x !== null)
-        .join('\n')
+      const liveSiblingJobsBlock = buildLiveJobsContextBlock(liveThread.id, { excludeJobId: job.id })
+      const { effectiveJobStatus, wakeupPrompt, wakeupFact } = buildAsyncWakeupPromptAndFact({
+        job,
+        res,
+        eventMeta,
+        isStallWakeup,
+        liveThread,
+        liveSiblingJobsBlock,
+        extractReadableFn: extractReadableOutput,
+        formatModelIdentityFn: formatModelIdentity,
+        formatCleanWakeupWorkerLabelFn: formatCleanWakeupWorkerLabel
+      })
 
       const wakeupMsg = {
         id: `m_a_${now.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
@@ -1015,23 +1015,7 @@ export function createSupervisorChatManager({
         wakeupJobStatus: effectiveJobStatus,
         wakeupWorkerLabel: formatCleanWakeupWorkerLabel(p.agentLabel, p.agentId, p.modelUsed),
         wakeupElapsedSec: sec,
-        _wakeupFact: {
-          title: p.title || '后台任务',
-          worker: formatCleanWakeupWorkerLabel(p.agentLabel, p.agentId, p.modelUsed),
-          model: p.modelUsed || '',
-          elapsedSec: sec,
-          ...(p.isolatedBranch ? { mergeSummary: p.mergeConflictBranch ? `merge_conflict:${p.mergeConflictBranch}` : `merged:${p.isolatedBranch}` } : {}),
-          status: effectiveJobStatus,
-          exitCode: res?.exitCode ?? (effectiveJobStatus === 'done' ? 0 : 1),
-          error: p.error || null,
-          changedFiles: Array.isArray(p.changedFiles)
-            ? p.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
-            : [],
-          outputTail:
-            readableExcerpt.length > 3600
-              ? `${readableExcerpt.slice(0, 2200)}\n...\n${readableExcerpt.slice(-1360)}`
-              : readableExcerpt
-        },
+        _wakeupFact: wakeupFact,
         brainId: brain.id,
         brainLabel: brain.label,
         targetHost: hostId,
@@ -1611,6 +1595,7 @@ export function createSupervisorChatManager({
           memoryFile: ws.memoryFile,
           scratchDir: ws.scratchDir,
           roleBindings: initialEffectivePolicy?.roleBindings || null,
+          disabledVendors: initialEffectivePolicy?.disabledVendors || null,
           targetHost
         })
 
@@ -1807,24 +1792,17 @@ export function createSupervisorChatManager({
         if (checkpoint.block) {
           groundingParts.push(checkpoint.block)
         }
-        const liveJobs = getRunningJobsForThread(thread.id)
-        if (liveJobs.length > 0) {
-          const jobLines = liveJobs.map((j) => {
-            const s = serializeJobSummary(j)
-            const sec = Math.round(s.elapsedMs / 1000)
-            const mod = s.modelUsed ? `/${formatModelIdentity(s.modelUsed)}` : ''
-            const procs = s.procCount > 1 ? ` · ${s.procCount} procs` : ''
-            const tail = s.progressTail ? ` | tail: ${s.progressTail.slice(-120)}` : ''
-            return `- [${s.jobId}] "${s.title}" (${s.agentLabel}${mod}, running ${sec}s${procs})${tail}`
-          })
-          groundingParts.push(
-            `[Active Background Jobs (${liveJobs.length}) — currently running asynchronously; do NOT re-dispatch them unless user asks]\n${jobLines.join('\n')}`
-          )
+        const liveJobsBlock = buildLiveJobsContextBlock(thread.id, {
+          excludeJobId: assistantMsg?.isAsyncWakeup ? assistantMsg.wakeupJobId || null : null
+        })
+        if (liveJobsBlock) {
+          groundingParts.push(liveJobsBlock)
         }
         if (groundingParts.length > 0) {
           loopMessages.push({
             role: 'user',
-            content: groundingParts.join('\n\n')
+            content: groundingParts.join('\n\n'),
+            _isGrounding: true
           })
         }
         for (const hm of historyMsgs) {
@@ -1832,7 +1810,7 @@ export function createSupervisorChatManager({
         }
         if (userText && loopMessages.length > 0) {
           const lastMsg = loopMessages[loopMessages.length - 1]
-          if (lastMsg?.role === 'user' && lastMsg.content !== userText) {
+          if (lastMsg?.role === 'user' && !lastMsg._isGrounding && lastMsg.content !== userText) {
             lastMsg.content = userText
           }
         }
@@ -1891,10 +1869,26 @@ export function createSupervisorChatManager({
 
       if (!resumeState) {
         const firstMeter = updateMeter(1)
-        if (loopMessages.length > 0 && loopMessages[loopMessages.length - 1].role === 'user') {
-          loopMessages[loopMessages.length - 1].content = `${loopMessages[loopMessages.length - 1].content}\n\n${firstMeter}`
+        const turnLiveJobsBlock = buildLiveJobsContextBlock(thread.id, {
+          excludeJobId: assistantMsg?.isAsyncWakeup ? assistantMsg.wakeupJobId || null : null
+        })
+        const appendLiveAndMeter = (baseText) => {
+          const body = String(baseText || '')
+          const parts = [body]
+          if (turnLiveJobsBlock && !body.includes('[Active Background Jobs')) {
+            parts.push(turnLiveJobsBlock)
+          }
+          parts.push(firstMeter)
+          return parts.filter(Boolean).join('\n\n')
+        }
+        if (
+          loopMessages.length > 0 &&
+          loopMessages[loopMessages.length - 1].role === 'user' &&
+          !loopMessages[loopMessages.length - 1]._isGrounding
+        ) {
+          loopMessages[loopMessages.length - 1].content = appendLiveAndMeter(loopMessages[loopMessages.length - 1].content)
         } else {
-          loopMessages.push({ role: 'user', content: `${userText}\n\n${firstMeter}` })
+          loopMessages.push({ role: 'user', content: appendLiveAndMeter(userText) })
         }
       }
       persistAndNotify()
@@ -2125,7 +2119,11 @@ export function createSupervisorChatManager({
             ...(domainHarnessEffective?.decisionHarness || {})
           }
           const replyHarnessCfg = sanitizeDecisionHarnessConfig(mergedDecisionHarness)
-          const executedFacts = buildGroundingExecutionFacts(assistantMsg, extractReadableOutput, { thread })
+          const executedFacts = buildGroundingExecutionFacts(assistantMsg, extractReadableOutput, {
+            thread,
+            maxOutputTailChars: 5400,
+            maxPriorSiblingChars: 1400
+          })
           const turnDispatchedAsync = (assistantMsg.delegations || []).some((d) => d?.status === 'working' && d?.async)
           if (replyHarnessCfg.grounding !== 'off' && executedFacts.length > 0 && finalContent && !turnDispatchedAsync) {
             let groundingRes = await evaluateResponseGrounding({
@@ -2714,7 +2712,8 @@ export function createSupervisorChatManager({
                     model: unified.profile?.model || '',
                     mode: spec.mode || '',
                     effort: unified.profile?.effort && unified.profile.effort !== 'auto' ? unified.profile.effort : '',
-                    context: unified.profile?.context && unified.profile.context !== 'auto' ? unified.profile.context : ''
+                    context: unified.profile?.context && unified.profile.context !== 'auto' ? unified.profile.context : '',
+                    excludeVendors: act._excludeVendors || []
                   })
                   if (act.command !== origCmd && (!spec.agent || spec.agent === 'auto')) {
                     act._autoRoutedNote = `[auto-routed by local router from --agent auto -> ${unified.agent.id}${unified.profile?.model ? ` / ${unified.profile.model}` : ''}]`
@@ -2743,13 +2742,15 @@ export function createSupervisorChatManager({
             if (meta.isFleet) fleetCalls += 1
 
             const timeoutPolicy = resolveAdaptiveTimeoutPolicy(act.command, act.timeoutSec)
+            const stepSpec = parsedSpecs[idx] || parseSaWorkerCommandSpec(act.command)
+            const initPillId = resolveInitialWorkerPillIdentity({ act, stepSpec, meta, roster, scratchDir: ws.scratchDir })
             const pill = {
               key: isParallelBatch ? `${keyPrefix}${step}_${idx + 1}` : `${keyPrefix}${step}`,
               title: meta.title,
               role: meta.isFleet ? 'fleet' : meta.isWorker ? 'worker' : 'shell',
-              agentId: meta.isFleet ? 'sa-fleet' : meta.isWorker ? 'sa-worker' : 'shell',
-              agentLabel: meta.agentLabel,
-              vendor: meta.isFleet ? 'homelab' : meta.isWorker ? 'multi' : 'local',
+              agentId: initPillId.agentId,
+              agentLabel: initPillId.agentLabel,
+              vendor: initPillId.vendor,
               command: act.command,
               timeoutSec: act.timeoutSec,
               maxSec: timeoutPolicy.maxSec,
@@ -2758,6 +2759,7 @@ export function createSupervisorChatManager({
               extendedSec: 0,
               activityState: 'active',
               idleMs: 0,
+              lastAliveAt: Date.now(),
               status: 'working',
               progressTail: meta.isFleet
                 ? '正在通过 sa-fleet 跨机执行…'
@@ -2768,6 +2770,7 @@ export function createSupervisorChatManager({
               traceEvents: [],
               changedFiles: [],
               logPath: null,
+              ...(initPillId.outputFilePath ? { outputFilePath: initPillId.outputFilePath } : {}),
               exitCode: null,
               error: null,
               elapsedMs: 0,
@@ -2784,7 +2787,7 @@ export function createSupervisorChatManager({
                 pillKey: pill.key,
                 title: pill.title,
                 role: pill.role,
-                agentId: act._resolvedAgent || pill.agentId,
+                agentId: pill.agentId,
                 agentLabel: pill.agentLabel,
                 requestedAgent: act._requestedAgent || null,
                 resolvedModel: act._resolvedModel || null,
@@ -2904,72 +2907,22 @@ export function createSupervisorChatManager({
             }
             try {
             const effectiveCwd = isolatedWorktree?.worktreePath || worktreeInfo.path
-            const applyWorkerMeta = (wm) => {
-              if (!wm) return false
-              let changed = false
-              const agentChanged = Boolean(wm.agentId && pill.agentId !== wm.agentId)
-              if (agentChanged) {
-                pill.agentId = wm.agentId
-                changed = true
-                // A failover target has no identity until it reports one; never carry
-                // the failed vendor's model/provider into the backup worker's status.
-                if (!wm.modelUsed) {
-                  if (pill.modelUsed) changed = true
-                  if (pill.modelProvider) changed = true
-                  if (pill.modelSource) changed = true
-                  pill.modelUsed = null
-                  pill.modelProvider = null
-                  pill.modelSource = null
-                  if (act) act._resolvedModel = ''
-                }
-              }
-              if (wm.agentLabel && pill.agentLabel !== wm.agentLabel) {
-                pill.agentLabel = wm.agentLabel
-                changed = true
-              }
-              if (wm.vendor && pill.vendor !== wm.vendor) {
-                pill.vendor = wm.vendor
-                changed = true
-              }
-              if (wm.execMode && pill.execMode !== wm.execMode) {
-                pill.execMode = wm.execMode
-                changed = true
-              }
-              if (wm.effort && pill.effort !== wm.effort) {
-                pill.effort = wm.effort
-                changed = true
-              }
-              if (wm.modelUsed !== undefined && wm.modelUsed !== null && pill.modelUsed !== wm.modelUsed) {
-                pill.modelUsed = wm.modelUsed
-                changed = true
-              }
-              if (wm.modelProvider !== undefined && (wm.modelProvider || null) !== (pill.modelProvider || null)) {
-                pill.modelProvider = wm.modelProvider || null
-                changed = true
-              }
-              if (wm.modelSource !== undefined && (wm.modelSource || null) !== (pill.modelSource || null)) {
-                pill.modelSource = wm.modelSource || null
-                changed = true
-              }
-              if (wm.contextPreset && pill.contextPreset !== wm.contextPreset) {
-                pill.contextPreset = wm.contextPreset
-                changed = true
-              }
-              if (wm.failoverNote && pill.failoverNote !== wm.failoverNote) {
-                pill.failoverNote = wm.failoverNote
-                changed = true
-              }
-              if (wm.savedOutputPath && pill.outputFilePath !== wm.savedOutputPath) {
-                pill.outputFilePath = wm.savedOutputPath
-                changed = true
-              }
-              return changed
-            }
+            const applyWorkerMeta = (wm) => applyWorkerMetaToPill(pill, wm, act)
 
             let extEntry = null
             const beforeChangedFiles =
               meta.isWorker && effectiveCwd ? await readGitChangedFiles(effectiveCwd) : []
             const beforeHead = meta.isWorker && effectiveCwd ? await readGitHead(effectiveCwd) : null
+            const stepCmdSpec = meta.isWorker ? parseSaWorkerCommandSpec(act.command) : null
+            const stepRole = stepCmdSpec?.role || 'implement'
+            const stepExcludeVendors = Array.from(
+              new Set([
+                ...(Array.isArray(act._excludeVendors) ? act._excludeVendors : []),
+                ...(Array.isArray(stepCmdSpec?.excludeVendors) ? stepCmdSpec.excludeVendors : []),
+                ...(Array.isArray(livePolicy?.disabledVendors) ? livePolicy.disabledVendors : [])
+              ])
+            )
+            const cooledInThisStep = new Set()
             let res
             try {
               res = await bashRunner({
@@ -2983,6 +2936,8 @@ export function createSupervisorChatManager({
                 rosterFile: ws.rosterFile,
                 recalledMemoriesFile: recalledMemoryBlock ? recalledMemFile : '',
                 memfwVaultRoot,
+                excludeVendors: stepExcludeVendors,
+                disabledVendors: Array.isArray(livePolicy?.disabledVendors) ? livePolicy.disabledVendors : [],
                 targetHost,
                 signal: jobSignal,
                 registerExtender: (ext) => {
@@ -2995,9 +2950,38 @@ export function createSupervisorChatManager({
                 onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, procCount, cpuSec, workerMeta }) => {
                   // Only stamp worker identity onto actual `sa-worker` pills — never let `shell cat step.log` hijack pill metadata
                   const prevFailoverNote = pill.failoverNote || ''
+                  const prevAgentId = pill.agentId || ''
+                  const prevVendor = pill.vendor || ''
                   const parsedWorkerMeta = meta.isWorker ? workerMeta || parseSaWorkerMetadata(tail) : null
                   const metaChanged = meta.isWorker ? applyWorkerMeta(parsedWorkerMeta) : false
-                  emitWorkerProgressEvents({ threadId: thread.id, turnId: assistantMsg.id, worktreeInfo, pill, prevFailoverNote, parsedWorkerMeta, metaChanged, recordThreadEvent })
+                  emitWorkerProgressEvents({
+                    threadId: thread.id,
+                    turnId: assistantMsg.id,
+                    worktreeInfo,
+                    pill,
+                    prevFailoverNote,
+                    prevAgentId,
+                    prevVendor,
+                    excludeVendors: stepExcludeVendors,
+                    parsedWorkerMeta,
+                    metaChanged,
+                    recordThreadEvent
+                  })
+                  if (meta.isWorker && pill.failoverNote && pill.failoverNote !== prevFailoverNote) {
+                    handleWorkerStickyAndCooldown({
+                      thread,
+                      role: stepRole,
+                      pill,
+                      act,
+                      workerMeta: parsedWorkerMeta,
+                      prevAgentId,
+                      cooledSet: cooledInThisStep,
+                      roster,
+                      recordInfraCooldown,
+                      isFailover: true
+                    })
+                  }
+                  if (metaChanged && pill.jobId) eventScheduler.refreshCursor?.(thread.id)
                   if (tail) {
                     pill.progressTail = tail
                     const freshEvents = extractStructuredTraceEvents(tail, { maxEvents: 12 })
@@ -3014,7 +2998,10 @@ export function createSupervisorChatManager({
                     }
                   }
                   pill.elapsedMs = elapsedMs
-                  if (typeof idleMs === 'number') pill.idleMs = idleMs
+                  if (typeof idleMs === 'number') {
+                    pill.idleMs = idleMs
+                    pill.lastAliveAt = Date.now() - Math.max(0, idleMs)
+                  }
                   if (activityState) pill.activityState = activityState
                   if (typeof maxSec === 'number' && maxSec > 0) pill.maxSec = maxSec
                   if (typeof idleSec === 'number' && idleSec > 0) pill.idleSec = idleSec
@@ -3056,12 +3043,36 @@ export function createSupervisorChatManager({
             }
 
             const prevFinalFailover = pill.failoverNote || ''
+            const prevFinalAgentId = pill.agentId || ''
+            const prevFinalVendor = pill.vendor || ''
             const finalWorkerMeta = meta.isWorker ? res.workerMeta || parseSaWorkerMetadata(res.output) : null
             const finalMetaChanged = meta.isWorker ? applyWorkerMeta(finalWorkerMeta) : false
-            emitWorkerProgressEvents({ threadId: thread.id, turnId: assistantMsg.id, worktreeInfo, pill, prevFailoverNote: prevFinalFailover, parsedWorkerMeta: finalWorkerMeta, metaChanged: finalMetaChanged, recordThreadEvent })
-            // Credit infra cooldown to the pre-failover agent so broken adapters never loop 10x
-            if (meta.isWorker && finalWorkerMeta?.failoverFromAgentId) {
-              recordInfraCooldown(finalWorkerMeta.failoverFromAgentId, finalWorkerMeta.failoverReason || 'failover')
+            emitWorkerProgressEvents({
+              threadId: thread.id,
+              turnId: assistantMsg.id,
+              worktreeInfo,
+              pill,
+              prevFailoverNote: prevFinalFailover,
+              prevAgentId: prevFinalAgentId,
+              prevVendor: prevFinalVendor,
+              excludeVendors: stepExcludeVendors,
+              parsedWorkerMeta: finalWorkerMeta,
+              metaChanged: finalMetaChanged,
+              recordThreadEvent
+            })
+            if (meta.isWorker && (finalWorkerMeta?.failoverFromAgentId || pill.failoverNote)) {
+              handleWorkerStickyAndCooldown({
+                thread,
+                role: stepRole,
+                pill,
+                act,
+                workerMeta: finalWorkerMeta,
+                prevAgentId: prevFinalAgentId,
+                cooledSet: cooledInThisStep,
+                roster,
+                recordInfraCooldown,
+                isFailover: true
+              })
             }
             pill.elapsedMs = res.elapsedMs || Date.now() - pill.startedAt
             pill.finishedAt = Date.now()
@@ -3212,12 +3223,17 @@ export function createSupervisorChatManager({
               })
             }
             if (meta.isWorker && !res.cancelled) {
-              if (!res.ok) {
-                const fKind = classifyFailureKind(pill.error || pill.output || '', { model: pill.modelUsed || '' })
-                if (fKind === 'infra_error') {
-                  recordInfraCooldown(pill.agentId, pill.error || 'infra_error')
-                }
-              }
+              handleWorkerStickyAndCooldown({
+                thread,
+                role: stepRole,
+                pill,
+                act,
+                res,
+                cooledSet: cooledInThisStep,
+                roster,
+                recordInfraCooldown,
+                classifyFailureKindFn: classifyFailureKind
+              })
               const cmdSpec = parseSaWorkerCommandSpec(act.command)
               const expRepo = worktreeInfo.remoteRepoName || worktreeInfo.folderName || ''
               const testsPassed = Boolean(res.ok && detectVerifiedTestPass(pill.output))

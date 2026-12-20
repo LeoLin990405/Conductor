@@ -500,7 +500,7 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `grok -p --output-format stream-json` supports --permission-mode plan and prompt-emulated slash directives.'
+    notes: 'Headless `grok -p --always-approve --output-format stream-json` enforces plan mode via `--disallowed-tools write,search_replace --no-plan` and prompt-emulated slash directives.'
   }),
   'kimi-k31': freezeProfile({
     id: 'kimi-k31',
@@ -1429,8 +1429,9 @@ export function buildHeadlessCommandSpec(
       }
     }
     case 'pi': {
-      // Ephemeral `--no-session` avoids SQLite/session file contention under concurrent workers.
-      const args = ['-p', '--no-session']
+      // Ephemeral `--no-session` avoids SQLite/session file contention under concurrent workers;
+      // `--mode json` streams real-time JSONL progress so active workers never hit false idle timeouts.
+      const args = ['-p', '--no-session', '--mode', 'json']
       if (cleanMode === 'plan') {
         args.push('--exclude-tools', 'edit,write')
       }
@@ -1443,16 +1444,18 @@ export function buildHeadlessCommandSpec(
         args.push('--model', piModel)
       }
       args.push(text)
-      return { cmd: 'pi', args, stdinText: null, cwd: workDir }
+      return { cmd: 'pi', args, stdinText: null, cwd: workDir, streamProtocol: 'pi-jsonl' }
     }
     case 'omp': {
-      const args = ['-p']
+      // Ephemeral `--no-session` + `--mode json` streams real-time pi-agent-core JSONL progress.
+      const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
+      const args = ['-p', '--no-session', '--mode', 'json']
       if (model) {
         const ompModel = !model.includes('/') && /^doubao-/i.test(model) ? `doubao/${model}` : model
         args.push('--model', ompModel)
       }
-      args.push(text)
-      return { cmd: 'omp', args, stdinText: null, cwd: workDir }
+      args.push(effectivePrompt)
+      return { cmd: 'omp', args, stdinText: null, cwd: workDir, streamProtocol: 'pi-jsonl' }
     }
     case 'zcode': {
       // zcode 0.18.4 rejects `--mode plan` in headless `-p` mode; enforce read-only via `--disallowed-tools`
@@ -1501,11 +1504,10 @@ export function buildHeadlessCommandSpec(
       }
     }
     case 'grok': {
-      const args = ['-p', text]
+      const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
+      const args = ['-p', effectivePrompt, '--always-approve']
       if (cleanMode === 'plan') {
-        args.push('--permission-mode', 'plan')
-      } else {
-        args.push('--always-approve')
+        args.push('--disallowed-tools', 'write,search_replace', '--no-plan')
       }
       args.push('--output-format', 'stream-json')
       if (cleanEffort) {
@@ -1549,7 +1551,10 @@ export function buildHeadlessCommandSpec(
         const mcodeEffort = cleanEffort === 'xhigh' || cleanEffort === 'ultra' ? 'max' : cleanEffort
         args.push('--effort', mcodeEffort)
       }
-      if (model) args.push('--model', model)
+      if (model) {
+        const mcodeModel = model.includes('/') ? model : `minimax/${model}`
+        args.push('--model', mcodeModel)
+      }
       if (outputFile) args.push('-o', outputFile)
       args.push(effectivePrompt)
       return {
@@ -1639,9 +1644,74 @@ function formatCodexErrorInfo(errInfo, fallbackMsg = '') {
   return (msg || code || '').slice(0, 220)
 }
 
+function detectStreamJsonCancelError(obj) {
+  if (!obj || typeof obj !== 'object') return ''
+  const stopReason = String(
+    obj.stop_reason || obj.stopReason || obj.message?.stop_reason || obj.message?.stopReason || ''
+  ).trim().toLowerCase()
+  const toolNotRun = String(
+    obj.toolNotRun || obj.tool_not_run || obj.message?.toolNotRun || obj.message?.tool_not_run || ''
+  ).trim().toLowerCase()
+  const rawErrFields = [
+    obj.subtype,
+    obj.reason,
+    typeof obj.error === 'string' ? obj.error : obj.error?.type,
+    obj.error?.code,
+    obj.error?.message,
+    typeof obj.result === 'string' && /PermissionCancelled/i.test(obj.result) ? obj.result : ''
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).trim())
+  const permCancelHit = rawErrFields.find((s) => /PermissionCancelled/i.test(s))
+  if (permCancelHit) {
+    return /PermissionCancelled/i.test(permCancelHit) && permCancelHit.startsWith('PermissionCancelled')
+      ? permCancelHit.slice(0, 280)
+      : `PermissionCancelled: ${permCancelHit.slice(0, 260)}`
+  }
+  if (stopReason === 'cancelled') {
+    const detail = rawErrFields.find(Boolean) || 'stop_reason=cancelled'
+    return `PermissionCancelled (${detail})`.slice(0, 280)
+  }
+  if (toolNotRun === 'cancelled') {
+    const detail = rawErrFields.find(Boolean) || 'toolNotRun=cancelled'
+    return `PermissionCancelled (${detail})`.slice(0, 280)
+  }
+  const blockLists = [
+    Array.isArray(obj.message?.content) ? obj.message.content : null,
+    Array.isArray(obj.content) ? obj.content : null,
+    Array.isArray(obj.tool_results) ? obj.tool_results : null
+  ].filter(Boolean)
+  for (const blocks of blockLists) {
+    for (const blk of blocks) {
+      if (!blk || typeof blk !== 'object') continue
+      const bToolNotRun = String(blk.toolNotRun || blk.tool_not_run || '').trim().toLowerCase()
+      const bStopReason = String(blk.stop_reason || blk.stopReason || '').trim().toLowerCase()
+      const bText =
+        typeof blk.content === 'string'
+          ? blk.content
+          : Array.isArray(blk.content)
+            ? extractContentBlocksText(blk.content)
+            : String(blk.error?.message || blk.error || blk.text || '')
+      if (/PermissionCancelled/i.test(bText)) {
+        return `PermissionCancelled: ${bText.replace(/\s+/g, ' ').trim().slice(0, 260)}`
+      }
+      if (bToolNotRun === 'cancelled') {
+        const msg = bText.replace(/\s+/g, ' ').trim()
+        return msg ? `PermissionCancelled (toolNotRun=cancelled): ${msg.slice(0, 220)}` : 'PermissionCancelled (toolNotRun=cancelled)'
+      }
+      if (bStopReason === 'cancelled') {
+        const msg = bText.replace(/\s+/g, ' ').trim()
+        return msg ? `PermissionCancelled (stop_reason=cancelled): ${msg.slice(0, 220)}` : 'PermissionCancelled (stop_reason=cancelled)'
+      }
+    }
+  }
+  return ''
+}
+
 /**
  * Parse one NDJSON event line from `claude/grok --output-format stream-json`,
- * `codex exec --json`, or `mcode exec --output-format stream-json`
+ * `codex exec --json`, `mcode exec --output-format stream-json`, `dsh headless --json`,
+ * or `pi/omp --mode json`
  * into a crisp human-readable progress line + assistant text / final result / structured error.
  */
 export function parseStructuredCliEvent(line, protocol = '') {
@@ -1747,7 +1817,168 @@ export function parseStructuredCliEvent(line, protocol = '') {
     return null
   }
 
+  if (protocol === 'pi-jsonl') {
+    if (obj.type === 'session') {
+      return { progressLine: '已建立会话…' }
+    }
+    if (obj.type === 'agent_start') {
+      return { progressLine: '开始执行任务…' }
+    }
+    if (obj.type === 'turn_start') {
+      return { progressLine: '开始推演任务…' }
+    }
+    if (obj.type === 'message_start') {
+      const mId = typeof obj.message?.model === 'string' ? obj.message.model.trim() : ''
+      return mId ? { progressLine: `模型已就绪: ${mId}`, initModel: mId } : { ignored: true }
+    }
+    if (obj.type === 'message_update') {
+      const ev = obj.assistantMessageEvent
+      if (!ev || typeof ev !== 'object') return { ignored: true }
+      if (ev.type === 'thinking_delta' && typeof ev.delta === 'string' && ev.delta.trim()) {
+        return { progressLine: `思考中: ${ev.delta.trim().slice(0, 90)}` }
+      }
+      if (ev.type === 'text_delta' && typeof ev.delta === 'string' && ev.delta.trim()) {
+        const lastLn = ev.delta.trim().split(/\r?\n/).filter(Boolean).at(-1) || ''
+        return lastLn ? { progressLine: lastLn.slice(0, 120) } : { ignored: true }
+      }
+      if (ev.type === 'text_end' && typeof ev.content === 'string' && ev.content.trim()) {
+        const txt = ev.content.trim()
+        const lastLn = txt.split(/\r?\n/).filter(Boolean).at(-1) || ''
+        return { progressLine: lastLn.slice(0, 120), assistantText: txt }
+      }
+      if (ev.type === 'toolcall_start' && ev.toolName) {
+        return { progressLine: `准备调用工具 ${ev.toolName}` }
+      }
+      if (ev.type === 'toolcall_end' && ev.toolCall?.name) {
+        const inp = ev.toolCall.arguments && typeof ev.toolCall.arguments === 'object' ? ev.toolCall.arguments : {}
+        const target = inp.file_path || inp.path || inp.pattern || inp.command || inp.query || ''
+        const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+        return { progressLine: shortTarget ? `调用 ${ev.toolCall.name}: ${shortTarget}` : `调用工具 ${ev.toolCall.name}` }
+      }
+      if (ev.type === 'error') {
+        const errText = String(ev.error?.errorMessage || ev.error?.message || ev.error || ev.reason || '模型流式报错').trim()
+        return { progressLine: `报错: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+      }
+      return { ignored: true }
+    }
+    if (obj.type === 'tool_execution_start') {
+      const name = String(obj.toolName || 'tool')
+      const args = obj.args && typeof obj.args === 'object' ? obj.args : {}
+      const target = args.file_path || args.path || args.pattern || args.command || args.query || ''
+      const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+      return { progressLine: shortTarget ? `调用 ${name}: ${shortTarget}` : `调用工具 ${name}` }
+    }
+    if (obj.type === 'tool_execution_update') {
+      const name = String(obj.toolName || 'tool')
+      return { progressLine: `工具执行中: ${name}` }
+    }
+    if (obj.type === 'tool_execution_end') {
+      if (obj.isError) {
+        const name = String(obj.toolName || 'tool')
+        return { progressLine: `工具执行失败: ${name}` }
+      }
+      return { ignored: true }
+    }
+    if (obj.type === 'message_end') {
+      const msg = obj.message
+      if (msg && msg.role === 'assistant') {
+        const mId = typeof msg.model === 'string' ? msg.model.trim() : ''
+        if (msg.stopReason === 'error' || msg.errorMessage) {
+          const errText = String(msg.errorMessage || msg.error || '模型返回错误').trim()
+          return {
+            progressLine: `执行失败: ${errText.slice(0, 120)}`,
+            errorMessage: errText.slice(0, 320),
+            ...(mId ? { initModel: mId } : {})
+          }
+        }
+        const txt = extractContentBlocksText(msg.content)
+        if (txt) {
+          const lastLn = txt.split(/\r?\n/).filter(Boolean).at(-1) || ''
+          return {
+            progressLine: lastLn.slice(0, 120),
+            assistantText: txt,
+            ...(mId ? { initModel: mId } : {})
+          }
+        }
+        return mId ? { progressLine: `模型已就绪: ${mId}`, initModel: mId } : { ignored: true }
+      }
+      return { ignored: true }
+    }
+    if (obj.type === 'turn_end') {
+      const msg = obj.message
+      if (msg && msg.role === 'assistant') {
+        if (msg.stopReason === 'error' || msg.errorMessage) {
+          const errText = String(msg.errorMessage || msg.error || '回合执行失败').trim()
+          return { progressLine: `执行失败: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+        }
+        const txt = extractContentBlocksText(msg.content)
+        if (txt) return { progressLine: '步骤完成，正在整理结果…', assistantText: txt }
+      }
+      return { ignored: true }
+    }
+    if (obj.type === 'agent_end') {
+      const msgs = Array.isArray(obj.messages) ? obj.messages : []
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        const msg = msgs[i]
+        if (!msg || msg.role !== 'assistant') continue
+        const mId = typeof msg.model === 'string' ? msg.model.trim() : ''
+        const txt = extractContentBlocksText(msg.content)
+        if ((msg.stopReason === 'error' || msg.errorMessage) && !txt) {
+          const errText = String(msg.errorMessage || msg.error || '模型执行失败').trim()
+          return {
+            progressLine: `执行失败: ${errText.slice(0, 120)}`,
+            errorMessage: errText.slice(0, 320),
+            ...(mId ? { initModel: mId } : {})
+          }
+        }
+        if (txt) {
+          if (obj.willRetry) {
+            return { progressLine: '正在重试推演…', assistantText: txt, ...(mId ? { initModel: mId } : {}) }
+          }
+          return {
+            progressLine: '已完成输出，正在整理结果…',
+            finalResult: txt,
+            clearTransientError: true,
+            ...(mId ? { initModel: mId } : {})
+          }
+        }
+      }
+      return { ignored: true }
+    }
+    if (obj.type === 'agent_settled') {
+      if (obj.aborted === true) {
+        return { progressLine: '会话已中止', errorMessage: 'pi/omp session aborted (agent_settled aborted=true)' }
+      }
+      return { ignored: true }
+    }
+    if (obj.type === 'auto_retry_start') {
+      const msg = String(obj.errorMessage || '').trim()
+      return {
+        progressLine: `自动重试 (${obj.attempt || 1}/${obj.maxAttempts || '?'})${msg ? `: ${msg.slice(0, 80)}` : ''}`
+      }
+    }
+    if (obj.type === 'auto_retry_end') {
+      if (obj.success === false) {
+        const errText = String(obj.finalError || obj.errorMessage || 'auto_retry_end failed').trim()
+        return { progressLine: `重试耗尽: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+      }
+      return { progressLine: '重试成功，继续执行…', clearTransientError: true }
+    }
+    if (obj.type === 'error') {
+      const errText = String(obj.error?.message || obj.message || obj.error || '执行报错').trim()
+      return { progressLine: `报错: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+    }
+    return null
+  }
+
   if (protocol === 'claude-stream-json') {
+    const cancelErr = detectStreamJsonCancelError(obj)
+    if (cancelErr) {
+      return {
+        progressLine: `执行被权限中止: ${cancelErr.slice(0, 120)}`,
+        errorMessage: cancelErr.slice(0, 320)
+      }
+    }
     if (obj.type === 'system' && obj.subtype === 'init' && typeof obj.model === 'string' && obj.model) {
       return { progressLine: `模型已就绪: ${obj.model}`, initModel: obj.model }
     }
@@ -1898,6 +2129,7 @@ export function extractReadableOutput(rawText, protocol = 'claude-stream-json') 
     if (!t.startsWith('{')) continue
     const ev =
       parseStructuredCliEvent(t, protocol || 'claude-stream-json') ||
+      parseStructuredCliEvent(t, 'pi-jsonl') ||
       parseStructuredCliEvent(t, 'dsh-jsonl') ||
       parseStructuredCliEvent(t, 'mcode-stream-json') ||
       parseStructuredCliEvent(t, 'codex-jsonl')
@@ -1918,10 +2150,172 @@ export function extractReadableOutput(rawText, protocol = 'claude-stream-json') 
 }
 
 const CLI_STDERR_NOISE_RE =
-  /^(?:Processing request of type\b|\[CodeGraph|memfw MCP server ready\b|ZCode Built-in stale\b|See log:\s|kimi version\s+\d)/i
+  /^(?:Processing request of type\b|\[CodeGraph|memfw MCP server ready\b|ZCode Built-in (?:stale|skipped)\b|See log:\s|kimi version\s+\d)/i
 
 const CLI_PRIORITY_ERROR_RE =
-  /(?:MISSING_CREDENTIAL|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|error:|fatal:|Prompt turn ended with reason:\s*failed|unauthorized|invalid[_\s-]*api[_\s-]*key|quota|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|cyber_policy)/i
+  /(?:MISSING_CREDENTIAL|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|error:|fatal:|Prompt turn ended with reason:\s*failed|unauthorized|invalid[_\s-]*api[_\s-]*key|you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,80}?usage\s+limit|usage\s+limit|quota|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|cyber_policy|PermissionCancelled|stop_reason["':\s=]+cancelled)/i
+
+const QUOTA_EXHAUSTION_ERROR_RE =
+  /(?:you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,80}?usage\s+limit|usage\s+limit(?:\s+(?:reached|exceeded|for\s+now))?|quota\s*(?:exceeded|exhausted|depleted|limit)|insufficient[_\s-]*quota|credit(?:s)?\s+(?:exhausted|depleted|limit)|(?:exceeded|reached|hit)\s+(?:your\s+)?(?:rate|usage|quota)\s+limit|rate[_\s-]*limit(?:ed|\s+exceeded|\s+reached)?|too\s+many\s+requests|HTTP\s*429\b|配额(?:已)?耗尽|额度(?:已)?(?:耗尽|用完|触红线))/i
+
+export const DEFAULT_QUOTA_COOLDOWN_MS = 30 * 60 * 1000
+
+/**
+ * Split and normalize vendor/agent exclude tokens (supports comma/semicolon/whitespace-separated lists)
+ * and expand aliases via `VENDOR_CAPABILITY_PROFILES` so e.g. `grok` <-> `xai`, `glm` <-> `zhipu` match reliably.
+ */
+export function normalizeExcludeVendorTokens(rawValues) {
+  const set = new Set()
+  const list = Array.isArray(rawValues) ? rawValues : rawValues ? [rawValues] : []
+  for (const item of list) {
+    if (item === null || item === undefined) continue
+    for (const part of String(item).split(/[,;\s]+/)) {
+      const raw = part.trim().toLowerCase()
+      if (!raw) continue
+      set.add(raw)
+      const resolved = resolveProfile(raw)
+      if (resolved) {
+        set.add(resolved.id.toLowerCase())
+        if (resolved.vendor) set.add(resolved.vendor.toLowerCase())
+        if (resolved.orcaAgent) set.add(resolved.orcaAgent.toLowerCase())
+        if (resolved.cliBin) set.add(resolved.cliBin.toLowerCase())
+      }
+    }
+  }
+  return set
+}
+
+export function isAgentExcluded(agent, excludedTokens) {
+  if (!agent || typeof agent !== 'object') return false
+  const excludedSet =
+    excludedTokens instanceof Set ? excludedTokens : normalizeExcludeVendorTokens(excludedTokens)
+  if (excludedSet.size === 0) return false
+  const profile = resolveProfile(agent.id) || resolveProfile(agent.orcaAgent) || resolveProfile(agent.vendor)
+  const tokens = [
+    agent.id,
+    agent.vendor,
+    agent.orcaAgent,
+    profile?.id,
+    profile?.vendor,
+    profile?.orcaAgent,
+    profile?.cliBin
+  ]
+    .filter(Boolean)
+    .map((t) => String(t).trim().toLowerCase())
+  return tokens.some((tok) => excludedSet.has(tok))
+}
+
+/**
+ * Detect vendor quota / usage-limit exhaustion errors (including Grok's curly apostrophe `You’ve`).
+ */
+export function isQuotaExhaustionError(errorText) {
+  const clean = stripAnsi(String(errorText || '')).trim()
+  if (!clean) return false
+  return QUOTA_EXHAUSTION_ERROR_RE.test(clean)
+}
+
+export function getVendorCooldownPath() {
+  if (process.env.SA_VENDOR_COOLDOWN_PATH) return process.env.SA_VENDOR_COOLDOWN_PATH
+  const home = process.env.HOME || os.homedir()
+  return path.join(home, '.conductor', 'vendor-cooldowns.json')
+}
+
+/**
+ * Read active (non-expired) persisted vendor cooldown entries from disk.
+ */
+export function readActiveVendorCooldowns({ cooldownPath = getVendorCooldownPath(), nowMs = Date.now() } = {}) {
+  const active = {}
+  try {
+    if (!cooldownPath || !fs.existsSync(cooldownPath)) return active
+    const parsed = JSON.parse(fs.readFileSync(cooldownPath, 'utf8'))
+    const entries = parsed && typeof parsed.vendors === 'object' && parsed.vendors ? parsed.vendors : {}
+    for (const [key, entry] of Object.entries(entries)) {
+      if (!entry || typeof entry !== 'object') continue
+      const expiresAt = Number(entry.expiresAt)
+      if (!Number.isFinite(expiresAt) || expiresAt <= nowMs) continue
+      const normKey = String(key || entry.vendor || entry.agentId || '').trim().toLowerCase()
+      if (!normKey) continue
+      active[normKey] = { ...entry, vendor: String(entry.vendor || normKey).trim().toLowerCase(), expiresAt }
+    }
+  } catch {
+    // ignore corrupt/unreadable cooldown file
+  }
+  return active
+}
+
+/**
+ * Atomically record a vendor/agent quota cooldown so concurrent `sa-worker` processes
+ * immediately stop hammering a depleted vendor.
+ */
+export function recordVendorCooldown({
+  vendor = '',
+  agentId = '',
+  reason = '',
+  ttlMs = null,
+  cooldownPath = getVendorCooldownPath(),
+  nowMs = Date.now()
+} = {}) {
+  const profile = resolveProfile(agentId) || resolveProfile(vendor)
+  const normVendor = String(vendor || profile?.vendor || agentId || '').trim().toLowerCase()
+  const normAgentId = String(agentId || profile?.id || '').trim().toLowerCase()
+  if (!normVendor) return null
+  const envTtl = Number(process.env.SA_QUOTA_COOLDOWN_MS)
+  const effectiveTtl =
+    Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
+      ? Number(ttlMs)
+      : Number.isFinite(envTtl) && envTtl > 0
+        ? envTtl
+        : DEFAULT_QUOTA_COOLDOWN_MS
+  const existing = readActiveVendorCooldowns({ cooldownPath, nowMs })
+  const entry = {
+    vendor: normVendor,
+    agentId: normAgentId || normVendor,
+    reason: stripAnsi(String(reason || 'quota exhausted')).replace(/\s+/g, ' ').trim().slice(0, 240),
+    recordedAt: nowMs,
+    expiresAt: nowMs + effectiveTtl
+  }
+  existing[normVendor] = entry
+  try {
+    fs.mkdirSync(path.dirname(cooldownPath), { recursive: true, mode: 0o700 })
+    const tmp = `${cooldownPath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({ version: 1, updatedAt: new Date(nowMs).toISOString(), vendors: existing }, null, 2) + '\n',
+      { encoding: 'utf8', mode: 0o600 }
+    )
+    try {
+      fs.chmodSync(tmp, 0o600)
+    } catch {
+      // ignore
+    }
+    fs.renameSync(tmp, cooldownPath)
+  } catch {
+    // ignore disk errors; in-memory return still usable
+  }
+  return entry
+}
+
+export function isAgentInVendorCooldown(agent, activeCooldowns) {
+  if (!agent || !activeCooldowns || typeof activeCooldowns !== 'object') return false
+  const keys = Object.keys(activeCooldowns)
+  if (keys.length === 0) return false
+  const cooledTokens = new Set()
+  for (const key of keys) {
+    const entry = activeCooldowns[key]
+    for (const tok of normalizeExcludeVendorTokens([key, entry?.vendor, entry?.agentId])) {
+      cooledTokens.add(tok)
+    }
+  }
+  return isAgentExcluded(agent, cooledTokens)
+}
+
+function hasMeaningfulStderrActivity(chunkText) {
+  const lines = stripAnsi(chunkText)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+  return lines.some((l) => !CLI_STDERR_NOISE_RE.test(l))
+}
 
 /**
  * Read DEEPSEEK_API_KEY from ~/.config/deepseek/env (or DEEPSEEK_ENV_FILE) purely in memory
@@ -2203,6 +2597,9 @@ export function runHeadlessWorker({
             structuredFinalResult = ev.finalResult
             receivedStructuredContent = true
           }
+          if (ev.clearTransientError) {
+            structuredErrorMessage = ''
+          }
           if (ev.errorMessage) structuredErrorMessage = ev.errorMessage
         }
         emitProgress(gotStructured)
@@ -2211,8 +2608,10 @@ export function runHeadlessWorker({
       emitProgress(false)
     })
     child.stderr?.on('data', (chunk) => {
-      lastActivityAt = Date.now()
       const str = String(chunk || '')
+      if (hasMeaningfulStderrActivity(str)) {
+        lastActivityAt = Date.now()
+      }
       stderrBuf += str
       if (stderrBuf.length > MAX_BUF) stderrBuf = stderrBuf.slice(-MAX_BUF)
       if (isLocalEndpointAgent && !receivedStructuredContent && /ECONNREFUSED/i.test(str)) {
@@ -2263,6 +2662,7 @@ export function runHeadlessWorker({
         if (tailEv?.initModel) initModel = tailEv.initModel
         if (tailEv?.assistantText) lastAssistantText = tailEv.assistantText
         if (tailEv?.finalResult) structuredFinalResult = tailEv.finalResult
+        if (tailEv?.clearTransientError) structuredErrorMessage = ''
         if (tailEv?.errorMessage) structuredErrorMessage = tailEv.errorMessage
       }
       if (!finalOutput && structuredFinalResult) {
