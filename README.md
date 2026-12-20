@@ -9,7 +9,7 @@ Zero runtime npm dependencies · Pure Node.js ESM · 4 native Orca plugins · Je
 **English** · [**简体中文**](README.zh-CN.md)
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.7.0"><img src="https://img.shields.io/badge/release-v10.7.0-2563EB?style=flat-square" alt="v10.7.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.8.0"><img src="https://img.shields.io/badge/release-v10.8.0-2563EB?style=flat-square" alt="v10.8.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#included-orca-plugins"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#verification-engineering-v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -68,7 +68,7 @@ User / Slash Command (/plan /review /security /probe)
 
 ---
 
-## Key Capabilities (`v10.3` → `v10.7`)
+## Key Capabilities (`v10.3` → `v10.8`)
 
 ### 1. Verification Engineering (`v10.3`)
 Conductor strictly separates **Implementer** from **Verifier** via [`worker/verification/`](extensions/orca-plugin/worker/verification) and CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify), producing a tamper-evident `VerificationReceipt` with `receiptSha256`:
@@ -156,7 +156,8 @@ chmod 600 ~/.conductor/fleet.json
 
 ## Changelog & License
 
+- **Sliding Liveness Watchdog & `zcode` Streaming (`v10.8`)**: Upgraded `zcode` (`glm-53`) to `--output-format stream-json` (`zcode-stream-json` + terminal `result` completeness guard), added POSIX process-tree CPU-aware `idleTimer` (`parsePsCpuSeconds`, `probeChildProcessTreeCpu`) to extend silently computing workers while still killing zero-CPU stalls, and enabled progress-driven sliding `timeoutMs` extension in `bin/sa-worker` up to a bounded 7,200s ceiling.
 - **Sub-Agent Hardening, Failover Discipline & Trajectory Telemetry (`v10.7`)**: Fixed P0-1..P0-4 (`mcode` `minimax/` model normalization, sticky-route failure invalidation & hint/exclusion safety, persistent `disabledVendors` + comma-split `--exclude-vendor` + atomic cross-process quota cooldown `~/.conductor/vendor-cooldowns.json`, `grok` read-only `plan` mode & `PermissionCancelled` detection, `pi`/`omp` `--mode json` streaming JSONL & `zcode` stderr-noise idle guard), P1-1..P1-3 (clean `worker.failover`/`job.alive_extended`/`scheduler-cursor.json` telemetry, live `[Active Background Jobs]` Brain context injection, zero-factual-claim `SKIPPED` grounding + 6,000-char head+tail excerpt budget), and `DET-09`/`DET-10` trajectory audit rules.
 - **Unified 5-Domain Backend Architecture (`v10.6`)**: Consolidated all backend modules under 5 symmetric barrelled domains (`runtime`, `decision`, `knowledge`, `verification`, `orchestrator`) with top-level facade [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs), unified [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs), zero cross-domain barrel bypasses, acyclic DAG, and permanent enforcement via [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs).
-- Release history (`v6.0.0` → `v10.7.0`): [CHANGELOG.md](CHANGELOG.md)
+- Release history (`v6.0.0` → `v10.8.0`): [CHANGELOG.md](CHANGELOG.md)
 - License: [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

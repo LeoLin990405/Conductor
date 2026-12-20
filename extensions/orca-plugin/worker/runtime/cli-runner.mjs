@@ -7,7 +7,7 @@
  *   3. Headless CLI Command Spec, Structured Stream Parser & Process Runner (`headless-runner.mjs`)
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -1460,11 +1460,13 @@ export function buildHeadlessCommandSpec(
     case 'zcode': {
       // zcode 0.18.4 rejects `--mode plan` in headless `-p` mode; enforce read-only via `--disallowed-tools`
       // and requires `--model` to be a `<provider>/<model>` ID (e.g. `zai/glm-5.3`).
+      // `--output-format stream-json` (documented in zcode docs/HEADLESS.md) streams live JSONL session
+      // events + a terminal `result` record so long-running GLM tasks never go silent until completion.
       const args = ['-p', text, '--mode', 'yolo']
       if (cleanMode === 'plan') {
         args.push('--disallowed-tools', 'Edit', 'Write')
       }
-      args.push('--cwd', workDir)
+      args.push('--cwd', workDir, '--output-format', 'stream-json')
       if (cleanEffort) {
         // zcode only supports `low | high | max` (rejects `medium`); map medium -> high cleanly.
         const zcodeEffort =
@@ -1483,7 +1485,8 @@ export function buildHeadlessCommandSpec(
         cmd: 'zcode',
         args,
         stdinText: null,
-        cwd: workDir
+        cwd: workDir,
+        streamProtocol: 'zcode-stream-json'
       }
     }
     case 'dsh': {
@@ -2107,6 +2110,78 @@ export function parseStructuredCliEvent(line, protocol = '') {
     return null
   }
 
+  if (protocol === 'zcode-stream-json') {
+    const p = obj.payload && typeof obj.payload === 'object' ? obj.payload : {}
+    if (obj.type === 'session.created' || obj.type === 'session.resumed') {
+      const mId = String(p.model || obj.model || p.modelId || '').trim()
+      return mId
+        ? { progressLine: `模型已就绪: ${mId}`, initModel: mId }
+        : { progressLine: '已建立 ZCode 会话…' }
+    }
+    if (obj.type === 'turn.started') {
+      return { progressLine: '开始推演任务…' }
+    }
+    if (obj.type === 'streamRecovery.updated') {
+      return { progressLine: 'ZCode 流恢复重试中…' }
+    }
+    if (obj.type === 'model.streaming') {
+      const delta = String(p.text || p.delta || p.content || p.reasoning || '').trim()
+      if (delta) {
+        const lastLn = delta.split(/\r?\n/).filter(Boolean).at(-1) || ''
+        return { progressLine: lastLn.slice(0, 120) }
+      }
+      return { progressLine: '模型生成中…' }
+    }
+    if (obj.type === 'tool.updated') {
+      const name = String(p.toolName || p.name || p.tool || 'tool')
+      const inp = p.input || p.arguments || {}
+      const target = inp.file_path || inp.path || inp.command || inp.query || inp.pattern || ''
+      const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+      return { progressLine: shortTarget ? `调用 ${name}: ${shortTarget}` : `调用工具 ${name}` }
+    }
+    if (obj.type === 'turn.failed' || obj.type === 'permission.denied' || obj.type === 'error') {
+      const errText = String(p.error?.message || p.message || p.error || obj.error?.message || obj.message || obj.error || 'ZCode 执行失败').trim()
+      return { progressLine: `ZCode 失败: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+    }
+    if (obj.type === 'message.upserted') {
+      const role = String(p.role || p.message?.role || obj.role || '').toLowerCase()
+      if (role === 'assistant') {
+        const txt = extractContentBlocksText(p.content || p.parts || p.message?.content || p.text || '')
+        if (txt) {
+          const lastLn = txt.split(/\r?\n/).filter(Boolean).at(-1) || ''
+          return { progressLine: lastLn.slice(0, 120), assistantText: txt }
+        }
+      }
+      return { ignored: true }
+    }
+    if (obj.type === 'turn.completed') {
+      const txt = typeof p.response === 'string' ? p.response.trim() : ''
+      return txt ? { progressLine: '步骤完成，正在整理结果…', assistantText: txt } : { ignored: true }
+    }
+    if (obj.type === 'result') {
+      const responses = Array.isArray(obj.turnResponses) ? obj.turnResponses.filter((r) => typeof r === 'string' && r.trim()) : []
+      const resStr = (typeof obj.response === 'string' && obj.response.trim())
+        ? obj.response.trim()
+        : responses.length > 0
+          ? responses.at(-1).trim()
+          : typeof obj.result === 'string'
+            ? obj.result.trim()
+            : ''
+      if (obj.is_error || obj.error) {
+        const errText = String(obj.error?.message || obj.error || resStr || 'ZCode 返回错误').trim()
+        return { progressLine: `执行失败: ${errText.slice(0, 120)}`, errorMessage: errText.slice(0, 320) }
+      }
+      if (resStr) {
+        return { progressLine: '已完成输出，正在整理结果…', finalResult: resStr, terminalResult: true }
+      }
+      return { progressLine: '已完成输出，正在整理结果…', terminalResult: true }
+    }
+    if (obj.type === 'session.updated' || obj.type === 'session.closed' || obj.type === 'checkpoint.created') {
+      return { ignored: true }
+    }
+    return null
+  }
+
   return null
 }
 
@@ -2129,6 +2204,7 @@ export function extractReadableOutput(rawText, protocol = 'claude-stream-json') 
     if (!t.startsWith('{')) continue
     const ev =
       parseStructuredCliEvent(t, protocol || 'claude-stream-json') ||
+      parseStructuredCliEvent(t, 'zcode-stream-json') ||
       parseStructuredCliEvent(t, 'pi-jsonl') ||
       parseStructuredCliEvent(t, 'dsh-jsonl') ||
       parseStructuredCliEvent(t, 'mcode-stream-json') ||
@@ -2369,6 +2445,86 @@ export function extractBestCliError(stderrText = '', stdoutText = '', fallback =
  * Execute a silent background worker CLI process with live streaming progress,
  * clean timeout & abort handling, and clean final output extraction.
  */
+/**
+ * Parse POSIX `ps` elapsed CPU time (`MM:SS.cc`, `HH:MM:SS`, or `D-HH:MM:SS`) into seconds.
+ */
+export function parsePsCpuSeconds(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return 0
+  let days = 0
+  let rest = s
+  const dashIdx = s.indexOf('-')
+  if (dashIdx !== -1) {
+    days = Number(s.slice(0, dashIdx)) || 0
+    rest = s.slice(dashIdx + 1)
+  }
+  const parts = rest.split(':').map((p) => Number(p))
+  if (parts.some((n) => !Number.isFinite(n))) return 0
+  let sec = days * 86400
+  if (parts.length === 3) {
+    sec += parts[0] * 3600 + parts[1] * 60 + parts[2]
+  } else if (parts.length === 2) {
+    sec += parts[0] * 60 + parts[1]
+  } else if (parts.length === 1) {
+    sec += parts[0]
+  }
+  return Math.max(0, Number(sec.toFixed(3)))
+}
+
+/**
+ * Snapshot cumulative CPU seconds and live process count for `rootPid` and all recursive descendants.
+ * Used by `runHeadlessWorker`'s idle & sliding-timeout watchdogs so active non-streaming CLIs
+ * are never falsely killed while genuinely burning CPU.
+ */
+export function probeChildProcessTreeCpu(rootPid) {
+  const target = Number(rootPid)
+  if (!Number.isInteger(target) || target <= 0 || process.platform === 'win32') {
+    return { alive: false, procCount: 0, totalCpuSec: 0 }
+  }
+  try {
+    const raw = execFileSync('ps', ['-eo', 'pid=,ppid=,time='], {
+      encoding: 'utf8',
+      timeout: 1500,
+      stdio: ['ignore', 'pipe', 'ignore']
+    })
+    const childrenByParent = new Map()
+    const cpuByPid = new Map()
+    for (const line of String(raw || '').split(/\r?\n/)) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(\S+)/.exec(line)
+      if (!m) continue
+      const pid = Number(m[1])
+      const ppid = Number(m[2])
+      const cpuSec = parsePsCpuSeconds(m[3])
+      cpuByPid.set(pid, cpuSec)
+      if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, [])
+      childrenByParent.get(ppid).push(pid)
+    }
+    if (!cpuByPid.has(target)) {
+      return { alive: false, procCount: 0, totalCpuSec: 0 }
+    }
+    const visited = new Set()
+    const queue = [target]
+    let totalCpuSec = 0
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (visited.has(cur)) continue
+      visited.add(cur)
+      totalCpuSec += cpuByPid.get(cur) || 0
+      const kids = childrenByParent.get(cur) || []
+      for (const k of kids) {
+        if (!visited.has(k)) queue.push(k)
+      }
+    }
+    return {
+      alive: true,
+      procCount: visited.size,
+      totalCpuSec: Number(totalCpuSec.toFixed(3))
+    }
+  } catch {
+    return { alive: false, procCount: 0, totalCpuSec: 0 }
+  }
+}
+
 export function runHeadlessWorker({
   agent,
   prompt,
@@ -2378,8 +2534,15 @@ export function runHeadlessWorker({
   model = null,
   context = null,
   timeoutMs = 30 * 60 * 1000,
+  slidingTimeout = false,
+  maxTimeoutMs = 0,
+  slidingExtendStepMs = 10 * 60 * 1000,
+  slidingActivityWindowMs = 3 * 60 * 1000,
   idleTimeoutMs = 0,
+  maxIdleCpuExtensions = 6,
+  minIdleCpuDeltaSec = 0.5,
   watchdogIntervalMs = 20_000,
+  probeProcessTree = null,
   signal = null,
   onProgress = null,
   spawnImpl = spawn
@@ -2414,12 +2577,35 @@ export function runHeadlessWorker({
     let initModel = ''
     let connRefusedHits = 0
     let receivedStructuredContent = false
+    let receivedTerminalResult = false
+    let sawStreamEvents = false
     let failFastError = null
     let settled = false
     let killedByAbort = false
     let killedByTimeout = false
     let killedByIdle = false
     let lastEmitAt = 0
+    let idleCpuExtensions = 0
+    let slidingExtensions = 0
+    let lastCpuSample = null
+    const effectiveProbe =
+      typeof probeProcessTree === 'function'
+        ? probeProcessTree
+        : spawnImpl === spawn && process.platform !== 'win32'
+          ? probeChildProcessTreeCpu
+          : null
+    const effectiveMaxTimeoutMs =
+      slidingTimeout && timeoutMs > 0
+        ? Math.max(
+            timeoutMs,
+            maxTimeoutMs > 0 ? Number(maxTimeoutMs) : Math.min(7200_000, Math.max(timeoutMs * 2, 3600_000))
+          )
+        : timeoutMs
+    let deadlineAt = timeoutMs > 0 ? startedAt + timeoutMs : 0
+    const hardDeadlineAt = effectiveMaxTimeoutMs > 0 ? startedAt + effectiveMaxTimeoutMs : 0
+    const effectiveSlidingStepMs = Math.max(50, Number(slidingExtendStepMs) || 10 * 60 * 1000)
+    const effectiveSlidingWindowMs = Math.max(50, Number(slidingActivityWindowMs) || 3 * 60 * 1000)
+    const effectiveMinCpuDelta = Math.max(0.05, Number(minIdleCpuDeltaSec) || 0.5)
     const isLocalEndpointAgent = Boolean(
       agent?.id === 'local-qwen' ||
       spec.cmd === 'opencode' ||
@@ -2513,19 +2699,82 @@ export function runHeadlessWorker({
       }
     }
 
+    function sampleCpuProgress() {
+      if (!effectiveProbe || !child?.pid) return { alive: false, procCount: 0, deltaCpuSec: 0 }
+      const snap = effectiveProbe(child.pid)
+      if (!snap || !snap.alive) return { alive: false, procCount: 0, deltaCpuSec: 0 }
+      const prevSec = lastCpuSample ? Number(lastCpuSample.totalCpuSec || 0) : 0
+      const curSec = Number(snap.totalCpuSec || 0)
+      const deltaCpuSec = Math.max(0, Number((curSec - prevSec).toFixed(3)))
+      lastCpuSample = { totalCpuSec: curSec, procCount: Number(snap.procCount || 1) }
+      return { alive: true, procCount: Number(snap.procCount || 1), deltaCpuSec }
+    }
+
+    function pushWatchdogProgress(msg) {
+      if (!msg) return
+      structuredProgressLines.push(msg)
+      if (structuredProgressLines.length > 24) structuredProgressLines = structuredProgressLines.slice(-24)
+      if (typeof onProgress === 'function') {
+        lastEmitAt = Date.now()
+        try {
+          onProgress({ tail: msg, elapsedMs: Date.now() - startedAt })
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const useSlidingDeadline = Boolean(slidingTimeout && timeoutMs > 0 && hardDeadlineAt > deadlineAt)
     const timer =
-      timeoutMs > 0
+      timeoutMs > 0 && !useSlidingDeadline
         ? setTimeout(() => {
             killedByTimeout = true
             terminateChild()
           }, timeoutMs)
         : null
 
+    const deadlineTimer = useSlidingDeadline
+      ? setInterval(() => {
+          if (settled) return
+          const now = Date.now()
+          if (now < deadlineAt) return
+          const recentlyActive = now - lastActivityAt <= effectiveSlidingWindowMs
+          let cpuActive = false
+          if (!recentlyActive) {
+            const cpu = sampleCpuProgress()
+            cpuActive = cpu.alive && cpu.deltaCpuSec >= effectiveMinCpuDelta
+          }
+          if ((recentlyActive || cpuActive) && deadlineAt < hardDeadlineAt) {
+            deadlineAt = Math.min(hardDeadlineAt, deadlineAt + effectiveSlidingStepMs)
+            slidingExtensions += 1
+            pushWatchdogProgress(
+              `[watchdog] 检测到持续进展，自动顺延上限至 ${Math.round((deadlineAt - startedAt) / 1000)}s`
+            )
+            return
+          }
+          killedByTimeout = true
+          terminateChild()
+        }, Math.max(25, Math.min(15_000, Number(watchdogIntervalMs) || Math.floor(timeoutMs / 4) || 1000)))
+      : null
+    deadlineTimer?.unref?.()
+
     const idleTimer =
       idleTimeoutMs > 0
         ? setInterval(() => {
             if (settled) return
-            if (Date.now() - lastActivityAt >= idleTimeoutMs) {
+            const now = Date.now()
+            if (now - lastActivityAt >= idleTimeoutMs) {
+              if (idleCpuExtensions < Math.max(0, Number(maxIdleCpuExtensions) || 0)) {
+                const cpu = sampleCpuProgress()
+                if (cpu.alive && cpu.deltaCpuSec >= effectiveMinCpuDelta) {
+                  lastActivityAt = now
+                  idleCpuExtensions += 1
+                  pushWatchdogProgress(
+                    `[watchdog] 进程树持续活跃（CPU +${cpu.deltaCpuSec.toFixed(1)}s，进程数 ${cpu.procCount}），继续等待…`
+                  )
+                  return
+                }
+              }
               killedByIdle = true
               terminateChild()
             }
@@ -2582,6 +2831,7 @@ export function runHeadlessWorker({
         for (const ln of lines) {
           const ev = parseStructuredCliEvent(ln, spec.streamProtocol)
           if (!ev) continue
+          sawStreamEvents = true
           if (ev.sessionId) dshSessionId = ev.sessionId
           if (ev.initModel) initModel = ev.initModel
           if (ev.progressLine) {
@@ -2596,6 +2846,9 @@ export function runHeadlessWorker({
           if (ev.finalResult) {
             structuredFinalResult = ev.finalResult
             receivedStructuredContent = true
+          }
+          if (ev.terminalResult) {
+            receivedTerminalResult = true
           }
           if (ev.clearTransientError) {
             structuredErrorMessage = ''
@@ -2643,6 +2896,7 @@ export function runHeadlessWorker({
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
+      if (deadlineTimer) clearInterval(deadlineTimer)
       if (idleTimer) clearInterval(idleTimer)
       if (signal) signal.removeEventListener('abort', onAbort)
 
@@ -2662,6 +2916,7 @@ export function runHeadlessWorker({
         if (tailEv?.initModel) initModel = tailEv.initModel
         if (tailEv?.assistantText) lastAssistantText = tailEv.assistantText
         if (tailEv?.finalResult) structuredFinalResult = tailEv.finalResult
+        if (tailEv?.terminalResult) receivedTerminalResult = true
         if (tailEv?.clearTransientError) structuredErrorMessage = ''
         if (tailEv?.errorMessage) structuredErrorMessage = tailEv.errorMessage
       }
@@ -2683,7 +2938,13 @@ export function runHeadlessWorker({
         : initModel
           ? { model: parseModelIdentity(initModel)?.model || initModel, source: 'cli-init' }
           : null
-      const withRuntimeModel = (result) => resolve(runtimeModel ? { ...result, runtimeModel } : result)
+      const withRuntimeModel = (result) =>
+        resolve({
+          ...result,
+          ...(runtimeModel ? { runtimeModel } : {}),
+          ...(slidingExtensions > 0 ? { slidingExtensions } : {}),
+          ...(idleCpuExtensions > 0 ? { idleCpuExtensions } : {})
+        })
 
       if (killedByAbort) {
         return withRuntimeModel({ ok: false, cancelled: true, exitCode: code ?? -1, output: finalOutput, error: '已取消执行', elapsedMs })
@@ -2699,11 +2960,14 @@ export function runHeadlessWorker({
         })
       }
       if (killedByTimeout) {
+        const effectiveLimitSec = Math.round(
+          (useSlidingDeadline && deadlineAt > startedAt ? deadlineAt - startedAt : timeoutMs) / 1000
+        )
         return withRuntimeModel({
           ok: false,
           exitCode: code ?? -1,
           output: finalOutput,
-          error: `后台执行超时（>${Math.round(timeoutMs / 1000)}s）`,
+          error: `后台执行超时（>${effectiveLimitSec}s）`,
           elapsedMs
         })
       }
@@ -2712,6 +2976,22 @@ export function runHeadlessWorker({
       }
       if (errMsg) {
         return withRuntimeModel({ ok: false, exitCode: code ?? -1, output: finalOutput, error: errMsg, elapsedMs })
+      }
+      if (
+        spec.streamProtocol === 'zcode-stream-json' &&
+        sawStreamEvents &&
+        code === 0 &&
+        !receivedTerminalResult &&
+        !structuredFinalResult &&
+        !lastAssistantText
+      ) {
+        return withRuntimeModel({
+          ok: false,
+          exitCode: 1,
+          output: '',
+          error: 'ZCode stream-json exited 0 without terminal result record',
+          elapsedMs
+        })
       }
       if (code === 0 && !structuredErrorMessage && (finalOutput || cleanErr)) {
         return withRuntimeModel({

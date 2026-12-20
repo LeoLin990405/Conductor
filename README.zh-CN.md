@@ -9,7 +9,7 @@
 [**English**](README.md) · **简体中文**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.7.0"><img src="https://img.shields.io/badge/release-v10.7.0-2563EB?style=flat-square" alt="v10.7.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.8.0"><img src="https://img.shields.io/badge/release-v10.8.0-2563EB?style=flat-square" alt="v10.8.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -68,7 +68,7 @@
 
 ---
 
-## 核心能力（`v10.3` → `v10.7`）
+## 核心能力（`v10.3` → `v10.8`）
 
 ### 1. 四层独立验证工程（`v10.3`）
 通过 [`worker/verification/`](extensions/orca-plugin/worker/verification) 与可执行 CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify) 彻底解耦“实现者”与“验证者”，输出带 `receiptSha256` 的防篡改回执：
@@ -156,7 +156,8 @@ chmod 600 ~/.conductor/fleet.json
 
 ## 变更记录与许可证
 
+- **滑动保活看门狗与 `zcode` 实时流式协议（`v10.8`）**：为 `zcode`（`glm-53`）启用 `--output-format stream-json`（`zcode-stream-json` 解析 + 缺失终态 `result` 拦截）；在 `cli-runner.mjs` 新增 POSIX 进程树 CPU 感知 `idleTimer`（`parsePsCpuSeconds`、`probeChildProcessTreeCpu`），沉默但在持续消耗 CPU 的子进程自动延期、零 CPU 真卡死立即终止；并在 `bin/sa-worker` 开启进展驱动的滑动 `timeoutMs` 延期（最高 7,200s 硬上限），消除 1800s 静默误杀。
 - **子 Agent 稳定性加固、故障切换纪律与遥测审计（`v10.7`）**：修复 P0-1..P0-4（`mcode` `minimax/` 模型名规范化、失败/切流/耗尽即时失效 `session-sticky` 与显式提示保护、`routing-policy.json` 持久化 `disabledVendors` + 逗号分隔 `--exclude-vendor` + 跨进程共享额度冷却 `~/.conductor/vendor-cooldowns.json`、`grok` 只读 `plan` 模式与 `PermissionCancelled` 识别、`pi`/`omp` `--mode json` 实时流式 JSONL 与 `zcode` stderr 噪声保活过滤）、P1-1..P1-3（补齐 `job.alive_extended` / `worker.failover` / `scheduler-cursor.json` 真实字段、实时注入 `[Active Background Jobs]` 到主管上下文、无事实声明回合 `judge.grounding` 返回 `SKIPPED` 与 6,000 字符头尾摘录预算）及 `DET-09`/`DET-10` 轨迹审计规则。
 - **统一五域后端架构（`v10.6`）**：全部后端模块整合为对称的 5 个领域桶（`runtime` / `decision` / `knowledge` / `verification` / `orchestrator`）与顶层门面 [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs)，合并调度器 [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs)，消除跨桶直连与循环依赖，并由 [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs) 永久守护。
-- 完整版本演进（`v6.0.0` → `v10.7.0`）：[CHANGELOG.md](CHANGELOG.md)
+- 完整版本演进（`v6.0.0` → `v10.8.0`）：[CHANGELOG.md](CHANGELOG.md)
 - 许可证：[LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

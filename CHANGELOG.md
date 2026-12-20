@@ -2,6 +2,19 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [10.8.0] — 2026-12-20
+
+### Added & Hardened
+- **`zcode` (`glm-53`) Real-Time `stream-json` Protocol & Incomplete-Stream Guard** (`worker/runtime/cli-runner.mjs`):
+  - Upgraded `buildHeadlessCommandSpec` (`case 'zcode'`) to invoke `zcode` with `--output-format stream-json` (`streamProtocol: 'zcode-stream-json'`), streaming live JSONL events (`session.created`, `turn.started`, `model.streaming`, `tool.updated`, `message.upserted`, `turn.completed`, `turn.failed`, `permission.denied`, `streamRecovery.updated`, and terminal `result`) so active `zcode` workers continuously refresh `lastActivityAt` instead of buffering stdout silently until exit.
+  - Added an incomplete-stream guard in `runHeadlessWorker` (`finish`): when `zcode-stream-json` emits JSONL events and exits with code 0 without a terminal `result` record (or assistant response), the run is flagged as `ok: false` (`ZCode stream-json exited 0 without terminal result record`), while remaining backward-compatible with plain-text outputs.
+- **POSIX Process-Tree CPU-Aware `idleTimer`** (`worker/runtime/cli-runner.mjs`):
+  - Added `parsePsCpuSeconds` and `probeChildProcessTreeCpu` (recursive POSIX `ps -eo pid=,ppid=,time=` process-tree CPU probe) so when `idleTimeoutMs` fires on a silent worker, Conductor checks whether the child process tree has accumulated CPU time (`>= 0.5s` delta); genuinely busy workers automatically receive up to 6 bounded idle extensions (`idleCpuExtensions`), while truly stalled zero-CPU processes are still terminated promptly.
+- **Sliding Progress-Driven `timeoutMs` Extension** (`worker/runtime/cli-runner.mjs`, `bin/sa-worker`):
+  - Added opt-in sliding deadline support (`slidingTimeout`, `maxTimeoutMs`, `slidingExtendStepMs`, `slidingActivityWindowMs`) to `runHeadlessWorker` and enabled it in `bin/sa-worker` (`maxTimeoutMs: Math.min(7200_000, Math.max(timeoutMs * 2, 3600_000))`) so long-running workers with recent meaningful progress slide smoothly past 1800s without being decapitated by `sa-worker`'s inner hard wall while still enforcing a hard upper ceiling (`slidingExtensions` surfaced in runner result).
+- **Regression Suite** (`tests/v108-sliding-liveness-watchdog.test.mjs`):
+  - Added 5 deterministic tests covering `zcode` `stream-json` spec/parsing/incomplete-stream guard, `parsePsCpuSeconds` + live process-tree CPU probing, CPU-aware idle extension vs zero-CPU stall kill, and sliding timeout extension + `maxTimeoutMs` hard ceiling.
+
 ## [10.7.0] — 2026-12-20
 
 ### Fixed & Hardened

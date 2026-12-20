@@ -448,6 +448,8 @@ function emitWorkerMeta(line) {
         model: profile.model,
         context: profile.context,
         timeoutMs,
+        slidingTimeout: true,
+        maxTimeoutMs: Math.min(7200_000, Math.max(timeoutMs * 2, 3600_000)),
         // Parent runFreehandBash owns the OS CPU+file activity watchdog; keep headless-runner's stdout idle guard generous
         // while still honoring an explicit `--idle-timeout` override.
         idleTimeoutMs: opts.idleTimeoutSec !== null
