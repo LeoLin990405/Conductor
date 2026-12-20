@@ -75,8 +75,15 @@ test('v10.1 Bug #1B & #2: probeProcessGroupActivity walks nested detached PGID_B
     const nestedPid = Number(fs.readFileSync(childPidFile, 'utf8').trim())
     assert.ok(nestedPid > 0)
 
-    await new Promise((r) => setTimeout(r, 250))
-    const probe = await probeProcessGroupActivity(parent.pid)
+    // Linux `ps -eo time=` has 1-second integer resolution (00:00:00), whereas macOS has centiseconds;
+    // poll briefly so both platforms observe non-zero CPU from the nested detached child.
+    let probe = { procCount: 0, cpuSec: 0 }
+    const cpuDeadline = Date.now() + 2500
+    while (Date.now() < cpuDeadline) {
+      await new Promise((r) => setTimeout(r, 250))
+      probe = await probeProcessGroupActivity(parent.pid)
+      if (probe.procCount >= 2 && probe.cpuSec > 0) break
+    }
     assert.ok(probe.procCount >= 2, `expected BFS probe to count parent + detached PGID_B child (>=2), got ${probe.procCount}`)
     assert.ok(probe.cpuSec > 0, `expected non-zero CPU from nested detached child, got ${probe.cpuSec}`)
 
