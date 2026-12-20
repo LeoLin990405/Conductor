@@ -13,7 +13,6 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-import { createAutoScheduler } from './auto-scheduler.mjs'
 import {
   CANONICAL_GATES,
   calibrateGateThresholds,
@@ -53,10 +52,12 @@ import {
 } from './knowledge/index.mjs'
 import {
   DEFAULT_CONTROL_SOCKET_PATH,
+  createAutoScheduler,
+  createSuperAgentManager,
+  createSupervisorChatManager,
+  slimSnapshotForTransport,
   startSupervisorControlSocket
-} from './orchestrator/control-socket.mjs'
-import { createSuperAgentManager } from './orchestrator/super-agent.mjs'
-import { createSupervisorChatManager, slimSnapshotForTransport } from './orchestrator/supervisor-chat.mjs'
+} from './orchestrator/index.mjs'
 import {
   SLASH_COMMAND_CATALOG,
   buildCapabilityMatrix,

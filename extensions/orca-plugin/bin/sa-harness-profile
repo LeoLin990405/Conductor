@@ -18,7 +18,7 @@ import {
   loadHarnessProfile,
   rollbackHarnessProfile,
   saveHarnessProfile
-} from '../worker/knowledge/harness-profile.mjs'
+} from '../worker/knowledge/index.mjs'
 
 function parseArgs(argv) {
   const positionals = []

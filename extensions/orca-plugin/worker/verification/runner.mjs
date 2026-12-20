@@ -19,7 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { auditDiffTamperAndScope, normalizeVerificationContract } from './contract.mjs'
-import { auditThreadEventsFile } from '../decision/eval-regression.mjs'
+import { auditThreadEventsFile } from '../decision/index.mjs'
 
 function sha256Text(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex')

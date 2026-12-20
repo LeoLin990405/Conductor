@@ -9,7 +9,7 @@
 [**English**](README.md) · **简体中文**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.5.0"><img src="https://img.shields.io/badge/release-v10.5.0-2563EB?style=flat-square" alt="v10.5.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.6.0"><img src="https://img.shields.io/badge/release-v10.6.0-2563EB?style=flat-square" alt="v10.6.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -68,7 +68,7 @@
 
 ---
 
-## 核心能力（`v10.3` → `v10.5`）
+## 核心能力（`v10.3` → `v10.6`）
 
 ### 1. 四层独立验证工程（`v10.3`）
 通过 [`worker/verification/`](extensions/orca-plugin/worker/verification) 与可执行 CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify) 彻底解耦“实现者”与“验证者”，输出带 `receiptSha256` 的防篡改回执：
@@ -97,8 +97,8 @@ extensions/orca-plugin/bin/sa-verify \
 - **低置信度升档与零训练 `memfw` 飞轮**：使用臂数无关的归一化熵置信度对高不确定性非平凡任务自动升档（绝不为简单杂活浪费旗舰）；通过 `sa-verify` 或复核的旗舰/升档任务自动提炼为 `requiresUserConfirm: true` 的 `memfw` 经验草稿，供后续低成本主力复用。
 
 ### 3. Sigma 延迟记忆门控、MoL 隐藏交接与 HCP 仓库 Harness（`v10.5`）
-- **延迟记忆读取门控**（[`memory-gate-policy.mjs`](extensions/orca-plugin/worker/knowledge/memory-gate-policy.mjs)）：开启 `delayed` 模式后，新鲜未压缩短对话跳过重型 `memfw` 召回，显式提及历史线索时走 `fast` 档，**首次触发上下文压缩（`compactFreehandLoopMessages`）或跨会话续聊时自动升级为 `deep`（`balanced`/`accurate` + 1-hop SAG）**。
-- **跨模型隐藏交接摘要**（[`handoff-summary.mjs`](extensions/orca-plugin/worker/orchestrator/handoff-summary.mjs)）：在 `thread.hiddenHandoffs` 维护脱敏结构化内部交接记录（上限 6 条），**仅在切阶段（`implement → review`）或故障切模型时注入**，同模型续跑不插块以最大化 KV/Prompt Cache 命中。
+- **延迟记忆读取门控**（[`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)）：开启 `delayed` 模式后，新鲜未压缩短对话跳过重型 `memfw` 召回，显式提及历史线索时走 `fast` 档，**首次触发上下文压缩（`compactFreehandLoopMessages`）或跨会话续聊时自动升级为 `deep`（`balanced`/`accurate` + 1-hop SAG）**。
+- **跨模型隐藏交接摘要**（[`chat-routing-helpers.mjs`](extensions/orca-plugin/worker/orchestrator/chat-routing-helpers.mjs)）：在 `thread.hiddenHandoffs` 维护脱敏结构化内部交接记录（上限 6 条），**仅在切阶段（`implement → review`）或故障切模型时注入**，同模型续跑不插块以最大化 KV/Prompt Cache 命中。
 - **仓库声明式 `.conductor/harness.json` 与 `--dry-run` 预演**（[`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)）：严格遵守 `global → repo → local` 三层覆盖顺序（本机配置永远高于仓库默认），拒绝符号链接、超 64 KiB 文件及任何密钥/环境变量字段，并提供 `dryRunHarnessResolution` 查看每个字段的生效来源：
 
 ```json
@@ -156,5 +156,6 @@ chmod 600 ~/.conductor/fleet.json
 
 ## 变更记录与许可证
 
-- 完整版本演进（`v6.0.0` → `v10.5.0`）：[CHANGELOG.md](CHANGELOG.md)
+- **统一五域后端架构（`v10.6`）**：全部后端模块整合为对称的 5 个领域桶（`runtime` / `decision` / `knowledge` / `verification` / `orchestrator`）与顶层门面 [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs)，合并调度器 [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs)，消除跨桶直连与循环依赖，并由 [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs) 永久守护。
+- 完整版本演进（`v6.0.0` → `v10.6.0`）：[CHANGELOG.md](CHANGELOG.md)
 - 许可证：[LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

@@ -12,7 +12,7 @@ import {
   parseReviewVerdict,
   planSuperAgentMission
 } from '../worker/orchestrator/super-agent.mjs'
-import { createAutoScheduler, isScheduleDue } from '../worker/auto-scheduler.mjs'
+import { createAutoScheduler, isScheduleDue } from '../worker/orchestrator/index.mjs'
 import { computeStatusBarPayload } from '../worker/main.mjs'
 
 function makeTmpEnv(prefix = 'cond-auto-sched-') {

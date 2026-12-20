@@ -5,9 +5,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { matchProjectForWorktreePath, readProjectBrief } from '../knowledge/memfw-briefs.mjs'
-import { extractReadableOutput, formatModelIdentity } from '../runtime/cli-runner.mjs'
-import { getLocalHostId, validateFleetHostId } from '../runtime/fleet-worktree.mjs'
+import { matchProjectForWorktreePath, readProjectBrief } from '../knowledge/index.mjs'
+import {
+  extractReadableOutput,
+  formatModelIdentity,
+  getLocalHostId,
+  validateFleetHostId
+} from '../runtime/index.mjs'
 
 const execFileAsync = promisify(execFile)
 

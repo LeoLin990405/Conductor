@@ -2,6 +2,17 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [10.6.0] — 2026-12-20
+
+### Refactored & Unified
+- **Symmetric 5-Domain Backend Architecture (`worker/index.mjs`, `worker/orchestrator/index.mjs`)**:
+  - Consolidated 30 unevenly fragmented backend files into 26 clean modules across 5 symmetric barrelled domains (`runtime`, `decision`, `knowledge`, `verification`, `orchestrator`) plus a unified top-level facade `worker/index.mjs` and root entrypoint `worker/main.mjs`.
+  - Merged orphaned root `worker/auto-scheduler.mjs` + `worker/orchestrator/event-scheduler.mjs` into unified `worker/orchestrator/scheduler.mjs`.
+  - Fused small satellite modules into their cohesive parent domain modules: `probe-evaluator.mjs` → `decision/eval-regression.mjs`, `memory-gate-policy.mjs` → `knowledge/harness-profile.mjs`, `handoff-summary.mjs` → `orchestrator/chat-routing-helpers.mjs`.
+  - Broke the `decision <-> knowledge` cycle by removing `eval-regression.mjs`'s direct import of `okf-engine.mjs`, establishing a strict acyclic 5-domain DAG (`runtime` / `decision` → `knowledge` / `verification` → `orchestrator` → `main` & `bin/sa-*`).
+  - Aligned `worker/main.mjs`, `worker/verification/runner.mjs`, `worker/knowledge/okf-engine.mjs`, `worker/orchestrator/chat-store.mjs`, and all `bin/sa-*` CLIs to import exclusively through `<domain>/index.mjs` barrels.
+  - Added automated architecture guard `tests/backend-architecture.test.mjs` permanently enforcing root cleanliness, barrel coverage, zero cross-domain bypasses, and strict DAG ordering.
+
 ## [10.5.0] — 2026-12-20
 
 ### Added

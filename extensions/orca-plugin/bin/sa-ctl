@@ -21,7 +21,7 @@ import path from 'node:path'
 import {
   DEFAULT_CONTROL_SOCKET_PATH,
   callSupervisorControlSocket
-} from '../worker/orchestrator/control-socket.mjs'
+} from '../worker/orchestrator/index.mjs'
 
 function parseArgs(argv) {
   const positionals = []

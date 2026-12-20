@@ -9,7 +9,7 @@ Zero runtime npm dependencies · Pure Node.js ESM · 4 native Orca plugins · Je
 **English** · [**简体中文**](README.zh-CN.md)
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.5.0"><img src="https://img.shields.io/badge/release-v10.5.0-2563EB?style=flat-square" alt="v10.5.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.6.0"><img src="https://img.shields.io/badge/release-v10.6.0-2563EB?style=flat-square" alt="v10.6.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#included-orca-plugins"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#verification-engineering-v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -68,7 +68,7 @@ User / Slash Command (/plan /review /security /probe)
 
 ---
 
-## Key Capabilities (`v10.3` → `v10.5`)
+## Key Capabilities (`v10.3` → `v10.6`)
 
 ### 1. Verification Engineering (`v10.3`)
 Conductor strictly separates **Implementer** from **Verifier** via [`worker/verification/`](extensions/orca-plugin/worker/verification) and CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify), producing a tamper-evident `VerificationReceipt` with `receiptSha256`:
@@ -97,8 +97,8 @@ Implemented in [`worker/decision/budget-router.mjs`](extensions/orca-plugin/work
 - **Low-Confidence Escalation & Zero-Training `memfw` Flywheel**: Arm-count-invariant normalized-entropy confidence escalates uncertain non-trivial tasks (never wasting flagship on trivial chores) and distills verified `sa-verify` / `approved` flagship wins into `requiresUserConfirm: true` `memfw` experience drafts.
 
 ### 3. Sigma Delayed Memory Gate, MoL Hidden Handoffs & HCP Repo Harness (`v10.5`)
-- **Delayed Memory Read Gate** ([`memory-gate-policy.mjs`](extensions/orca-plugin/worker/knowledge/memory-gate-policy.mjs)): In `delayed` mode, skips heavy `memfw` recall on fresh uncompacted short turns, wakes `fast` on explicit history cues, and automatically escalates to `deep` (`balanced` / `accurate` + 1-hop SAG) once `compactFreehandLoopMessages` triggers context compaction or on cross-session resume.
-- **Hidden Cross-Worker Handoff Summary** ([`handoff-summary.mjs`](extensions/orca-plugin/worker/orchestrator/handoff-summary.mjs)): Builds compact, secret-redacted internal handoff records on `thread.hiddenHandoffs` (capped at 6) and injects them **only** across phase transitions (`implement → review`) or failover model switches, preserving byte-identical prefixes for same-worker KV/Prompt Cache reuse.
+- **Delayed Memory Read Gate** ([`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)): In `delayed` mode, skips heavy `memfw` recall on fresh uncompacted short turns, wakes `fast` on explicit history cues, and automatically escalates to `deep` (`balanced` / `accurate` + 1-hop SAG) once `compactFreehandLoopMessages` triggers context compaction or on cross-session resume.
+- **Hidden Cross-Worker Handoff Summary** ([`chat-routing-helpers.mjs`](extensions/orca-plugin/worker/orchestrator/chat-routing-helpers.mjs)): Builds compact, secret-redacted internal handoff records on `thread.hiddenHandoffs` (capped at 6) and injects them **only** across phase transitions (`implement → review`) or failover model switches, preserving byte-identical prefixes for same-worker KV/Prompt Cache reuse.
 - **Repo-Declarative `.conductor/harness.json` & Dry-Run** ([`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)): Strict 3-tier `omitted-is-inherited` merge (`global → repo → local`) with symlink/size/secret rejection and `dryRunHarnessResolution` per-field provenance inspection:
 
 ```json
@@ -156,5 +156,6 @@ chmod 600 ~/.conductor/fleet.json
 
 ## Changelog & License
 
-- Release history (`v6.0.0` → `v10.5.0`): [CHANGELOG.md](CHANGELOG.md)
+- **Unified 5-Domain Backend Architecture (`v10.6`)**: Consolidated all backend modules under 5 symmetric barrelled domains (`runtime`, `decision`, `knowledge`, `verification`, `orchestrator`) with top-level facade [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs), unified [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs), zero cross-domain barrel bypasses, acyclic DAG, and permanent enforcement via [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs).
+- Release history (`v6.0.0` → `v10.6.0`): [CHANGELOG.md](CHANGELOG.md)
 - License: [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

@@ -26,7 +26,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { DEFAULT_MEMFW_VAULT, recallHydratedMemories, resolveMemfwBin } from './memfw-briefs.mjs'
-import { DEFAULT_PLAYBOOK_PATH, loadRoutingPlaybook } from '../decision/fugunano-learner.mjs'
+import { DEFAULT_PLAYBOOK_PATH, loadRoutingPlaybook } from '../decision/index.mjs'
 
 const execFileAsync = promisify(execFile)
 

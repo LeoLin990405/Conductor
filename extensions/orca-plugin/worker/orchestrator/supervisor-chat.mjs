@@ -171,7 +171,7 @@ import {
   DEFAULT_STALL_THRESHOLD_MS,
   createEventDrivenScheduler,
   recoverOrphanedJobsFromEvents
-} from './event-scheduler.mjs'
+} from './scheduler.mjs'
 
 export {
   DEFAULT_THREADS_PATH,

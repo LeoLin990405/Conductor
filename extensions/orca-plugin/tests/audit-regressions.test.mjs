@@ -13,7 +13,7 @@ import {
   mergeAndCleanupIsolatedWorktree,
   runHeadlessWorker
 } from '../worker/runtime/index.mjs'
-import { pollBlurtAutoItems } from '../worker/auto-scheduler.mjs'
+import { pollBlurtAutoItems } from '../worker/orchestrator/index.mjs'
 import { createWorkerRuntime } from '../worker/main.mjs'
 import { createSupervisorChatManager, slimSnapshotForTransport } from '../worker/orchestrator/supervisor-chat.mjs'
 import {

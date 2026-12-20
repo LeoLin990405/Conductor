@@ -8,7 +8,7 @@ import path from 'node:path'
 import {
   DEFAULT_STALL_THRESHOLD_MS,
   probeScratchActivity
-} from '../worker/orchestrator/event-scheduler.mjs'
+} from '../worker/orchestrator/index.mjs'
 import { probeProcessGroupActivity } from '../worker/orchestrator/freehand-runtime.mjs'
 import { applyApprovedDispatchOverrides } from '../worker/orchestrator/chat-routing-helpers.mjs'
 import { evaluateResponseGrounding } from '../worker/decision/systemone-engine.mjs'

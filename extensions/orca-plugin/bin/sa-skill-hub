@@ -20,7 +20,7 @@ import {
   recallSkillHub,
   removeSkillHubEntry,
   updateSkillHubEntry
-} from '../worker/knowledge/skill-hub.mjs'
+} from '../worker/knowledge/index.mjs'
 
 function parseArgs(argv) {
   const positionals = []

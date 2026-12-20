@@ -10,7 +10,7 @@ import {
   evaluateJobLiveness,
   extractStreamKey,
   recoverOrphanedJobsFromEvents
-} from '../worker/orchestrator/event-scheduler.mjs'
+} from '../worker/orchestrator/index.mjs'
 import {
   applyApprovedDispatchOverrides,
   evaluateBatchDispatchActions
