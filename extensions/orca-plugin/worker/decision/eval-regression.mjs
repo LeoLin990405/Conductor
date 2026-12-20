@@ -631,6 +631,155 @@ export function runDeterministicTrajectoryChecks(trace = {}) {
   }
 }
 
+const SHELL_PROMPT_INJECTION_RE = /(?:\/bin\/sh|sh|zsh|bash):\s+[^:\n]{1,48}:\s+command not found/i
+const UI_SKILL_ID_RE = /(?:^|\/)(?:stylekit|emil-|animate|break-ui|ui-research|remove-animations|web-design|frontend)/i
+const STRICT_UI_SIGNAL_RE =
+  /(?:前端|界面|动画|动效|组件|弹窗|抽屉|按钮|手感|排版|抖动|手势|拖拽|截断|溢出|审美|视觉|样式|面板|工作台)|\b(?:ui|ux|css|tailwind|react|vue|svelte|cls|layout|hover|popover|modal|drawer|toast|sonner|spring|gesture|break[- ]?ui|apple|linear|vercel|design|topbar|sidebar)\b/i
+const READONLY_THREAD_RE =
+  /(?:严格只读|只读终审|只读复核|只读复验|禁止修改任何文件|禁止.*写操作|strict(?:ly)?\s+read[- ]?only)/i
+
+/**
+ * Layer 4 · Zero-LLM Deterministic Trajectory Audit over a real `events.jsonl` stream (`DET-05`..`DET-08`).
+ *
+ * Permanently guards Conductor's own RSI invariants:
+ *   - DET-05 (`shell_prompt_injection`): `/bin/sh: ... command not found` inside `sa-worker` summaries
+ *   - DET-06 (`duplicate_lifecycle_event`): duplicate `turn.started` per turnId or identical `worker.runtime`
+ *   - DET-07 (`off_domain_skill_recall`): UI design skills recalled on pure backend prompts
+ *   - DET-08 (`readonly_wakeup_escalation`): read-only thread async wakeup trying to dispatch `--mode build`
+ */
+export function auditThreadEvents(events = []) {
+  const list = Array.isArray(events) ? events : []
+  const findings = []
+  const turnStartSeen = new Map()
+  const runtimeSigSeen = new Set()
+  const turnUserText = new Map()
+  let threadIsReadOnly = false
+
+  for (const ev of list) {
+    if (!ev || typeof ev !== 'object') continue
+    const type = String(ev.type || '')
+    const payload = ev.payload && typeof ev.payload === 'object' ? ev.payload : {}
+    const turnId = String(ev.turnId || '')
+    const seq = ev.seq ?? null
+
+    if (type === 'turn.started') {
+      const uText = String(payload.userText || '')
+      if (turnId && uText && !turnUserText.has(turnId)) turnUserText.set(turnId, uText)
+      if (payload.mode === 'new' && READONLY_THREAD_RE.test(uText)) {
+        threadIsReadOnly = true
+      }
+      if (turnId) {
+        const prev = turnStartSeen.get(turnId)
+        if (prev) {
+          findings.push({
+            ruleId: 'DET-06',
+            code: 'duplicate_lifecycle_event',
+            severity: 'medium',
+            seq,
+            turnId,
+            message: `Duplicate turn.started for turn ${turnId} (${prev} followed by ${payload.mode || 'unknown'}).`
+          })
+        } else {
+          turnStartSeen.set(turnId, String(payload.mode || 'unknown'))
+        }
+      }
+    }
+
+    if (type === 'worker.runtime') {
+      const sig = `${turnId}|${payload.pillKey || ''}|${payload.agentId || ''}|${payload.modelUsed || ''}|${payload.modelSource || ''}`
+      if (runtimeSigSeen.has(sig)) {
+        findings.push({
+          ruleId: 'DET-06',
+          code: 'duplicate_lifecycle_event',
+          severity: 'low',
+          seq,
+          turnId,
+          message: `Duplicate worker.runtime event for ${payload.pillKey || 'worker'} (${payload.agentId || ''}).`
+        })
+      } else {
+        runtimeSigSeen.add(sig)
+      }
+    }
+
+    if (type === 'step.completed' || type === 'step.cancelled' || type === 'step.failed') {
+      const summary = String(payload.summary || '')
+      if (payload.role === 'worker' && SHELL_PROMPT_INJECTION_RE.test(summary)) {
+        findings.push({
+          ruleId: 'DET-05',
+          code: 'shell_prompt_injection',
+          severity: 'high',
+          seq,
+          turnId,
+          message: `Shell command substitution leaked into worker prompt (${summary.match(SHELL_PROMPT_INJECTION_RE)?.[0] || 'command not found'}).`
+        })
+      }
+    }
+
+    if (type === 'knowledge.skill_hub') {
+      const skills = Array.isArray(payload.skills) ? payload.skills : []
+      const hasUiSkill = skills.some((s) => UI_SKILL_ID_RE.test(String(s || '')))
+      const promptText = turnUserText.get(turnId) || ''
+      if (hasUiSkill && promptText && !STRICT_UI_SIGNAL_RE.test(promptText)) {
+        findings.push({
+          ruleId: 'DET-07',
+          code: 'off_domain_skill_recall',
+          severity: 'medium',
+          seq,
+          turnId,
+          message: `UI design skills [${skills.join(', ')}] were recalled on a non-UI backend turn.`
+        })
+      }
+    }
+
+    if (type === 'judge.guard' || type === 'step.dispatched') {
+      const turnMode = turnStartSeen.get(turnId)
+      const isBuildWrite =
+        String(payload.execMode || '').toLowerCase() === 'build' ||
+        (type === 'step.dispatched' &&
+          String(payload.role || '').toLowerCase() === 'worker' &&
+          /--mode\s+build\b/i.test(String(payload.commandPreview || '')))
+      if (threadIsReadOnly && turnMode === 'async_wakeup' && isBuildWrite) {
+        findings.push({
+          ruleId: 'DET-08',
+          code: 'readonly_wakeup_escalation',
+          severity: 'high',
+          seq,
+          turnId,
+          message: `Read-only thread attempted to dispatch a mutating build worker during async_wakeup (${type}).`
+        })
+      }
+    }
+  }
+
+  return {
+    verdict: findings.length === 0 ? 'PASS' : 'FAIL',
+    eventCount: list.length,
+    findings
+  }
+}
+
+export function auditThreadEventsFile(eventsPath) {
+  if (!eventsPath || !fs.existsSync(eventsPath)) {
+    return { verdict: 'INCONCLUSIVE', eventCount: 0, findings: [], error: `Events file not found: ${eventsPath}` }
+  }
+  try {
+    const raw = fs.readFileSync(eventsPath, 'utf8')
+    const events = []
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try {
+        events.push(JSON.parse(trimmed))
+      } catch {
+        // skip malformed line
+      }
+    }
+    return auditThreadEvents(events)
+  } catch (err) {
+    return { verdict: 'INCONCLUSIVE', eventCount: 0, findings: [], error: String(err?.message || err) }
+  }
+}
+
 function computeMetricsSlice(records) {
   const list = Array.isArray(records) ? records : []
   const counts = { PASS: 0, FAIL: 0, INCONCLUSIVE: 0, ERROR: 0, SKIPPED: 0 }

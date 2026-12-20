@@ -697,7 +697,7 @@ function stripQuotedLiteralsForPolicy(cmd) {
   return { skeleton: out, unbalancedQuote }
 }
 
-const DISPATCHER_VERBS = new Set(['sa-worker', 'sa-fleet', 'sa-mem', 'wait', 'true', 'false'])
+const DISPATCHER_VERBS = new Set(['sa-worker', 'sa-fleet', 'sa-mem', 'sa-verify', 'wait', 'true', 'false'])
 const MEMORY_SCRATCH_VERBS = new Set(['cat', 'head', 'tail', 'wc', 'printf', 'echo', 'tee', 'rm', 'ls', 'sed', 'mkdir', 'stat', 'grep', 'sort', 'uniq', 'cut'])
 const PIPE_FILTER_VERBS = new Set(['head', 'tail', 'wc', 'sort', 'uniq', 'grep', 'cut', 'awk', 'sed', 'tr', 'cat'])
 

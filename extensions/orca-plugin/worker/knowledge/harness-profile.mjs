@@ -125,6 +125,39 @@ function profileFilePath(domain, profilesDir = DEFAULT_HARNESS_PROFILES_DIR) {
   return { slug, file }
 }
 
+function sanitizeVerificationOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = {}
+  if (raw.mode !== undefined) {
+    const mode = String(raw.mode || '').trim().toLowerCase()
+    if (VALID_GUARD_MODES.has(mode)) out.mode = mode
+  }
+  if (Array.isArray(raw.protectedPaths)) {
+    const cleaned = Array.from(
+      new Set(raw.protectedPaths.map((p) => String(p || '').trim()).filter((p) => p && !p.includes('..')))
+    ).slice(0, 24)
+    if (cleaned.length > 0) out.protectedPaths = cleaned
+  }
+  if (Array.isArray(raw.commands)) {
+    const cmds = raw.commands
+      .map((c, idx) => {
+        if (typeof c === 'string' && c.trim()) return { name: `check-${idx + 1}`, cmd: c.trim() }
+        if (c && typeof c === 'object' && String(c.cmd || '').trim()) {
+          return {
+            name: String(c.name || `check-${idx + 1}`).trim().slice(0, 48),
+            cmd: String(c.cmd).trim().slice(0, 400),
+            ...(c.timeoutSec ? { timeoutSec: Math.max(5, Math.min(1800, Number(c.timeoutSec))) } : {})
+          }
+        }
+        return null
+      })
+      .filter(Boolean)
+      .slice(0, 12)
+    if (cmds.length > 0) out.commands = cmds
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 function extractActiveFields(profile) {
   const snap = {}
   if (typeof profile?.systemPromptAddendum === 'string' && profile.systemPromptAddendum.trim()) {
@@ -138,6 +171,9 @@ function extractActiveFields(profile) {
   }
   if (profile?.roleOverrides && Object.keys(profile.roleOverrides).length > 0) {
     snap.roleOverrides = { ...profile.roleOverrides }
+  }
+  if (profile?.verification && Object.keys(profile.verification).length > 0) {
+    snap.verification = JSON.parse(JSON.stringify(profile.verification))
   }
   return snap
 }
@@ -198,6 +234,7 @@ export function saveHarnessProfile({
   pinnedSkills = undefined,
   guardOverrides = undefined,
   roleOverrides = undefined,
+  verification = undefined,
   evidence = '',
   adoptedFrom = null,
   profilesDir = DEFAULT_HARNESS_PROFILES_DIR
@@ -246,6 +283,13 @@ export function saveHarnessProfile({
     if (clean) next.roleOverrides = clean
   } else if (prev?.roleOverrides && Object.keys(prev.roleOverrides).length > 0) {
     next.roleOverrides = prev.roleOverrides
+  }
+
+  if (verification !== undefined) {
+    const clean = sanitizeVerificationOverrides(verification)
+    if (clean) next.verification = clean
+  } else if (prev?.verification && Object.keys(prev.verification).length > 0) {
+    next.verification = prev.verification
   }
 
   const cleanEvidence = String(evidence || '').trim().slice(0, 600)
@@ -308,6 +352,7 @@ export function rollbackHarnessProfile({ domain, profilesDir = DEFAULT_HARNESS_P
     ...(Array.isArray(snap.pinnedSkills) && snap.pinnedSkills.length > 0 ? { pinnedSkills: snap.pinnedSkills } : {}),
     ...(snap.guardOverrides && Object.keys(snap.guardOverrides).length > 0 ? { guardOverrides: snap.guardOverrides } : {}),
     ...(snap.roleOverrides && Object.keys(snap.roleOverrides).length > 0 ? { roleOverrides: snap.roleOverrides } : {}),
+    ...(snap.verification && Object.keys(snap.verification).length > 0 ? { verification: snap.verification } : {}),
     ...(snap.evidence ? { evidence: snap.evidence } : {})
   }
   writeJsonAtomicPrivate(file, restored)

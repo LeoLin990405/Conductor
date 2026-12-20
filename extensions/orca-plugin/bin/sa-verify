@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+/**
+ * sa-verify — Independent Verification Engineering CLI for Conductor v10.3.
+ *
+ * Runs the 4-layer independent verification pipeline (Separation of Concerns: Verifier != Implementer):
+ *   L1: Scope & test-tamper audit over git diff (blocks unauthorized edits & assertion weakening)
+ *   L2: Independent execution of frozen verification commands inside isolated HOME/TMPDIR
+ *   L3: Optional Red-Green differential proof (fails on --base, passes on --head)
+ *   L4: Optional Conductor trajectory invariant audit (DET-01..DET-08) over events.jsonl
+ *
+ * Exit codes:
+ *   0 = PASS
+ *   2 = TAMPER_DETECTED
+ *   1 = FAIL / INCONCLUSIVE
+ */
+
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import {
+  formatVerificationReceiptMarkdown,
+  runVerificationPipeline,
+  writeVerificationReceipt
+} from '../worker/verification/index.mjs'
+
+const args = process.argv.slice(2)
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(
+    [
+      'Usage: sa-verify [--cwd <dir>] [--base <ref>] [--head <ref>]',
+      '                 [--allowed <p1,p2,...>] [--allow-protected <p1,p2,...>]',
+      '                 [--cmd "<name>::<command>" ...] [--red-green-cmd "<command>" ...]',
+      '                 [--red-green-test <relPath> ...] [--audit-events <events.jsonl>]',
+      '                 [--no-isolated-home] [--out <receipt.json>] [--json]'
+    ].join('\n')
+  )
+  process.exit(0)
+}
+
+function parseCli(argv) {
+  const opts = {
+    cwd: '',
+    baseRef: '',
+    headRef: 'HEAD',
+    allowedPaths: [],
+    allowProtectedMutations: [],
+    commands: [],
+    redGreenCommands: [],
+    redGreenTestFiles: [],
+    eventsPath: '',
+    isolatedHome: true,
+    outPath: '',
+    json: false
+  }
+  const splitCsv = (v) =>
+    String(v || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i]
+    const next = () => (i + 1 < argv.length ? argv[++i] : '')
+    if (a === '--cwd' || a === '-C') opts.cwd = next()
+    else if (a === '--base') opts.baseRef = next()
+    else if (a === '--head') opts.headRef = next()
+    else if (a === '--allowed') opts.allowedPaths.push(...splitCsv(next()))
+    else if (a === '--allow-protected') opts.allowProtectedMutations.push(...splitCsv(next()))
+    else if (a === '--cmd') {
+      const raw = next()
+      const sep = raw.indexOf('::')
+      if (sep > 0) {
+        opts.commands.push({ name: raw.slice(0, sep).trim(), cmd: raw.slice(sep + 2).trim(), required: true })
+      } else if (raw.trim()) {
+        opts.commands.push({ name: `check-${opts.commands.length + 1}`, cmd: raw.trim(), required: true })
+      }
+    } else if (a === '--red-green-cmd') {
+      const raw = next()
+      if (raw.trim()) opts.redGreenCommands.push(raw.trim())
+    } else if (a === '--red-green-test') {
+      opts.redGreenTestFiles.push(...splitCsv(next()))
+    } else if (a === '--audit-events') opts.eventsPath = next()
+    else if (a === '--no-isolated-home') opts.isolatedHome = false
+    else if (a === '--out' || a === '-o') opts.outPath = next()
+    else if (a === '--json') opts.json = true
+  }
+  return opts
+}
+
+const opts = parseCli(args)
+const receipt = runVerificationPipeline({
+  cwd: opts.cwd ? path.resolve(opts.cwd) : '',
+  eventsPath: opts.eventsPath ? path.resolve(opts.eventsPath) : '',
+  isolatedHome: opts.isolatedHome,
+  contract: {
+    mode: 'enforce',
+    baseRef: opts.baseRef,
+    headRef: opts.headRef,
+    allowedPaths: opts.allowedPaths,
+    allowProtectedMutations: opts.allowProtectedMutations,
+    commands: opts.commands,
+    redGreenCommands: opts.redGreenCommands,
+    redGreenTestFiles: opts.redGreenTestFiles
+  }
+})
+
+if (opts.outPath) {
+  writeVerificationReceipt(receipt, opts.outPath)
+}
+
+if (opts.json) {
+  process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`)
+} else {
+  process.stdout.write(`${formatVerificationReceiptMarkdown(receipt)}\n`)
+}
+
+if (receipt.verdict === 'PASS') process.exit(0)
+if (receipt.verdict === 'TAMPER_DETECTED') process.exit(2)
+process.exit(1)
