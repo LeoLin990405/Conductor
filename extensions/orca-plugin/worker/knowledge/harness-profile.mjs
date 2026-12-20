@@ -158,6 +158,40 @@ function sanitizeVerificationOverrides(raw) {
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+function sanitizeBudgetUtilityOverrides(raw) {
+  if (typeof raw === 'string') {
+    const p = raw.trim().toLowerCase()
+    return ['economy', 'balanced', 'quality'].includes(p) ? { preset: p } : undefined
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = {}
+  if (raw.preset !== undefined) {
+    const p = String(raw.preset || '').trim().toLowerCase()
+    if (['economy', 'balanced', 'quality'].includes(p)) out.preset = p
+  }
+  if (raw.weights && typeof raw.weights === 'object' && !Array.isArray(raw.weights)) {
+    const w = {}
+    for (const k of ['quality', 'cost', 'latency', 'stability']) {
+      if (raw.weights[k] !== undefined) {
+        const n = Number(raw.weights[k])
+        if (Number.isFinite(n) && n >= 0) w[k] = Number(n.toFixed(4))
+      }
+    }
+    if (Object.keys(w).length > 0) out.weights = w
+  }
+  if (typeof raw.stickySession === 'boolean') out.stickySession = raw.stickySession
+  if (typeof raw.autoEscalateLowConfidence === 'boolean') {
+    out.autoEscalateLowConfidence = raw.autoEscalateLowConfidence
+  }
+  if (raw.confidenceEscalationThreshold !== undefined) {
+    const t = Number(raw.confidenceEscalationThreshold)
+    if (Number.isFinite(t)) {
+      out.confidenceEscalationThreshold = Math.max(0.4, Math.min(0.92, Number(t.toFixed(2))))
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 function extractActiveFields(profile) {
   const snap = {}
   if (typeof profile?.systemPromptAddendum === 'string' && profile.systemPromptAddendum.trim()) {
@@ -174,6 +208,9 @@ function extractActiveFields(profile) {
   }
   if (profile?.verification && Object.keys(profile.verification).length > 0) {
     snap.verification = JSON.parse(JSON.stringify(profile.verification))
+  }
+  if (profile?.budgetUtility && Object.keys(profile.budgetUtility).length > 0) {
+    snap.budgetUtility = JSON.parse(JSON.stringify(profile.budgetUtility))
   }
   return snap
 }
@@ -235,6 +272,7 @@ export function saveHarnessProfile({
   guardOverrides = undefined,
   roleOverrides = undefined,
   verification = undefined,
+  budgetUtility = undefined,
   evidence = '',
   adoptedFrom = null,
   profilesDir = DEFAULT_HARNESS_PROFILES_DIR
@@ -290,6 +328,13 @@ export function saveHarnessProfile({
     if (clean) next.verification = clean
   } else if (prev?.verification && Object.keys(prev.verification).length > 0) {
     next.verification = prev.verification
+  }
+
+  if (budgetUtility !== undefined) {
+    const clean = sanitizeBudgetUtilityOverrides(budgetUtility)
+    if (clean) next.budgetUtility = clean
+  } else if (prev?.budgetUtility && Object.keys(prev.budgetUtility).length > 0) {
+    next.budgetUtility = prev.budgetUtility
   }
 
   const cleanEvidence = String(evidence || '').trim().slice(0, 600)
@@ -353,6 +398,7 @@ export function rollbackHarnessProfile({ domain, profilesDir = DEFAULT_HARNESS_P
     ...(snap.guardOverrides && Object.keys(snap.guardOverrides).length > 0 ? { guardOverrides: snap.guardOverrides } : {}),
     ...(snap.roleOverrides && Object.keys(snap.roleOverrides).length > 0 ? { roleOverrides: snap.roleOverrides } : {}),
     ...(snap.verification && Object.keys(snap.verification).length > 0 ? { verification: snap.verification } : {}),
+    ...(snap.budgetUtility && Object.keys(snap.budgetUtility).length > 0 ? { budgetUtility: snap.budgetUtility } : {}),
     ...(snap.evidence ? { evidence: snap.evidence } : {})
   }
   writeJsonAtomicPrivate(file, restored)
@@ -391,6 +437,7 @@ export function resolveEffectiveHarness({ globalPolicy = {}, profile = null } = 
       domain: null,
       decisionHarness: baseHarness,
       roleBindings: baseRoles,
+      budgetUtility: globalPolicy?.budgetUtility || null,
       systemPromptAddendum: '',
       pinnedSkills: [],
       appliedKeys: []
@@ -419,11 +466,19 @@ export function resolveEffectiveHarness({ globalPolicy = {}, profile = null } = 
   if (systemPromptAddendum) appliedKeys.push('systemPromptAddendum')
   const pinnedSkills = Array.isArray(profile.pinnedSkills) ? profile.pinnedSkills.filter(Boolean) : []
   if (pinnedSkills.length > 0) appliedKeys.push('pinnedSkills')
+  const budgetUtility =
+    profile.budgetUtility && typeof profile.budgetUtility === 'object'
+      ? { ...(globalPolicy?.budgetUtility || {}), ...profile.budgetUtility }
+      : globalPolicy?.budgetUtility || null
+  if (profile.budgetUtility && Object.keys(profile.budgetUtility).length > 0) {
+    appliedKeys.push('budgetUtility')
+  }
 
   return {
     domain: profile.domain || null,
     decisionHarness,
     roleBindings,
+    budgetUtility,
     systemPromptAddendum,
     pinnedSkills,
     appliedKeys

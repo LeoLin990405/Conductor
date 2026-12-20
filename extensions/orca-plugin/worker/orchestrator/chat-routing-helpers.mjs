@@ -3,7 +3,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { assembleFuguTeam, getAgentCostProfile } from '../decision/index.mjs'
+import {
+  assembleFuguTeam,
+  getAgentCostProfile,
+  normalizeBudgetUtilityConfig,
+  recordStickySessionRoute,
+  resolveStickySessionRoute,
+  routeWithBudgetUtility
+} from '../decision/index.mjs'
 import {
   SLASH_COMMAND_CATALOG,
   getLocalHostId,
@@ -283,6 +290,7 @@ export function resolveUnifiedWorkerDispatch({
   decision = null,
   learningMode = 'prefill',
   pairedReviewer = null,
+  stickySession = null,
   excludeVendors = []
 } = {}) {
   const excludedSet = new Set(
@@ -331,6 +339,18 @@ export function resolveUnifiedWorkerDispatch({
       authority = 'paired-reviewer'
       suggestedModel = pairedReviewer.model || null
       suggestedEffort = pairedReviewer.effort && pairedReviewer.effort !== 'auto' ? pairedReviewer.effort : null
+    }
+  }
+
+  // 3.5. Session-level Sticky Routing (Conductor v10.4 — preserves prompt cache & tool protocol across turns)
+  if (!agent && learningMode !== 'shadow' && stickySession?.hit && stickySession.lock?.agentId) {
+    const stickyAgent = byId.get(stickySession.lock.agentId)
+    if (isEligible(stickyAgent)) {
+      agent = stickyAgent
+      authority = 'session-sticky'
+      suggestedModel = stickySession.lock.model || null
+      suggestedEffort =
+        stickySession.lock.effort && stickySession.lock.effort !== 'auto' ? stickySession.lock.effort : null
     }
   }
 
@@ -1090,6 +1110,8 @@ export async function evaluateBatchDispatchActions({
   expEntries = [],
   memfwHints = [],
   threadRecentVendors = [],
+  thread = null,
+  budgetUtility = null,
   assistantMsg = null,
   experiencePath,
   playbookPath,
@@ -1157,6 +1179,20 @@ export async function evaluateBatchDispatchActions({
       playbookPath
     })
 
+    const activeInfraFailures = typeof getActiveInfraCooldownsFn === 'function' ? getActiveInfraCooldownsFn() : {}
+    const effectiveUtilityRaw = budgetUtility ?? livePolicy?.budgetUtility ?? null
+    const utilityCfg = normalizeBudgetUtilityConfig(effectiveUtilityRaw)
+
+    const stickySession = resolveStickySessionRoute({
+      thread,
+      role: spec.role,
+      roster,
+      excludeVendors,
+      recentInfraFailures: activeInfraFailures,
+      isParallelFanOut,
+      stickyEnabled: utilityCfg.stickySession !== false
+    })
+
     const decision = await decisionRunner({
       backend: livePolicy.decisionBackend || 'local-bandit',
       endpoint: livePolicy.decisionEndpoint || '',
@@ -1171,9 +1207,51 @@ export async function evaluateBatchDispatchActions({
       memfwHints,
       excludeVendors,
       recentVendors: rollingRecentVendors.slice(-6),
-      recentInfraFailures: typeof getActiveInfraCooldownsFn === 'function' ? getActiveInfraCooldownsFn() : {},
+      recentInfraFailures: activeInfraFailures,
       fetchImpl
     })
+
+    // Conductor v10.4: Jev 4D Utility `model@effort` budget evaluation.
+    // Applied as decision override whenever explicit `budgetUtility` is configured on domain/policy
+    // (preserving 100% backwards-compatible baseline when omitted), and always recorded for telemetry.
+    const budgetDecision = routeWithBudgetUtility({
+      role: spec.role,
+      repo: repoKey,
+      features,
+      stepPrompt: `${act.label || ''} ${spec.briefPreview || ''}`.trim(),
+      roster,
+      entries: expEntries,
+      trustedRule: learnedRec?.status === 'trusted' ? learnedRec : null,
+      memfwHints,
+      excludeVendors,
+      recentVendors: rollingRecentVendors.slice(-6),
+      recentInfraFailures: activeInfraFailures,
+      budgetUtility: effectiveUtilityRaw,
+      forcedEffort: spec.effort || ''
+    })
+
+    const effectiveDecision =
+      effectiveUtilityRaw && budgetDecision?.chosen && (!decision?.engine || decision.engine === 'local-bandit')
+        ? {
+            ...(decision || {}),
+            engine: 'jev-budget-router',
+            chosen: {
+              agentId: budgetDecision.chosen.agentId,
+              vendor: budgetDecision.chosen.vendor,
+              model: budgetDecision.chosen.model,
+              effort: budgetDecision.chosen.effort,
+              context: decision?.chosen?.context || 'auto',
+              costTier: budgetDecision.chosen.costTier,
+              unitCost: budgetDecision.chosen.effectiveCost
+            },
+            confidence: budgetDecision.confidence,
+            lowConfidence: budgetDecision.lowConfidence,
+            shouldAskConfirm: Boolean(budgetDecision.lowConfidence || features?.riskLevel === 'high'),
+            budgetRouting: budgetDecision
+          }
+        : decision
+          ? { ...decision, budgetRouting: budgetDecision }
+          : decision
 
     const unified = resolveUnifiedWorkerDispatch({
       spec,
@@ -1181,11 +1259,23 @@ export async function evaluateBatchDispatchActions({
       roster,
       livePolicy,
       learnedRec,
-      decision,
+      decision: effectiveDecision,
       learningMode,
       pairedReviewer: assistantMsg?._pairedReviewer || null,
+      stickySession,
       excludeVendors
     })
+
+    // Lock resolved single-worker non-review arm onto thread for subsequent turns / async_wakeup continuity
+    if (thread && !isParallelFanOut && spec.role !== 'review' && unified.agent?.id && utilityCfg.stickySession !== false) {
+      recordStickySessionRoute(thread, {
+        role: spec.role,
+        agentId: unified.agent.id,
+        model: resolveEffectiveModelLabelFn(unified.agent, unified.profile).model || unified.profile?.model || '',
+        effort: unified.profile?.effort || budgetDecision?.chosen?.effort || 'auto',
+        utilityPreset: budgetDecision?.utilityPreset || utilityCfg.preset
+      })
+    }
 
     const teamAssembly = assembleFuguTeam({
       role: spec.role,
@@ -1210,15 +1300,28 @@ export async function evaluateBatchDispatchActions({
     act._requestedAgent = spec.agent || 'auto'
     act._resolvedAgent = unified.agent?.id || ''
     act._resolvedModel = resolveEffectiveModelLabelFn(unified.agent, unified.profile).model || ''
-    act._decisionScore = decision
+    act._decisionScore = effectiveDecision
       ? {
-          engine: decision.engine,
-          confidence: decision.confidence,
-          chosenAgentId: decision.chosen?.agentId || ''
+          engine: effectiveDecision.engine,
+          confidence: effectiveDecision.confidence,
+          chosenAgentId: effectiveDecision.chosen?.agentId || ''
+        }
+      : null
+    act._budgetRouting = budgetDecision
+      ? {
+          armKey: `${unified.agent?.id || ''}@${unified.profile?.effort || 'auto'}`,
+          utilityPreset: budgetDecision.utilityPreset,
+          difficulty: budgetDecision.difficulty,
+          escalated: Boolean(budgetDecision.escalated),
+          escalationReason: budgetDecision.escalationReason || null,
+          requiresVerification: Boolean(budgetDecision.requiresVerification),
+          stickyHit: Boolean(stickySession.hit && unified.authority === 'session-sticky'),
+          stickyBreakReason: stickySession.breakReason || null,
+          maskedUnhealthyCount: (budgetDecision.maskedUnhealthyAgents || []).length
         }
       : null
 
-    results.push({ features, learnedRec, decision, unified, teamAssembly, excludeVendors })
+    results.push({ features, learnedRec, decision: effectiveDecision, budgetDecision, stickySession, unified, teamAssembly, excludeVendors })
   }
 
   return results

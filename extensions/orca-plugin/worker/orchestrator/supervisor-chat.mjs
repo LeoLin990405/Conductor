@@ -2383,6 +2383,8 @@ export function createSupervisorChatManager({
             expEntries,
             memfwHints,
             threadRecentVendors,
+            thread,
+            budgetUtility: domainHarnessEffective?.budgetUtility || livePolicy?.budgetUtility || null,
             assistantMsg,
             experiencePath,
             playbookPath,

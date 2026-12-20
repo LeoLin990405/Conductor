@@ -2,6 +2,15 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [10.4.0] — 2026-12-20
+
+### Added
+- **Jev Cost-to-Outcome Budget Router** (`worker/decision/budget-router.mjs`):
+  - **Joint `model@effort` Action Arms**: Evaluates `(agentId, model, effort)` jointly using semantic difficulty (not raw text length) while honoring per-CLI effort spaces (e.g. `glm-53` `low|high`, `claude` `sonnet` vs `opus`).
+  - **4D Utility Weights & Pre-Softmax Unhealthy Masking**: Supports inference-time switching between `economy` (`27/47/16/10`), `balanced` (`48/22/16/14`), `quality` (`72/4/20/4`), or custom 4D weights (`quality`, `cost`, `latency`, `stability`) persisted per domain in `harness-profile.mjs` (`budgetUtility`, with 1-click rollback); masks depleted/cooldown agents before softmax to re-normalize conditional probabilities cleanly.
+  - **Session-Level Sticky Routing (`session-sticky`)**: Locks chosen `model@effort` per thread & phase across multi-turn / `async_wakeup` loops to preserve prompt cache and tool conventions, yielding automatically on explicit user override, cross-vendor `review`, parallel `/swarm` fan-out, or upstream cooldown/failure.
+  - **Low-Confidence Flagship Escalation & Zero-Training `memfw` Flywheel Drafts**: Auto-escalates low-confidence non-trivial tasks (`low_confidence_flagship_guard` / `low_confidence_effort_bump`) without wasting flagship on trivial chores, and emits zero-secret `requiresUserConfirm: true` experience drafts whenever verified flagship/escalated runs pass `sa-verify` or review.
+
 ## [10.3.3] — 2026-12-20
 
 ### Fixed
