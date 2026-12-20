@@ -1,7 +1,7 @@
-# Conductor — Orca Native Super-Agent Plugin Suite (`v10.4.0`)
+# Conductor — Orca Native Super-Agent Plugin Suite (`v10.5.0`)
 
-Zero-dependency **Node.js ESM native plugin suite for [Orca Desktop](https://github.com/stablyai/orca)** (plugin manifest `6.0.0`, architecture release `v10.4.0`).  
-An **event-driven, verification-engineered Super-Agent orchestrator** with Freehand task decomposition, **Jev Cost-to-Outcome `model@effort` budget routing** (4D utility weights + dynamic unhealthy-node masking + session sticky routing + low-confidence flagship escalation), independent 4-layer Verification Engineering (`sa-verify`), real-time `memfw` memory confirmation cards, cold-storage Skill Hub recall, live **Worker Computer** trace, silent multi-CLI delegation, configurable SSH/Ego-lite fleet dispatch, and live CodexBar quota status.
+Zero-dependency **Node.js ESM native plugin suite for [Orca Desktop](https://github.com/stablyai/orca)** (plugin manifest `6.0.0`, architecture release `v10.5.0`).  
+An **event-driven, verification-engineered Super-Agent orchestrator** with Freehand task decomposition, **Jev Cost-to-Outcome `model@effort` budget routing**, **Sigma delayed memory recall gating**, **MoL hidden cross-worker handoff summaries**, **HCP repo-declarative `.conductor/harness.json`**, independent 4-layer Verification Engineering (`sa-verify`), real-time `memfw` memory confirmation cards, cold-storage Skill Hub recall, live **Worker Computer** trace, silent multi-CLI delegation, configurable SSH/Ego-lite fleet dispatch, and live CodexBar quota status.
 
 *(The legacy v1 Python/FastAPI/Web/Desktop architecture is preserved read-only at git tag `archive/legacy-v1-python`.)*
 
@@ -70,11 +70,15 @@ chmod 600 ~/.conductor/fleet.json
 - **Single-Authority & Jev Cost-to-Outcome Budget Routing (`v10.4`)** ([`budget-router.mjs`](extensions/orca-plugin/worker/decision/budget-router.mjs)): Expands eligible agents into valid joint `(agentId, model, effort)` arms (honoring real CLI constraints such as `zcode` `low|high` only), scores them under inference-time 4D utility weights `w = (quality, cost, latency, stability)` (`economy` / `balanced` / `quality`, configurable per domain in [`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)), masks depleted/cooldown nodes **before** softmax, locks the chosen arm per thread & phase (`session-sticky`, yielding cleanly on cross-vendor review, parallel fan-out, or upstream failure), and auto-escalates low-confidence non-trivial tasks while emitting verified `memfw` flywheel experience drafts.
 - **Decision Model & Grounding Gates**: Supports Local Bandit, SystemOne (JEV), and NVIDIA Nemotron Decision providers for shadow/enforce guard verdicts, response grounding checks, and offline/live EDD evaluation.
 - **Real-Time `memfw` Confirmation & Skill Hub**: Interactive memory confirmation cards let users select and approve long-term memories before committing to `memfw`; cold-storage UI/design skills (StyleKit, Emil Kowalski) are recalled on demand via `memfw` rather than permanently bloating prompt context.
+- **Sigma Delayed Memory Gate, MoL Hidden Handoffs & HCP Repo Harness (`v10.5`)**:
+  - **Delayed Memory Read Gate** ([`memory-gate-policy.mjs`](extensions/orca-plugin/worker/knowledge/memory-gate-policy.mjs)): skips heavy `memfw` recall on fresh uncompacted short turns, wakes `fast` on explicit history cues, and automatically escalates to `deep` (`balanced` / `accurate` + 1-hop SAG) after the first context compaction or cross-session resume.
+  - **Hidden Cross-Worker Handoff Summary** ([`handoff-summary.mjs`](extensions/orca-plugin/worker/orchestrator/handoff-summary.mjs)): builds compact, secret-redacted internal handoffs injected **only** on phase transitions (`implement → review`) or failover model switches, leaving same-worker prompt prefixes untouched for KV/Prompt Cache reuse.
+  - **Repo-Declarative `.conductor/harness.json` & `--dry-run`** ([`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)): 3-tier `global → repo → local` resolution under strict non-secret allowlist & symlink rejection, with per-field provenance inspection (`dryRunHarnessResolution`).
 - **Zero-Secret Telemetry**: All runtime state under `~/.conductor/*` uses `0600` permissions; raw prompts, code snippets, and credentials are never stored in routing ledgers or training exports.
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for the v6.0.0 → v10.4.0 release history.
+See [CHANGELOG.md](CHANGELOG.md) for the v6.0.0 → v10.5.0 release history.
 
 ## License
 

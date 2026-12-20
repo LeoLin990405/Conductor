@@ -36,6 +36,8 @@ import {
   DEFAULT_SKILL_HUB_DIR,
   addMemfwMemory,
   buildHarnessProfilePromptBlock,
+  decideMemoryRecallPlan,
+  recordCompactionEvent,
   buildSkillHubDispatchContext,
   createMemoryProposalHandlers,
   deleteMemfwMemory,
@@ -1630,14 +1632,21 @@ export function createSupervisorChatManager({
         }
 
         let recalledMemoryItems = []
-        if (typeof effectiveMemfwRecaller === 'function' && !signal?.aborted) {
+        const memRecallPlan = decideMemoryRecallPlan({
+          thread,
+          userText,
+          isAsyncWakeup: String(userText || '').startsWith('[异步完成唤醒]'),
+          memoryGate: initialEffectivePolicy?.memoryGate || saSnap?.policy?.memoryGate || null
+        })
+        assistantMsg._memoryGatePlan = memRecallPlan
+        if (memRecallPlan.shouldRecall && typeof effectiveMemfwRecaller === 'function' && !signal?.aborted) {
           try {
             const queryStr = `${worktreeInfo.displayName || ''} ${String(userText || '').slice(0, 140)}`.trim()
             const recallPromise = effectiveMemfwRecaller({
               query: queryStr,
               vaultRoot: memfwVaultRoot,
-              limit: 4,
-              hydrateTop: 3
+              limit: memRecallPlan.limit || 4,
+              hydrateTop: memRecallPlan.hydrateTop || 3
             })
             const recalled = await Promise.race([
               recallPromise,
@@ -2330,7 +2339,8 @@ export function createSupervisorChatManager({
               role: 'user',
               content: `[BASH exit=2 elapsed=0s err=DISPATCHER_POLICY]\n${blocked.reason}\n\n${nextMeter}`
             })
-            compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
+            const cRes = compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
+            if (cRes?.compacted) recordCompactionEvent(thread, { droppedMessages: cRes.compactedCount || 1 })
             continue
           }
 
@@ -3303,7 +3313,8 @@ export function createSupervisorChatManager({
                   nextMeter
                 ].join('\n\n')
               })
-              compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
+              const cRes = compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
+            if (cRes?.compacted) recordCompactionEvent(thread, { droppedMessages: cRes.compactedCount || 1 })
               persistAndNotify()
               continue
             }

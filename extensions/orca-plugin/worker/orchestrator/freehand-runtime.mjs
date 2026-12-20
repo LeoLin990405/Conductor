@@ -351,17 +351,23 @@ export function compactFreehandLoopMessages(loopMessages, { keepRecentResults = 
     }
   }
   const cutoff = bashMsgIndices.length - keepRecentResults
-  if (cutoff <= 0) return
+  if (cutoff <= 0) return { compacted: false, compactedCount: 0, compactedChars: 0 }
+  let compactedCount = 0
+  let compactedChars = 0
   for (let k = 0; k < cutoff; k += 1) {
     const idx = bashMsgIndices[k]
     const msg = loopMessages[idx]
     if (msg._compacted) continue
+    const origLen = msg.content.length
     const firstLine = msg.content.split('\n')[0] || '[BASH]'
     const logMatch = msg.content.match(/full log saved to ([^\]]+)/)
     const logHint = msg._logPath || (logMatch ? logMatch[1].trim() : null)
-    msg.content = `${firstLine}\n[compacted earlier tool output (${msg.content.length} chars)${logHint ? `; full log: ${logHint}` : ''}]`
+    msg.content = `${firstLine}\n[compacted earlier tool output (${origLen} chars)${logHint ? `; full log: ${logHint}` : ''}]`
     msg._compacted = true
+    compactedCount += 1
+    compactedChars += origLen
   }
+  return { compacted: compactedCount > 0, compactedCount, compactedChars }
 }
 
 export function formatMeter({

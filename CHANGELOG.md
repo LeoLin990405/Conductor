@@ -2,6 +2,13 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [10.5.0] — 2026-12-20
+
+### Added
+- **Sigma Delayed Memory Read Gate** (`worker/knowledge/memory-gate-policy.mjs`): configurable `memoryGate: { mode: 'delayed' | 'always' | 'off', compactTriggerChars }` skips heavy `memfw` recall on fresh uncompacted turns, wakes `fast` on explicit history cues, and escalates to `deep` (`balanced`/`accurate` + 1-hop SAG) once `compactFreehandLoopMessages` triggers context compaction or on cross-session resume.
+- **MoL Hidden Cross-Worker Handoff Summary** (`worker/orchestrator/handoff-summary.mjs`): builds compact, secret-redacted internal handoff records on `thread.hiddenHandoffs` (capped at 6) and injects them **only** across phase transitions (`implement → review`) or failover model switches, preserving byte-identical prefixes for same-worker KV/Prompt Cache reuse.
+- **HCP Repo-Declarative `.conductor/harness.json` & Dry-Run Resolver** (`worker/knowledge/harness-profile.mjs`): supports versioned non-secret repo contracts merged under strict 3-tier precedence (`global → repo → local`) with symlink/size/secret rejection and `dryRunHarnessResolution` per-field provenance reporting.
+
 ## [10.4.0] — 2026-12-20
 
 ### Added

@@ -14,8 +14,23 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { DEFAULT_SKILL_HUB_DIR, loadSkillHubRegistry, readSkillContent } from './skill-hub.mjs'
+import { sanitizeMemoryGateConfig } from './memory-gate-policy.mjs'
 
 export const DEFAULT_HARNESS_PROFILES_DIR = path.join(os.homedir(), '.conductor', 'harness-profiles')
+export const REPO_HARNESS_REL_PATH = path.join('.conductor', 'harness.json')
+const MAX_REPO_HARNESS_BYTES = 64 * 1024
+const REPO_HARNESS_ALLOWED_KEYS = new Set([
+  'version',
+  'domain',
+  'systemPromptAddendum',
+  'pinnedSkills',
+  'guardOverrides',
+  'roleOverrides',
+  'verification',
+  'budgetUtility',
+  'memoryGate',
+  'evidence'
+])
 
 const VALID_GUARD_KEYS = new Set(['contextReadiness', 'guard', 'supervision', 'grounding', 'memoryGate'])
 const VALID_GUARD_MODES = new Set(['off', 'shadow', 'enforce'])
@@ -192,6 +207,17 @@ function sanitizeBudgetUtilityOverrides(raw) {
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+function sanitizeMemoryGateOverrides(raw) {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === 'string') {
+    const m = raw.trim().toLowerCase()
+    return ['delayed', 'always', 'off'].includes(m) ? sanitizeMemoryGateConfig(m) : undefined
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  if (raw.mode === undefined && raw.compactTriggerChars === undefined) return undefined
+  return sanitizeMemoryGateConfig(raw)
+}
+
 function extractActiveFields(profile) {
   const snap = {}
   if (typeof profile?.systemPromptAddendum === 'string' && profile.systemPromptAddendum.trim()) {
@@ -212,7 +238,94 @@ function extractActiveFields(profile) {
   if (profile?.budgetUtility && Object.keys(profile.budgetUtility).length > 0) {
     snap.budgetUtility = JSON.parse(JSON.stringify(profile.budgetUtility))
   }
+  if (profile?.memoryGate && Object.keys(profile.memoryGate).length > 0) {
+    snap.memoryGate = JSON.parse(JSON.stringify(profile.memoryGate))
+  }
   return snap
+}
+
+/**
+ * Load optional repo-declarative `.conductor/harness.json` (inspired by HCP).
+ * Enforces strict non-secret allowlist, rejects symlinks and files > 64 KiB,
+ * and reports any rejected unsafe keys (e.g. `env`, `apiKey`, `token`).
+ */
+export function loadRepoDeclarativeHarness(worktreePath) {
+  const root = String(worktreePath || '').trim()
+  if (!root) return { found: false, filePath: '', profile: null, rejectedKeys: [], error: null }
+  const resolvedRoot = path.resolve(root)
+  const filePath = path.join(resolvedRoot, REPO_HARNESS_REL_PATH)
+  try {
+    if (!fs.existsSync(filePath)) {
+      return { found: false, filePath, profile: null, rejectedKeys: [], error: null }
+    }
+    const lst = fs.lstatSync(filePath)
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      return { found: false, filePath, profile: null, rejectedKeys: [], error: 'symlink_or_non_regular_file' }
+    }
+    if (lst.size > MAX_REPO_HARNESS_BYTES) {
+      return { found: false, filePath, profile: null, rejectedKeys: [], error: 'file_too_large' }
+    }
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { found: false, filePath, profile: null, rejectedKeys: [], error: 'invalid_json_object' }
+    }
+    const rejectedKeys = Object.keys(parsed).filter((k) => !REPO_HARNESS_ALLOWED_KEYS.has(k))
+    const sanitized = {
+      version: Number(parsed.version || 1),
+      source: 'repo'
+    }
+    if (typeof parsed.systemPromptAddendum === 'string' && parsed.systemPromptAddendum.trim()) {
+      sanitized.systemPromptAddendum = parsed.systemPromptAddendum.trim().slice(0, MAX_ADDENDUM_CHARS)
+    }
+    const skills = sanitizePinnedSkills(parsed.pinnedSkills)
+    if (skills) sanitized.pinnedSkills = skills
+    const guards = sanitizeGuardOverrides(parsed.guardOverrides)
+    if (guards) sanitized.guardOverrides = guards
+    const roles = sanitizeRoleOverrides(parsed.roleOverrides)
+    if (roles) sanitized.roleOverrides = roles
+    const ver = sanitizeVerificationOverrides(parsed.verification)
+    if (ver) sanitized.verification = ver
+    const bu = sanitizeBudgetUtilityOverrides(parsed.budgetUtility)
+    if (bu) sanitized.budgetUtility = bu
+    const mg = sanitizeMemoryGateOverrides(parsed.memoryGate)
+    if (mg) sanitized.memoryGate = mg
+    return { found: true, filePath, profile: sanitized, rejectedKeys, error: null }
+  } catch (err) {
+    return {
+      found: false,
+      filePath,
+      profile: null,
+      rejectedKeys: [],
+      error: err instanceof Error ? err.message : String(err)
+    }
+  }
+}
+
+function mergeRepoAndLocalProfiles(repoProfile, localProfile) {
+  if (!repoProfile && !localProfile) return null
+  if (!repoProfile) return localProfile
+  if (!localProfile) return repoProfile
+  return {
+    ...repoProfile,
+    ...localProfile,
+    guardOverrides: { ...(repoProfile.guardOverrides || {}), ...(localProfile.guardOverrides || {}) },
+    roleOverrides: { ...(repoProfile.roleOverrides || {}), ...(localProfile.roleOverrides || {}) },
+    verification:
+      repoProfile.verification || localProfile.verification
+        ? { ...(repoProfile.verification || {}), ...(localProfile.verification || {}) }
+        : undefined,
+    budgetUtility:
+      repoProfile.budgetUtility || localProfile.budgetUtility
+        ? { ...(repoProfile.budgetUtility || {}), ...(localProfile.budgetUtility || {}) }
+        : undefined,
+    memoryGate:
+      repoProfile.memoryGate || localProfile.memoryGate
+        ? { ...(repoProfile.memoryGate || {}), ...(localProfile.memoryGate || {}) }
+        : undefined,
+    pinnedSkills: Array.from(
+      new Set([...(repoProfile.pinnedSkills || []), ...(localProfile.pinnedSkills || [])])
+    ).slice(0, MAX_PINNED_SKILLS)
+  }
 }
 
 export function loadHarnessProfile({ domain, profilesDir = DEFAULT_HARNESS_PROFILES_DIR } = {}) {
@@ -273,6 +386,7 @@ export function saveHarnessProfile({
   roleOverrides = undefined,
   verification = undefined,
   budgetUtility = undefined,
+  memoryGate = undefined,
   evidence = '',
   adoptedFrom = null,
   profilesDir = DEFAULT_HARNESS_PROFILES_DIR
@@ -337,6 +451,13 @@ export function saveHarnessProfile({
     next.budgetUtility = prev.budgetUtility
   }
 
+  if (memoryGate !== undefined) {
+    const clean = sanitizeMemoryGateOverrides(memoryGate)
+    if (clean) next.memoryGate = clean
+  } else if (prev?.memoryGate && Object.keys(prev.memoryGate).length > 0) {
+    next.memoryGate = prev.memoryGate
+  }
+
   const cleanEvidence = String(evidence || '').trim().slice(0, 600)
   if (cleanEvidence) next.evidence = cleanEvidence
   else if (prev?.evidence) next.evidence = prev.evidence
@@ -399,6 +520,7 @@ export function rollbackHarnessProfile({ domain, profilesDir = DEFAULT_HARNESS_P
     ...(snap.roleOverrides && Object.keys(snap.roleOverrides).length > 0 ? { roleOverrides: snap.roleOverrides } : {}),
     ...(snap.verification && Object.keys(snap.verification).length > 0 ? { verification: snap.verification } : {}),
     ...(snap.budgetUtility && Object.keys(snap.budgetUtility).length > 0 ? { budgetUtility: snap.budgetUtility } : {}),
+    ...(snap.memoryGate && Object.keys(snap.memoryGate).length > 0 ? { memoryGate: snap.memoryGate } : {}),
     ...(snap.evidence ? { evidence: snap.evidence } : {})
   }
   writeJsonAtomicPrivate(file, restored)
@@ -438,6 +560,8 @@ export function resolveEffectiveHarness({ globalPolicy = {}, profile = null } = 
       decisionHarness: baseHarness,
       roleBindings: baseRoles,
       budgetUtility: globalPolicy?.budgetUtility || null,
+      memoryGate: globalPolicy?.memoryGate || null,
+      verification: globalPolicy?.verification || null,
       systemPromptAddendum: '',
       pinnedSkills: [],
       appliedKeys: []
@@ -473,12 +597,28 @@ export function resolveEffectiveHarness({ globalPolicy = {}, profile = null } = 
   if (profile.budgetUtility && Object.keys(profile.budgetUtility).length > 0) {
     appliedKeys.push('budgetUtility')
   }
+  const memoryGate =
+    profile.memoryGate && typeof profile.memoryGate === 'object'
+      ? { ...(globalPolicy?.memoryGate || {}), ...profile.memoryGate }
+      : globalPolicy?.memoryGate || null
+  if (profile.memoryGate && Object.keys(profile.memoryGate).length > 0) {
+    appliedKeys.push('memoryGate')
+  }
+  const verification =
+    profile.verification && typeof profile.verification === 'object'
+      ? { ...(globalPolicy?.verification || {}), ...profile.verification }
+      : globalPolicy?.verification || null
+  if (profile.verification && Object.keys(profile.verification).length > 0) {
+    appliedKeys.push('verification')
+  }
 
   return {
     domain: profile.domain || null,
     decisionHarness,
     roleBindings,
     budgetUtility,
+    memoryGate,
+    verification,
     systemPromptAddendum,
     pinnedSkills,
     appliedKeys
@@ -511,7 +651,9 @@ export function buildHarnessProfilePromptBlock({
     return { matched: false, domain: '', profile: null, effective: resolveEffectiveHarness({ globalPolicy }), promptBlock: '' }
   }
 
-  const profile = loadHarnessProfile({ domain: resolvedDomain, profilesDir })
+  const repoRes = loadRepoDeclarativeHarness(worktreePath)
+  const localProfile = resolvedDomain ? loadHarnessProfile({ domain: resolvedDomain, profilesDir }) : null
+  const profile = mergeRepoAndLocalProfiles(repoRes.profile, localProfile)
   const effective = resolveEffectiveHarness({ globalPolicy, profile })
   if (!profile || effective.appliedKeys.length === 0) {
     return { matched: false, domain: resolvedDomain, profile, effective, promptBlock: '' }
@@ -594,7 +736,9 @@ export function resolveDomainEffectivePolicy({
     }
   }
 
-  const profile = loadHarnessProfile({ domain: resolvedDomain, profilesDir })
+  const repoRes = loadRepoDeclarativeHarness(worktreePath)
+  const localProfile = resolvedDomain ? loadHarnessProfile({ domain: resolvedDomain, profilesDir }) : null
+  const profile = mergeRepoAndLocalProfiles(repoRes.profile, localProfile)
   const effective = resolveEffectiveHarness({ globalPolicy: basePolicy, profile })
   if (!profile || effective.appliedKeys.length === 0) {
     return {
@@ -616,6 +760,9 @@ export function resolveDomainEffectivePolicy({
       ...(basePolicy.roleBindings || {}),
       ...(effective.roleBindings || {})
     },
+    ...(effective.budgetUtility ? { budgetUtility: effective.budgetUtility } : {}),
+    ...(effective.memoryGate ? { memoryGate: effective.memoryGate } : {}),
+    ...(effective.verification ? { verification: effective.verification } : {}),
     ...(effective.systemPromptAddendum ? { domainAddendum: effective.systemPromptAddendum } : {}),
     domainHarnessDomain: resolvedDomain,
     domainHarnessVersion: Number(profile.version || 1)
@@ -627,5 +774,57 @@ export function resolveDomainEffectivePolicy({
     profile,
     effective,
     effectivePolicy
+  }
+}
+
+/**
+ * HCP-inspired `--dry-run` resolution inspector: shows exact 3-tier merge (`global -> repo -> local`),
+ * provenance of each field, and any stripped unsafe keys from `.conductor/harness.json`.
+ */
+export function dryRunHarnessResolution({
+  domain = '',
+  worktreeName = '',
+  worktreePath = '',
+  globalPolicy = {},
+  profilesDir = DEFAULT_HARNESS_PROFILES_DIR
+} = {}) {
+  const resolvedDomain = domain
+    ? (() => {
+        try {
+          return normalizeDomainKey(domain)
+        } catch {
+          return ''
+        }
+      })()
+    : deriveProjectDomainKey({ worktreeName, worktreePath })
+
+  const repoRes = loadRepoDeclarativeHarness(worktreePath)
+  const localProfile = resolvedDomain ? loadHarnessProfile({ domain: resolvedDomain, profilesDir }) : null
+  const merged = mergeRepoAndLocalProfiles(repoRes.profile, localProfile)
+  const effective = resolveEffectiveHarness({ globalPolicy, profile: merged })
+
+  const provenance = {}
+  const trackField = (field) => {
+    if (localProfile && localProfile[field] !== undefined) provenance[field] = 'local'
+    else if (repoRes.profile && repoRes.profile[field] !== undefined) provenance[field] = 'repo'
+    else if (globalPolicy && globalPolicy[field] !== undefined) provenance[field] = 'global'
+    else provenance[field] = 'default'
+  }
+  for (const field of ['budgetUtility', 'memoryGate', 'verification', 'guardOverrides', 'roleOverrides', 'pinnedSkills', 'systemPromptAddendum']) {
+    trackField(field)
+  }
+
+  return {
+    ok: true,
+    domain: resolvedDomain || null,
+    repoHarness: {
+      found: repoRes.found,
+      filePath: repoRes.filePath,
+      rejectedKeys: repoRes.rejectedKeys,
+      error: repoRes.error
+    },
+    localProfileFound: Boolean(localProfile),
+    provenance,
+    effective
   }
 }

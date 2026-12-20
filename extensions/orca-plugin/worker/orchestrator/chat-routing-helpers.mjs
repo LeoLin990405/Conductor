@@ -46,13 +46,23 @@ import {
   discoverFreehandSlashCommands,
   resolveFreehandSlashPreflight
 } from './freehand-slash.mjs'
+import {
+  buildHiddenWorkerHandoff,
+  formatHiddenHandoffBlock,
+  recordHiddenWorkerHandoff,
+  redactHandoffText
+} from './handoff-summary.mjs'
 
 export {
   FREEHAND_ORCHESTRATE_COMMANDS,
+  buildHiddenWorkerHandoff,
   diffChangedFiles,
   discoverFreehandSlashCommands,
+  formatHiddenHandoffBlock,
   isWorkbenchArtifactPath,
   mergeChangedFileLists,
+  recordHiddenWorkerHandoff,
+  redactHandoffText,
   resolveFreehandSlashPreflight
 }
 
@@ -1321,7 +1331,24 @@ export async function evaluateBatchDispatchActions({
         }
       : null
 
-    results.push({ features, learnedRec, decision: effectiveDecision, budgetDecision, stickySession, unified, teamAssembly, excludeVendors })
+    // Conductor v10.5: Hidden cross-worker handoff (injected ONLY on phase transition or model failover)
+    const hiddenHandoff = formatHiddenHandoffBlock(thread, {
+      nextRole: spec.role,
+      nextAgentId: unified.agent?.id || ''
+    })
+    act._hiddenHandoff = hiddenHandoff
+
+    results.push({
+      features,
+      learnedRec,
+      decision: effectiveDecision,
+      budgetDecision,
+      stickySession,
+      hiddenHandoff,
+      unified,
+      teamAssembly,
+      excludeVendors
+    })
   }
 
   return results
