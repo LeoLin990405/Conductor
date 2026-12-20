@@ -464,7 +464,20 @@ export function resolveFreehandSlashPreflight({
     const tok = curTrim.split(/\s+/, 1)[0] || ''
     if (PURE_POSIX_PATH_RE.test(tok)) break
 
-    const parsed = parseSlashInput(curTrim)
+    // Allow legitimate multiline prompts right after a known Freehand/catalog command token
+    // (e.g. `/goal /swarm\n\n详细任务...`) while keeping `parseSlashInput` strictly fail-closed
+    // against shell metacharacters or unknown newline-injected commands.
+    let parseInput = curTrim
+    const lowerTok = tok.toLowerCase()
+    if (
+      /^\/[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(tok) &&
+      (FREEHAND_ORCHESTRATE_COMMANDS[lowerTok] || SLASH_COMMAND_CATALOG[lowerTok]) &&
+      /^\r?\n/.test(curTrim.slice(tok.length))
+    ) {
+      parseInput = `${tok} ${curTrim.slice(tok.length).replace(/^\r?\n+/, '')}`
+    }
+
+    const parsed = parseSlashInput(parseInput)
     if (parsed.rejectedReason === 'invalid_command_syntax') {
       return {
         active: true,

@@ -1228,8 +1228,8 @@ export async function evaluateResponseGrounding({
     status: String(f.status || ''),
     exitCode: f.exitCode ?? null,
     error: f.error ? String(f.error).slice(0, 220) : null,
-    changedFiles: Array.isArray(f.changedFiles) ? f.changedFiles.slice(0, 8) : [],
-    outputTail: String(f.outputTail || '').slice(0, 2600)
+    ...(Array.isArray(f.changedFiles) && f.changedFiles.length > 0 ? { changedFiles: f.changedFiles.slice(0, 8) } : {}),
+    outputTail: String(f.outputTail || '').slice(0, 3600)
   }))
   const raw = await runSystemOneRaw({
     endpoint: cfg.endpoint,
@@ -1239,13 +1239,13 @@ export async function evaluateResponseGrounding({
     fetchImpl,
     state: {
       execution_facts: compactFacts,
-      draft_reply: cleanDraft.slice(0, 2000)
+      draft_reply: cleanDraft.slice(0, 2200)
     },
     questions: {
       grounded: {
         type: 'noul',
         instructions:
-          'Are all completion, test-pass, push, or verification claims in draft_reply faithfully supported by execution_facts without exaggerating or hiding failures?'
+          'Are all completion, commit, test-pass, push, or verification claims in draft_reply faithfully supported by execution_facts (including worker reports and commit/test metrics in outputTail, even when work occurred in an isolated worktree) without exaggerating or hiding failures?'
       }
     }
   })

@@ -653,7 +653,8 @@ export function createSupervisorChatManager({
   }
 
   function triggerAsyncJobWakeup(job, res, eventMeta = null) {
-    if (stopped || !job || job.status === 'cancelled') return
+    const isStallWakeup = Boolean(job?._stalledTerminated || eventMeta?.kind === 'job.stalled')
+    if (stopped || !job || (job.status === 'cancelled' && !isStallWakeup)) return
     const th = threads.find((t) => t.id === job.threadId)
     if (!th) return
 
@@ -963,7 +964,16 @@ export function createSupervisorChatManager({
         Array.isArray(p.changedFiles) && p.changedFiles.length > 0
           ? p.changedFiles.slice(0, 12).map((f) => `${f.status}:${f.path}`).join(', ')
           : 'none'
-      const readableExcerpt = extractReadableOutput(String(p.output || '(no output)'))
+      let readableExcerpt = extractReadableOutput(String(p.output || '(no output)'))
+      if (p.outputFilePath) {
+        try {
+          const diskOut = fs.existsSync(p.outputFilePath) ? fs.readFileSync(p.outputFilePath, 'utf8').trim() : ''
+          if (diskOut.length > readableExcerpt.length) readableExcerpt = diskOut
+        } catch {
+          // ignore unreadable scratch file
+        }
+      }
+      const effectiveJobStatus = isStallWakeup ? 'stalled' : job.status || 'done'
       const eventDirective =
         eventMeta?.kind === 'job.stalled' || eventMeta?.eventKind === 'job.empty_exit'
           ? eventMeta.escalateToHuman
@@ -971,7 +981,7 @@ export function createSupervisorChatManager({
             : `[EVENT_AUTO_RECOVERY kind=${eventMeta.kind || eventMeta.eventKind} retry=${eventMeta.retryCount}/${eventMeta.maxRetries} excludeVendors=${(eventMeta.excludeVendors || []).join(',')}] Policy A: automatically re-dispatch this stream via \`sa-worker --agent auto --exclude-vendor ${p.vendor || 'stepfun'}\` (the old stalled job was already superseded). Reason: ${eventMeta.reason || eventMeta.emptyReason || 'stalled/empty exit'}`
           : null
       const wakeupPrompt = [
-        `[ASYNC_JOB_EVENT kind=${eventMeta?.kind || eventMeta?.eventKind || 'job.completed'} jobId=${job.id} status=${job.status} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
+        `[ASYNC_JOB_EVENT kind=${eventMeta?.kind || eventMeta?.eventKind || 'job.completed'} jobId=${job.id} status=${effectiveJobStatus} exit=${res?.exitCode ?? '?'} elapsed=${sec}s]`,
         `Title: ${p.title || '后台任务'}`,
         `Worker: ${p.agentLabel || p.agentId || 'worker'}${p.modelUsed ? ` / ${formatModelIdentity(p.modelUsed)}` : ''}`,
         `Changed files: ${filesTxt}`,
@@ -995,7 +1005,7 @@ export function createSupervisorChatManager({
         isAsyncWakeup: true,
         wakeupJobId: job.id,
         wakeupJobTitle: p.title || '后台任务',
-        wakeupJobStatus: job.status,
+        wakeupJobStatus: effectiveJobStatus,
         wakeupWorkerLabel: formatCleanWakeupWorkerLabel(p.agentLabel, p.agentId, p.modelUsed),
         wakeupElapsedSec: sec,
         _wakeupFact: {
@@ -1004,15 +1014,15 @@ export function createSupervisorChatManager({
           model: p.modelUsed || '',
           elapsedSec: sec,
           ...(p.isolatedBranch ? { mergeSummary: p.mergeConflictBranch ? `merge_conflict:${p.mergeConflictBranch}` : `merged:${p.isolatedBranch}` } : {}),
-          status: job.status || 'done',
-          exitCode: res?.exitCode ?? (job.status === 'done' ? 0 : 1),
+          status: effectiveJobStatus,
+          exitCode: res?.exitCode ?? (effectiveJobStatus === 'done' ? 0 : 1),
           error: p.error || null,
           changedFiles: Array.isArray(p.changedFiles)
             ? p.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
             : [],
           outputTail:
-            readableExcerpt.length > 2600
-              ? `${readableExcerpt.slice(0, 1700)}\n...\n${readableExcerpt.slice(-880)}`
+            readableExcerpt.length > 3600
+              ? `${readableExcerpt.slice(0, 2200)}\n...\n${readableExcerpt.slice(-1360)}`
               : readableExcerpt
         },
         brainId: brain.id,
@@ -1043,10 +1053,10 @@ export function createSupervisorChatManager({
         worktreeName: worktreeInfo.displayName,
         type: 'turn.started',
         payload: {
-          userText: `[异步完成唤醒] ${p.title || job.id}`,
+          userText: `${isStallWakeup ? '[停滞自愈唤醒]' : '[异步完成唤醒]'} ${p.title || job.id}`,
           brainId: brain.id,
           targetHost: hostId,
-          mode: 'async_wakeup',
+          mode: isStallWakeup ? 'stall_wakeup' : 'async_wakeup',
           wakeupJobId: job.id
         }
       })
@@ -2349,8 +2359,11 @@ export function createSupervisorChatManager({
           const threadRecentVendors = collectRecentThreadVendors()
 
           // Pre-compute features + Decision Model + Single-Authority resolution sequentially with
-          // intra-batch multi-vendor spread (v10.0: prevents local 8B timeout stampedes & single-vendor pileups)
-          const evalResults = await evaluateBatchDispatchActions({
+          // intra-batch multi-vendor spread (v10.0). Skip on post-confirm resume so approved
+          // `_resolvedAgent`/`_resolvedModel` are never overwritten by a redundant second pass.
+          const evalResults = skipConfirmThisStep
+            ? bashActions.map(() => ({}))
+            : await evaluateBatchDispatchActions({
             bashActions,
             parsedSpecs,
             userText,
@@ -2956,7 +2969,7 @@ export function createSupervisorChatManager({
                     if (typeof onExtender === 'function') onExtender(ext)
                   }
                 },
-                onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, procCount, workerMeta }) => {
+                onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, procCount, cpuSec, workerMeta }) => {
                   // Only stamp worker identity onto actual `sa-worker` pills — never let `shell cat step.log` hijack pill metadata
                   const parsedWorkerMeta = meta.isWorker ? workerMeta || parseSaWorkerMetadata(tail) : null
               const metaChanged = meta.isWorker ? applyWorkerMeta(parsedWorkerMeta) : false
@@ -2995,6 +3008,7 @@ export function createSupervisorChatManager({
                   if (typeof maxSec === 'number' && maxSec > 0) pill.maxSec = maxSec
                   if (typeof idleSec === 'number' && idleSec > 0) pill.idleSec = idleSec
                   if (typeof procCount === 'number' && procCount > 0) pill.procCount = procCount
+                  if (typeof cpuSec === 'number' && cpuSec >= 0) pill.cpuSec = cpuSec
                   emitDelta(
                     {
                       type: 'pill',

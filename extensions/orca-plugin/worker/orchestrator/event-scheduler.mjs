@@ -27,7 +27,7 @@ import path from 'node:path'
 
 import { readThreadEvents } from './chat-store.mjs'
 
-export const DEFAULT_STALL_THRESHOLD_MS = 90_000
+export const DEFAULT_STALL_THRESHOLD_MS = 300_000
 export const DEFAULT_LIVENESS_POLL_MS = 10_000
 export const DEFAULT_MAX_AUTO_RETRIES = 2
 
@@ -146,35 +146,33 @@ export function detectEmptyWorkerExit({ output = '', outputFilePath = '', exitCo
 }
 
 /**
- * Measure scratch directory total size + latest mtime (non-recursive + 1 level deep, bounded fast scan).
+ * Measure ONLY this job's own artifact & worktree activity (outputFilePath, logPath,
+ * digestPath, and worktree `.git/index`/`HEAD`) — NEVER scans sibling files in a shared
+ * `scratchDir`, which previously synchronized silence clocks across unrelated workers.
  */
-export function probeScratchActivity(scratchDir, outputFilePath = '') {
+export function probeScratchActivity(
+  _scratchDir,
+  outputFilePath = '',
+  { logPath = '', digestPath = '', worktreePath = '' } = {}
+) {
   let totalBytes = 0
   let maxMtimeMs = 0
-  if (outputFilePath) {
+  const statOwn = (filePath) => {
+    if (!filePath) return
     try {
-      const st = fs.statSync(outputFilePath)
+      const st = fs.statSync(filePath)
       totalBytes += Number(st.size || 0)
       maxMtimeMs = Math.max(maxMtimeMs, Number(st.mtimeMs || 0))
     } catch {
       // ignore missing file
     }
   }
-  if (!scratchDir) return { totalBytes, maxMtimeMs }
-  try {
-    const entries = fs.readdirSync(scratchDir, { withFileTypes: true })
-    for (const ent of entries.slice(0, 80)) {
-      const full = path.join(scratchDir, ent.name)
-      try {
-        const st = fs.statSync(full)
-        totalBytes += Number(st.size || 0)
-        maxMtimeMs = Math.max(maxMtimeMs, Number(st.mtimeMs || 0))
-      } catch {
-        // ignore racing temp file
-      }
-    }
-  } catch {
-    // ignore missing dir
+  statOwn(outputFilePath)
+  statOwn(logPath)
+  statOwn(digestPath)
+  if (worktreePath) {
+    statOwn(path.join(worktreePath, '.git', 'index'))
+    statOwn(path.join(worktreePath, '.git', 'HEAD'))
   }
   return { totalBytes, maxMtimeMs }
 }
@@ -194,7 +192,11 @@ export function evaluateJobLiveness({
   const procCount = Math.max(1, Number(p.procCount || 1))
   const cpuSec = Number(p.cpuSec || 0)
   const outSig = `${String(p.output || '').length}:${String(p.progressTail || '')}`
-  const scratch = scratchProbeFn(job?.ws?.scratchDir || '', p.outputFilePath || '')
+  const scratch = scratchProbeFn(job?.ws?.scratchDir || '', p.outputFilePath || '', {
+    logPath: p.logPath || '',
+    digestPath: p.digestPath || '',
+    worktreePath: job?.worktreeInfo?.path || ''
+  })
 
   const hasSubagents = procCount > 1
   const cpuMoved = cpuSec > Number(tracker.lastCpuSec || 0) + 0.05

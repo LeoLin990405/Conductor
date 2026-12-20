@@ -125,30 +125,60 @@ function parsePsCpuTimeSec(raw) {
 }
 
 /**
- * Lightweight OS liveness probe for a detached process group (macOS/Linux):
- * detects real work even when headless CLIs buffer stdout while running tools.
+ * Lightweight OS liveness probe for a worker process tree (macOS/Linux):
+ * walks the full descendant tree via BFS (`ppid` + `pgid`) so detached headless CLIs
+ * (`claude`, `codex`, `pi`, `zcode`) and their nested `pytest`/subagent children are
+ * accurately counted even when they create a nested PGID.
+ * Probes ONLY this job's own `outputFilePath` and `cwd/.git` metadata (never scans
+ * sibling files in a shared `scratchDir`).
  */
-export async function probeProcessGroupActivity(pgid, { scratchDir = '' } = {}) {
+export async function probeProcessGroupActivity(rootPid, { scratchDir = '', outputFilePath = '', cwd = '' } = {}) {
   let cpuSec = 0
   let procCount = 0
   let totalProcCount = 0
-  if (pgid && process.platform !== 'win32') {
+  if (rootPid && process.platform !== 'win32') {
     try {
-      const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,pgid=,time=,command='], { timeout: 2000 })
-      const target = String(pgid)
+      const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,ppid=,pgid=,time=,command='], { timeout: 2000 })
+      const target = String(rootPid)
+      const procs = []
+      const childrenByPpid = new Map()
+      for (const line of String(stdout || '').split(/\r?\n/)) {
+        const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/)
+        if (!m) continue
+        const entry = { pid: m[1], ppid: m[2], pgid: m[3], timeStr: m[4], cmdStr: m[5] }
+        procs.push(entry)
+        if (!childrenByPpid.has(entry.ppid)) childrenByPpid.set(entry.ppid, [])
+        childrenByPpid.get(entry.ppid).push(entry)
+      }
+      // BFS all descendants starting from rootPid + any process in rootPid's process group
+      const seenPids = new Set()
+      const queue = []
+      for (const p of procs) {
+        if (p.pid === target || p.pgid === target) {
+          if (!seenPids.has(p.pid)) {
+            seenPids.add(p.pid)
+            queue.push(p)
+          }
+        }
+      }
+      while (queue.length > 0) {
+        const cur = queue.shift()
+        for (const ch of childrenByPpid.get(cur.pid) || []) {
+          if (!seenPids.has(ch.pid)) {
+            seenPids.add(ch.pid)
+            queue.push(ch)
+          }
+        }
+      }
       const mcpHelperRe = /(?:zcode-mcp|mcp-server|node-repl-mcp|@modelcontextprotocol|\/mcp\/|--mcp-config\b|\bmcp-[a-z0-9_-]+)/i
       const wrapperShellRe = /^(?:\/bin\/sh\s+-c\s+|node\s+.*\/bin\/sa-worker\b)/
-      for (const line of String(stdout || '').split(/\r?\n/)) {
-        const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/)
-        if (!m) continue
-        const [, pidStr, pgidStr, timeStr, cmdStr] = m
-        if (pgidStr === target || pidStr === target) {
-          totalProcCount += 1
-          cpuSec += parsePsCpuTimeSec(timeStr)
-          // Exclude persistent MCP helper sidecars & outer sa-worker shell wrapper from worker concurrency count
-          if (!mcpHelperRe.test(cmdStr) && !wrapperShellRe.test(cmdStr)) {
-            procCount += 1
-          }
+      for (const p of procs) {
+        if (!seenPids.has(p.pid)) continue
+        totalProcCount += 1
+        cpuSec += parsePsCpuTimeSec(p.timeStr)
+        // Exclude persistent MCP helper sidecars & outer sa-worker shell wrapper from worker concurrency count
+        if (!mcpHelperRe.test(p.cmdStr) && !wrapperShellRe.test(p.cmdStr)) {
+          procCount += 1
         }
       }
       if (procCount === 0 && totalProcCount > 0) procCount = 1
@@ -157,21 +187,19 @@ export async function probeProcessGroupActivity(pgid, { scratchDir = '' } = {}) 
     }
   }
   let latestMtimeMs = 0
-  if (scratchDir) {
+  const statSafe = (p) => {
+    if (!p) return
     try {
-      const st = fs.statSync(scratchDir)
-      latestMtimeMs = Math.max(latestMtimeMs, st.mtimeMs || 0)
-      for (const name of fs.readdirSync(scratchDir).slice(0, 24)) {
-        try {
-          const fst = fs.statSync(path.join(scratchDir, name))
-          latestMtimeMs = Math.max(latestMtimeMs, fst.mtimeMs || 0)
-        } catch {
-          // ignore
-        }
-      }
+      const st = fs.statSync(p)
+      latestMtimeMs = Math.max(latestMtimeMs, Number(st.mtimeMs || 0))
     } catch {
-      // ignore
+      // ignore missing file
     }
+  }
+  if (outputFilePath) statSafe(outputFilePath)
+  if (cwd) {
+    statSafe(path.join(cwd, '.git', 'index'))
+    statSafe(path.join(cwd, '.git', 'HEAD'))
   }
   return { cpuSec, procCount, latestMtimeMs }
 }
@@ -1815,6 +1843,7 @@ export function runFreehandBash({
           maxSec: deadlineAt > 0 ? Math.round((deadlineAt - startedAt) / 1000) : 0,
           idleSec: Math.round(effectiveIdleMs / 1000),
           procCount: lastProcCount,
+          cpuSec: lastCpuSec >= 0 ? Number(lastCpuSec.toFixed(2)) : 0,
           workerMeta
         })
       } catch {
@@ -1866,7 +1895,16 @@ export function runFreehandBash({
       if (!probeInFlight && typeof activityProbeImpl === 'function') {
         probeInFlight = true
         try {
-          const probe = await activityProbeImpl(child.pid, { scratchDir, cwd: workDir })
+          const outMatch = String(effectiveCommand || '').match(/--output-file\s+(?:"([^"]+)"|'([^']+)'|(\S+))/)
+          const rawOutPath = (outMatch?.[1] || outMatch?.[2] || outMatch?.[3] || '').trim()
+          const jobOutputFilePath = rawOutPath
+            ? rawOutPath.replace(/\$(?:SA_SCRATCH_DIR|\{SA_SCRATCH_DIR\})/g, scratchDir || '')
+            : ''
+          const probe = await activityProbeImpl(child.pid, {
+            scratchDir,
+            outputFilePath: jobOutputFilePath,
+            cwd: workDir
+          })
           if (probe && !settled) {
             if (typeof probe.procCount === 'number' && probe.procCount > 0) {
               lastProcCount = probe.procCount

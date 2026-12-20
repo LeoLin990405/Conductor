@@ -694,6 +694,10 @@ export function applyApprovedDispatchOverrides({
     return {
       ...act,
       command: rewritten,
+      _resolvedAgent: chosen.agentId || act._resolvedAgent || '',
+      _requestedAgent: chosen.agentId || act._requestedAgent || 'auto',
+      _resolvedModel: chosen.model || '',
+      _routingAuthority: userOverrode ? 'user-override' : (baseItem.routingAuthority || act._routingAuthority || 'approved'),
       _userOverrode: userOverrode,
       _features: baseItem.features || act._features || null,
       _decisionScore: baseItem.decision

@@ -116,9 +116,14 @@ async function loadLiveRoster() {
   return { roster: items, policy }
 }
 
-async function runDirectBridge(agent, prompt, timeoutMs, onProgress = null) {
+async function runDirectBridge(agent, prompt, timeoutMs, onProgress = null, parentSignal = null) {
   const startedAt = Date.now()
   const ac = new AbortController()
+  const onParentAbort = () => ac.abort()
+  if (parentSignal) {
+    if (parentSignal.aborted) ac.abort()
+    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  }
   const timer = setTimeout(() => ac.abort(), timeoutMs)
   timer.unref?.()
   if (typeof onProgress === 'function') {
@@ -173,11 +178,31 @@ async function runDirectBridge(agent, prompt, timeoutMs, onProgress = null) {
     return { ok: false, error: String(err?.message || err), output: '', elapsedMs: Date.now() - startedAt }
   } finally {
     clearTimeout(timer)
+    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort)
   }
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
+  // Propagate parent SIGTERM/SIGINT into detached headless CLI children (PGID_B) so cancelling a
+  // background job never leaves orphan claude/codex/pi/zcode workers running & committing!
+  const workerAbort = new AbortController()
+  let receivedSignal = null
+  const handleShutdownSignal = (sig) => {
+    if (receivedSignal) return
+    receivedSignal = sig
+    try {
+      workerAbort.abort()
+    } catch {
+      // ignore
+    }
+    const forceExit = setTimeout(() => {
+      process.exit(sig === 'SIGINT' ? 130 : 143)
+    }, 4500)
+    forceExit.unref?.()
+  }
+  process.on('SIGTERM', () => handleShutdownSignal('SIGTERM'))
+  process.on('SIGINT', () => handleShutdownSignal('SIGINT'))
   const { roster, policy } = await loadLiveRoster()
 
   if (opts.list) {
@@ -336,9 +361,15 @@ function emitWorkerMeta(line) {
     )
     let result
     if (agent.kind === 'direct-bridge' && agent.bridgeUrl) {
-      result = await runDirectBridge(agent, prompt, timeoutMs, (msg) => {
-        emitWorkerMeta(`[sa-worker] progress: ${String(msg || '').replace(/\s+/g, ' ').slice(0, 140)}`)
-      })
+      result = await runDirectBridge(
+        agent,
+        prompt,
+        timeoutMs,
+        (msg) => {
+          emitWorkerMeta(`[sa-worker] progress: ${String(msg || '').replace(/\s+/g, ' ').slice(0, 140)}`)
+        },
+        workerAbort.signal
+      )
     } else {
       let lastProgressLine = ''
       let lastProgressAt = 0
@@ -353,6 +384,7 @@ function emitWorkerMeta(line) {
         timeoutMs,
         // Parent runFreehandBash owns the OS CPU+file activity watchdog; keep headless-runner's stdout idle guard generous
         idleTimeoutMs: idleSec > 0 ? Math.max(idleSec * 2, 600) * 1000 : 0,
+        signal: workerAbort.signal,
         onProgress: ({ tail }) => {
           const line = String(tail || '')
             .split(/\r?\n/)
@@ -383,7 +415,7 @@ function emitWorkerMeta(line) {
   let res = await runOnce(chosen, { isFailover: false })
   const triedVendors = new Set([...opts.excludeVendors, chosen.vendor].filter(Boolean))
   let lastAgent = chosen
-  for (let hop = 0; !res.ok && !res.cancelled && hop < 2; hop += 1) {
+  for (let hop = 0; !res.ok && !res.cancelled && !workerAbort.signal.aborted && hop < 2; hop += 1) {
     const alt = pickBestAgent(roster, {
       role: opts.role,
       excludeVendors: [...triedVendors],
