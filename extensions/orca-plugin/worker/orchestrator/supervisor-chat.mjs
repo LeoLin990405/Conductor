@@ -3043,22 +3043,10 @@ export function createSupervisorChatManager({
               if (extEntry) removeActiveExtender(thread.id, extEntry)
             }
 
+            const prevFinalFailover = pill.failoverNote || ''
             const finalWorkerMeta = meta.isWorker ? res.workerMeta || parseSaWorkerMetadata(res.output) : null
             const finalMetaChanged = meta.isWorker ? applyWorkerMeta(finalWorkerMeta) : false
-            if (finalMetaChanged && finalWorkerMeta?.modelSource) {
-              recordThreadEvent(thread.id, {
-                turnId: assistantMsg.id,
-                type: 'worker.runtime',
-                payload: {
-                  pillKey: pill.key,
-                  agentId: pill.agentId || '',
-                  agentLabel: pill.agentLabel || pill.agentId || '',
-                  modelProvider: pill.modelProvider || null,
-                  modelUsed: pill.modelUsed || null,
-                  modelSource: pill.modelSource || null
-                }
-              })
-            }
+            emitWorkerProgressEvents({ threadId: thread.id, turnId: assistantMsg.id, worktreeInfo, pill, prevFailoverNote: prevFinalFailover, parsedWorkerMeta: finalWorkerMeta, metaChanged: finalMetaChanged, recordThreadEvent })
             // Credit infra cooldown to the pre-failover agent so broken adapters never loop 10x
             if (meta.isWorker && finalWorkerMeta?.failoverFromAgentId) {
               recordInfraCooldown(finalWorkerMeta.failoverFromAgentId, finalWorkerMeta.failoverReason || 'failover')
