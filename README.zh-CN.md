@@ -1,0 +1,160 @@
+<div align="center">
+
+# Conductor
+
+**面向 [Orca Desktop](https://github.com/stablyai/orca) 的事件驱动、验证工程化 Super-Agent 插件套件**
+
+零运行时 npm 依赖 · 纯 Node.js ESM · 4 个原生 Orca 插件 · Jev 成本-效果前沿 `model@effort` 预算路由 · 四层独立验证工程（`sa-verify`） · Sigma 延迟记忆门控 · MoL 跨模型隐藏交接摘要 · HCP 仓库声明式 `.conductor/harness.json` · `memfw` 实时记忆闭环。
+
+[**English**](README.md) · **简体中文**
+
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.5.0"><img src="https://img.shields.io/badge/release-v10.5.0-2563EB?style=flat-square" alt="v10.5.0"></a>
+<a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
+<a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
+<a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
+
+</div>
+
+*(早期 v1 Python/FastAPI/Web/Desktop 架构只读归档于 git tag `archive/legacy-v1-python`。)*
+
+---
+
+## 整体架构
+
+```text
+用户指令 / Slash 命令（/plan /review /security /probe）
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Super-Agent 主管（事件驱动异步唤醒 · 零忙轮询 · 熔断保护）             │
+│   ├─ Sigma 延迟记忆门控 ──► skip（新鲜短轮）/ fast（线索）/ deep+SAG   │
+│   │                          └─ 首次触发上下文压缩后自动升档深召回      │
+│   ├─ HCP 三层 Harness ──► global → .conductor/harness.json → local     │
+│   └─ Jev 智能预算路由（v10.4）──► model@effort 联合动作臂              │
+│         ├─ 四维效用权重 w=(质量, 成本, 延迟, 稳定性) 推理期热切换       │
+│         ├─ Softmax 前屏蔽异常/冷却节点并重归一化条件概率                │
+│         ├─ 会话级状态锁定 session-sticky（复核/扇出/故障自动让权）      │
+│         └─ 低置信度自动升档 + 过检旗舰经验沉淀为 memfw 飞轮草稿         │
+└───────────────┬─────────────────────────────────────────┬───────────────┘
+                │ 异步派发（sa-worker / sa-fleet）        │ MoL 隐藏交接摘要
+                ▼                                         ▼（仅切阶段/切模型注入）
+   隔离 Worktree 执行 Worker                 跨厂商独立复核 Worker
+   （Codex / Claude / Step-5 / GLM-5.3 /     （实现厂商 ≠ 复核厂商）
+     MiniMax-M3 / Grok / 本地 Qwen）
+                │
+                ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  独立四层验证工程（bin/sa-verify，v10.3）                               │
+│   L1 范围与测试防篡改守卫        L2 隔离确定性预言机（自动隔离 PYTHONPATH）│
+│   L3 红绿差分证明（Red-Green）   L4 轨迹确定性审计（DET-01..08）        │
+│   └─ 输出带 receiptSha256 的防篡改验证回执                              │
+└─────────────────────────────────────────────────────────────────────────┘
+                │
+                ▼
+   memfw 实时记忆确认卡（人工勾选落库）与冷仓按需 Skill Hub
+```
+
+---
+
+## 包含的 Orca 插件
+
+| 插件标识 | 路径 | 职责 |
+|---|---|---|
+| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent 编排主管**：事件驱动异步唤醒、Freehand 任务拆解与 `/` 命令、Jev `model@effort` 智能预算路由、Sigma 延迟记忆门控、MoL 跨模型隐藏交接、HCP `.conductor/harness.json`、四层独立验证工程（`sa-verify` + `DET-01..08`）、Worker Live Computer（结构化轨迹 + 改动文件流 + 一键 Diff）、`memfw` 实时记忆确认卡、冷仓 Skill Hub、多厂商静默 CLI 派发（`sa-worker`）、可配置 SSH/Ego-lite 机队调度（`sa-fleet`）与自动调度器。 |
+| `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent 工具箱**：安全 CLI 自动升级（忙会话保护）、记忆与项目中心检索、候选记忆审核，以及 Ego-lite / CrossDesk 跨机浏览器调度。 |
+| `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar 状态栏**：在 Orca 状态栏实时展示多厂商额度遥测（由零外部依赖的 [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py) 驱动）。 |
+| `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **工作区视图**：原生左侧边栏一键专注视图（经 `project.setHidden` 隐藏而不打断运行中的 Agent）、可折叠色标项目分组、活跃 Agent 与 git-dirty 过滤、Worktree 快捷跳转与空闲自动整理。 |
+
+---
+
+## 核心能力（`v10.3` → `v10.5`）
+
+### 1. 四层独立验证工程（`v10.3`）
+通过 [`worker/verification/`](extensions/orca-plugin/worker/verification) 与可执行 CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify) 彻底解耦“实现者”与“验证者”，输出带 `receiptSha256` 的防篡改回执：
+
+- **L1 范围与测试防篡改守卫**（[`contract.mjs`](extensions/orca-plugin/worker/verification/contract.mjs)）：校验 `allowedPaths` / `protectedPaths`，拦截新增 `skip` / `xfail` / `.only` / `assert True` 与删断言行为，同时区分并放行合法移除旧 `@pytest.mark.xfail`。
+- **L2 隔离确定性预言机**（[`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)）：在独立临时 `HOME` / `TMPDIR` 沙箱内运行冻结验收命令，清除 `MEMFW_HOME` / `SA_MEMFW_VAULT` 保护真实记忆库，并自动将当前 worktree 的 `src/` 与 `packages/*/src` 前置到 `PYTHONPATH`，杜绝可编辑 venv 跨 worktree 污染。
+- **L3 红绿差分证明（Red-Green）**（[`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)）：在临时 detached worktree 检出 `baseRef`，仅覆盖改动测试文件验证旧代码必 **红（FAIL）**、新代码必 **绿（PASS）**，杜绝空心恒绿测试。
+- **L4 轨迹确定性审计（`DET-01..08`）**（[`eval-regression.mjs`](extensions/orca-plugin/worker/decision/eval-regression.mjs)）：自动检测 Shell 提示注入（`DET-05`）、重复事件（`DET-06`）、跨域 UI 技能误召回（`DET-07`）与只读唤醒越权建构（`DET-08`）。
+
+```bash
+extensions/orca-plugin/bin/sa-verify \
+  --cwd /path/to/repo --base main --head HEAD \
+  --cmd "lint::ruff check src tests" \
+  --cmd "test::pytest -q tests/test_feature.py" \
+  --red-green-test tests/test_feature.py \
+  --red-green-cmd "pytest -q tests/test_feature.py" \
+  --out /tmp/verification-receipt.json --json
+```
+
+### 2. Jev 成本-效果前沿智能预算路由（`v10.4`）
+实现于 [`worker/decision/budget-router.mjs`](extensions/orca-plugin/worker/decision/budget-router.mjs)：
+
+- **`model@effort` 联合动作臂**：按任务真实语义难度（而非输入字符长度）联合评估模型与思考预算，并遵循各 CLI 真实档位约束（如 `glm-53` 仅 `low|high`、`claude` 自动区分 `sonnet` 与 `opus`）。
+- **四维效用权重与 Softmax 前异常屏蔽**：推理期按 `w = (质量, 成本, 延迟, 稳定性)` 即时切换策略——`economy`（27/47/16/10）、`balanced`（48/22/16/14）、`quality`（72/4/20/4）或自定义权重；耗尽/冷却节点在 Softmax 前直接屏蔽，剩余健康候选条件概率干净重归一化。
+- **会话级状态锁定（`session-sticky`）**：同一工单同阶段多轮 / `async_wakeup` 期间锁定首轮选定的 `model@effort` 以保住 Prompt Cache 与工具协议一致；遇到显式点名、跨厂商 `review`、并行 `/swarm` 扇出或上游冷却故障时自动让权。
+- **低置信度升档与零训练 `memfw` 飞轮**：使用臂数无关的归一化熵置信度对高不确定性非平凡任务自动升档（绝不为简单杂活浪费旗舰）；通过 `sa-verify` 或复核的旗舰/升档任务自动提炼为 `requiresUserConfirm: true` 的 `memfw` 经验草稿，供后续低成本主力复用。
+
+### 3. Sigma 延迟记忆门控、MoL 隐藏交接与 HCP 仓库 Harness（`v10.5`）
+- **延迟记忆读取门控**（[`memory-gate-policy.mjs`](extensions/orca-plugin/worker/knowledge/memory-gate-policy.mjs)）：开启 `delayed` 模式后，新鲜未压缩短对话跳过重型 `memfw` 召回，显式提及历史线索时走 `fast` 档，**首次触发上下文压缩（`compactFreehandLoopMessages`）或跨会话续聊时自动升级为 `deep`（`balanced`/`accurate` + 1-hop SAG）**。
+- **跨模型隐藏交接摘要**（[`handoff-summary.mjs`](extensions/orca-plugin/worker/orchestrator/handoff-summary.mjs)）：在 `thread.hiddenHandoffs` 维护脱敏结构化内部交接记录（上限 6 条），**仅在切阶段（`implement → review`）或故障切模型时注入**，同模型续跑不插块以最大化 KV/Prompt Cache 命中。
+- **仓库声明式 `.conductor/harness.json` 与 `--dry-run` 预演**（[`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)）：严格遵守 `global → repo → local` 三层覆盖顺序（本机配置永远高于仓库默认），拒绝符号链接、超 64 KiB 文件及任何密钥/环境变量字段，并提供 `dryRunHarnessResolution` 查看每个字段的生效来源：
+
+```json
+{
+  "version": 1,
+  "budgetUtility": { "preset": "balanced", "stickySession": true },
+  "memoryGate": { "mode": "delayed", "compactTriggerChars": 12000 },
+  "verification": {
+    "mode": "enforce",
+    "protectedPaths": ["vault.yaml"],
+    "commands": [{ "name": "lint", "cmd": "ruff check src tests" }]
+  }
+}
+```
+
+---
+
+## 快速开始
+
+```bash
+# 1. 运行全部 4 个插件测试套件（需要 Node 20+，零运行时依赖）
+npm test
+
+# 2. 运行离线 EDD 回归评估
+npm run eval:edd
+
+# 3. 用 Orca CLI 校验插件清单
+npm run validate:all
+
+# 4. 热安装到运行中的 Orca Desktop
+npm run install:conductor
+npm run install:toolkit
+npm run install:codexbar
+npm run install:views
+```
+
+---
+
+## 可选：多机机队配置
+
+所有主机拓扑（主机名、SSH 目标、CrossDesk ID、`reviewHost` 与 `blockedHosts` 隔离红线）均保存在 git 仓库之外的 `~/.conductor/fleet.json`（`chmod 0600`）。不配置时默认纯本机运行。
+
+```bash
+mkdir -p ~/.conductor
+cp extensions/orca-plugin/fleet.example.json ~/.conductor/fleet.json
+chmod 600 ~/.conductor/fleet.json
+```
+
+---
+
+## 安全与零密钥遥测约束
+
+- `~/.conductor/*` 下所有运行态文件统一使用 `0600` 权限；路由台账与训练导出绝不写入原始 Prompt、代码片段或凭据。
+- 仓库内 `.conductor/harness.json` 实施严格非敏感字段白名单（自动剥离并上报 `env`、`apiKey`、`token` 等键），拒绝符号链接，且永远不能覆盖本机人工配置（`~/.conductor/harness-profiles/<domain>.json`）。
+
+## 变更记录与许可证
+
+- 完整版本演进（`v6.0.0` → `v10.5.0`）：[CHANGELOG.md](CHANGELOG.md)
+- 许可证：[LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
