@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import {
   auditDiffTamperAndScope,
   formatVerificationReceiptMarkdown,
+  runDeterministicVerificationOracle,
   runRedGreenDifferentialCheck,
   runVerificationPipeline,
   writeVerificationReceipt
@@ -247,6 +248,26 @@ describe('Conductor v10.3 Verification Engineering (4-Layer Independent Verifier
       assert.equal(loadHarnessProfile({ domain: 'memfw', profilesDir }).verification.mode, 'shadow')
     } finally {
       fs.rmSync(profilesDir, { recursive: true, force: true })
+    }
+  })
+
+  it('Layer 2 oracle auto-prepends worktree src and packages/*/src to PYTHONPATH to resist editable-venv leakage', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v103-l2-pypath-'))
+    try {
+      fs.mkdirSync(path.join(tmp, 'src'), { recursive: true })
+      fs.mkdirSync(path.join(tmp, 'packages', 'adapters', 'demo-adapter', 'src'), { recursive: true })
+      const out = runDeterministicVerificationOracle({
+        cwd: tmp,
+        commands: [{ name: 'print-pypath', cmd: 'printf "%s" "$PYTHONPATH"' }],
+        isolatedHome: true
+      })
+      assert.equal(out.verdict, 'PASS')
+      const pp = out.results[0].stdoutTail
+      const parts = pp.split(path.delimiter)
+      assert.equal(parts[0], path.join(path.resolve(tmp), 'src'))
+      assert.ok(parts.includes(path.join(path.resolve(tmp), 'packages', 'adapters', 'demo-adapter', 'src')))
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
     }
   })
 })

@@ -88,6 +88,32 @@ export function runOneOracleCommand(
   }
 }
 
+function buildWorktreePythonPath(wtRoot, extraEnv = null) {
+  const entries = []
+  const srcDir = path.join(wtRoot, 'src')
+  if (fs.existsSync(srcDir)) entries.push(srcDir)
+  const pkgRoot = path.join(wtRoot, 'packages')
+  if (fs.existsSync(pkgRoot)) {
+    for (const sub of ['.', 'adapters']) {
+      const scanDir = sub === '.' ? pkgRoot : path.join(pkgRoot, sub)
+      if (!fs.existsSync(scanDir)) continue
+      try {
+        for (const ent of fs.readdirSync(scanDir, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue
+          const candidate = path.join(scanDir, ent.name, 'src')
+          if (fs.existsSync(candidate)) entries.push(candidate)
+        }
+      } catch {
+        // ignore unreadable package dir
+      }
+    }
+  }
+  if (entries.length === 0) return ''
+  entries.push(wtRoot)
+  const prev = extraEnv?.PYTHONPATH || process.env.PYTHONPATH || ''
+  return prev ? `${entries.join(path.delimiter)}${path.delimiter}${prev}` : entries.join(path.delimiter)
+}
+
 /**
  * Layer 2 · Run all frozen verification commands independently.
  */
@@ -98,9 +124,17 @@ export function runDeterministicVerificationOracle({
   extraEnv = null,
   stopOnRequiredFail = false
 } = {}) {
+  const resolvedCwd = path.resolve(cwd)
+  let effectiveEnv = extraEnv
+  if (!extraEnv || !Object.prototype.hasOwnProperty.call(extraEnv, 'PYTHONPATH')) {
+    const autoPyPath = buildWorktreePythonPath(resolvedCwd, extraEnv)
+    if (autoPyPath) {
+      effectiveEnv = { ...(extraEnv || {}), PYTHONPATH: autoPyPath }
+    }
+  }
   const results = []
   for (const item of commands || []) {
-    const r = runOneOracleCommand(item, { cwd, isolatedHome, extraEnv })
+    const r = runOneOracleCommand(item, { cwd: resolvedCwd, isolatedHome, extraEnv: effectiveEnv })
     results.push(r)
     if (stopOnRequiredFail && r.required && !r.ok) break
   }
@@ -167,42 +201,24 @@ export function runRedGreenDifferentialCheck({
         ? { name: `rg-${idx + 1}`, cmd: c, timeoutSec: 180, required: true }
         : { name: c.name || `rg-${idx + 1}`, cmd: c.cmd, timeoutSec: c.timeoutSec || 180, required: true }
     )
-    const buildWorktreePythonPath = (wtRoot) => {
-      const entries = []
-      const srcDir = path.join(wtRoot, 'src')
-      if (fs.existsSync(srcDir)) entries.push(srcDir)
-      const pkgRoot = path.join(wtRoot, 'packages')
-      if (fs.existsSync(pkgRoot)) {
-        for (const sub of ['.', 'adapters']) {
-          const scanDir = sub === '.' ? pkgRoot : path.join(pkgRoot, sub)
-          if (!fs.existsSync(scanDir)) continue
-          try {
-            for (const ent of fs.readdirSync(scanDir, { withFileTypes: true })) {
-              if (!ent.isDirectory()) continue
-              const candidate = path.join(scanDir, ent.name, 'src')
-              if (fs.existsSync(candidate)) entries.push(candidate)
-            }
-          } catch {
-            // ignore unreadable package dir
-          }
-        }
-      }
-      entries.push(wtRoot)
+    const ensurePyPath = (wtRoot) => {
+      const auto = buildWorktreePythonPath(wtRoot, extraEnv)
+      if (auto) return auto
       const prev = extraEnv?.PYTHONPATH || process.env.PYTHONPATH || ''
-      return prev ? `${entries.join(path.delimiter)}${path.delimiter}${prev}` : entries.join(path.delimiter)
+      return prev ? `${wtRoot}${path.delimiter}${prev}` : wtRoot
     }
 
     const baseRun = runDeterministicVerificationOracle({
       cwd: baseWt,
       commands: cmdSpecs,
       isolatedHome,
-      extraEnv: { ...(extraEnv || {}), PYTHONPATH: buildWorktreePythonPath(baseWt) }
+      extraEnv: { ...(extraEnv || {}), PYTHONPATH: ensurePyPath(baseWt) }
     })
     const headRun = runDeterministicVerificationOracle({
       cwd: repoPath,
       commands: cmdSpecs,
       isolatedHome,
-      extraEnv: { ...(extraEnv || {}), PYTHONPATH: buildWorktreePythonPath(repoPath) }
+      extraEnv: { ...(extraEnv || {}), PYTHONPATH: ensurePyPath(repoPath) }
     })
 
     const baseFailedAsExpected = baseRun.verdict === 'FAIL'
