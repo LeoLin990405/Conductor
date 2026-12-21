@@ -31,9 +31,11 @@ import { SUPER_AGENT_ROSTER } from './super-agent.mjs'
 
 export const DEFAULT_FREEHAND_MAX_STEPS = 15
 export const MAX_ADAPTIVE_TIMEOUT_SEC = 7200
+export const MAX_DISPATCH_BATCH_WORKERS = 8
 
 export const FREEHAND_V2_ACTIONS = Object.freeze([
   'dispatch_worker',
+  'dispatch_batch',
   'dispatch_fleet',
   'board',
   'memory',
@@ -44,8 +46,23 @@ export const FREEHAND_V2_ACTIONS = Object.freeze([
 const VALID_WORKER_ROLES = new Set(['research', 'architect', 'implement', 'review', 'debug'])
 const VALID_WORKER_MODES = new Set(['plan', 'build'])
 const VALID_WORKER_EFFORTS = new Set(['low', 'medium', 'high', 'max'])
+const VALID_WORKER_TIERS = new Set(['fast', 'balanced', 'deep'])
 const VALID_BOARD_OPS = new Set(['brief', 'list', 'put', 'list_artifacts', 'read_artifact'])
 const VALID_MEMORY_OPS = new Set(['read', 'append', 'replace', 'search_memfw'])
+
+function hasExplicitProp(obj, key) {
+  return Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined)
+}
+
+function formatDiagnosticValue(raw) {
+  if (typeof raw === 'string') return JSON.stringify(raw)
+  try {
+    const serialized = JSON.stringify(raw)
+    return serialized !== undefined ? serialized : String(raw)
+  } catch {
+    return String(raw)
+  }
+}
 
 function normalizeTimeoutSec(rawT) {
   if (rawT === undefined || rawT === null || rawT === '' || String(rawT).trim().toLowerCase() === 'auto') {
@@ -96,6 +113,176 @@ function parseBoolParam(val) {
   return s === 'true' || s === '1' || s === 'yes'
 }
 
+function extractRawSubagents(obj) {
+  if (!obj || typeof obj !== 'object') return undefined
+  if (Object.prototype.hasOwnProperty.call(obj, 'subagents') && obj.subagents !== undefined) {
+    return obj.subagents
+  }
+  if (Object.prototype.hasOwnProperty.call(obj, 'maxSubagents') && obj.maxSubagents !== undefined) {
+    return obj.maxSubagents
+  }
+  if (Object.prototype.hasOwnProperty.call(obj, 'max_subagents') && obj.max_subagents !== undefined) {
+    return obj.max_subagents
+  }
+  return undefined
+}
+
+function validateSubagentsParam(raw) {
+  if (raw === undefined) {
+    return { ok: true, value: undefined }
+  }
+  if (typeof raw === 'number') {
+    if (Number.isInteger(raw) && raw >= 0 && raw <= 6) {
+      return { ok: true, value: raw }
+    }
+    return {
+      ok: false,
+      error: `invalid subagents "${String(raw)}" (allowed: auto, max, or integer 0..6)`
+    }
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase()
+    if (s === 'auto' || s === 'max') {
+      return { ok: true, value: s }
+    }
+    if (/^\d+$/.test(s)) {
+      const n = Number(s)
+      if (Number.isInteger(n) && n >= 0 && n <= 6) {
+        return { ok: true, value: n }
+      }
+    }
+    return {
+      ok: false,
+      error: `invalid subagents "${raw}" (allowed: auto, max, or integer 0..6)`
+    }
+  }
+  let display
+  try {
+    display = JSON.stringify(raw)
+  } catch {
+    display = String(raw)
+  }
+  return {
+    ok: false,
+    error: `invalid subagents "${display}" (allowed: auto, max, or integer 0..6)`
+  }
+}
+
+function validateDispatchWorkerFields(raw, { requireBrief = true, prefix = 'dispatch_worker' } = {}) {
+  const errors = []
+  const fields = {}
+
+  if (requireBrief) {
+    if (hasExplicitProp(raw, 'brief')) {
+      if (typeof raw.brief !== 'string' || !raw.brief.trim()) {
+        errors.push(`${prefix}: invalid "brief" ${formatDiagnosticValue(raw.brief)} (must be a non-empty string)`)
+      } else {
+        fields.brief = raw.brief.trim()
+      }
+    } else if (hasExplicitProp(raw, 'prompt')) {
+      if (typeof raw.prompt !== 'string' || !raw.prompt.trim()) {
+        errors.push(`${prefix}: invalid "brief" ${formatDiagnosticValue(raw.prompt)} (must be a non-empty string)`)
+      } else {
+        fields.brief = raw.prompt.trim()
+      }
+    } else if (hasExplicitProp(raw, 'task')) {
+      if (typeof raw.task !== 'string' || !raw.task.trim()) {
+        errors.push(`${prefix}: invalid "brief" ${formatDiagnosticValue(raw.task)} (must be a non-empty string)`)
+      } else {
+        fields.brief = raw.task.trim()
+      }
+    } else {
+      errors.push(`${prefix}: missing required non-empty "brief"`)
+    }
+  }
+
+  if (hasExplicitProp(raw, 'role')) {
+    if (typeof raw.role !== 'string') {
+      errors.push(`${prefix}: invalid "role" ${formatDiagnosticValue(raw.role)} (allowed: research, architect, implement, review, debug)`)
+    } else {
+      const normRole = raw.role.trim().toLowerCase()
+      if (!VALID_WORKER_ROLES.has(normRole)) {
+        errors.push(`${prefix}: invalid "role" ${formatDiagnosticValue(raw.role)} (allowed: research, architect, implement, review, debug)`)
+      } else {
+        fields.role = normRole
+      }
+    }
+  }
+
+  if (hasExplicitProp(raw, 'mode')) {
+    if (typeof raw.mode !== 'string') {
+      errors.push(`${prefix}: invalid "mode" ${formatDiagnosticValue(raw.mode)} (allowed: plan, build)`)
+    } else {
+      const normMode = raw.mode.trim().toLowerCase()
+      if (!VALID_WORKER_MODES.has(normMode)) {
+        errors.push(`${prefix}: invalid "mode" ${formatDiagnosticValue(raw.mode)} (allowed: plan, build)`)
+      } else {
+        fields.mode = normMode
+      }
+    }
+  }
+
+  if (hasExplicitProp(raw, 'effort')) {
+    if (typeof raw.effort !== 'string') {
+      errors.push(`${prefix}: invalid "effort" ${formatDiagnosticValue(raw.effort)} (allowed: low, medium, high, max)`)
+    } else {
+      const normEffort = raw.effort.trim().toLowerCase()
+      if (!VALID_WORKER_EFFORTS.has(normEffort)) {
+        errors.push(`${prefix}: invalid "effort" ${formatDiagnosticValue(raw.effort)} (allowed: low, medium, high, max)`)
+      } else {
+        fields.effort = normEffort
+      }
+    }
+  }
+
+  if (hasExplicitProp(raw, 'tier')) {
+    if (typeof raw.tier !== 'string') {
+      errors.push(`${prefix}: invalid "tier" ${formatDiagnosticValue(raw.tier)} (allowed: fast, balanced, deep)`)
+    } else {
+      const normTier = raw.tier.trim().toLowerCase()
+      if (!VALID_WORKER_TIERS.has(normTier)) {
+        errors.push(`${prefix}: invalid "tier" ${formatDiagnosticValue(raw.tier)} (allowed: fast, balanced, deep)`)
+      } else {
+        fields.tier = normTier
+      }
+    }
+  }
+
+  if (hasExplicitProp(raw, 'agent')) {
+    if (typeof raw.agent !== 'string' || !raw.agent.trim()) {
+      errors.push(`${prefix}: invalid "agent" ${formatDiagnosticValue(raw.agent)} (must be a non-empty string)`)
+    } else {
+      fields.agent = raw.agent.trim()
+    }
+  }
+
+  const subCheck = validateSubagentsParam(extractRawSubagents(raw))
+  if (!subCheck.ok) {
+    errors.push(`${prefix}: ${subCheck.error}`)
+  } else if (subCheck.value !== undefined) {
+    fields.subagents = subCheck.value
+  }
+
+  return { ok: errors.length === 0, errors, fields }
+}
+
+function attachParseDiagnostics(actions, structuredErrors = [], batchErrors = []) {
+  const out = Array.isArray(actions) ? actions : []
+  const sErrs = Array.isArray(structuredErrors) ? structuredErrors : []
+  const bErrs = Array.isArray(batchErrors) ? batchErrors : []
+  Object.defineProperty(out, 'structuredErrors', {
+    value: sErrs,
+    enumerable: false,
+    configurable: true
+  })
+  Object.defineProperty(out, 'batchErrors', {
+    value: bErrs,
+    enumerable: false,
+    configurable: true
+  })
+  return out
+}
+
 /**
  * Minimalist Pure Dispatcher v2 system prompt (~160 words):
  * teaches the 6 structured primitives (`dispatch_worker`, `dispatch_fleet`, `board`,
@@ -128,18 +315,19 @@ export function buildFreehandSystemPrompt({
     .join(', ')
 
   const lines = [
-    'You are the single-pane Super-Agent Router in Orca (dsh-superagent; PURE DISPATCHER v2). Reply ONLY with a single JSON object (or one JSON per line for parallel dispatches; no prose/XML/DSML):',
-    '1) {"action":"dispatch_worker","role":"research|architect|implement|review|debug","label":"<中文短标题>","brief":"<任务说明>","mode":"plan|build","effort":"low|medium|high|max","agent":"auto","model":"","excludeVendors":[],"outputFile":"","withMemory":false,"timeoutSec":"auto"}',
-    '2) {"action":"dispatch_fleet","host":"<node>","hosts":[],"label":"<中文短标题>","command":"<remote cmd>","ego":false,"timeoutSec":"auto"}',
-    '3) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":4000}',
-    '4) {"action":"memory","op":"read|append|replace|search_memfw","content":"","query":"","limit":6}',
-    '5) {"action":"ask","question":"<中文问题>","options":["<opt1>","<opt2>"],"context":"<1-2 facts>"}',
-    '6) {"action":"reply","content":"<中文Markdown总结>","memoryProposals":[]}',
+    'You are the single-pane Super-Agent Router in Orca (dsh-superagent; PURE DISPATCHER v2). Reply ONLY with a single JSON object (or one JSON per line / `dispatch_batch` for parallel dispatches; no prose/XML/DSML):',
+    '1) {"action":"dispatch_worker","role":"research|architect|implement|review|debug","label":"<中文短标题>","brief":"<任务说明>","mode":"plan|build","effort":"low|medium|high|max","agent":"auto","subagents":"auto","model":"","excludeVendors":[],"outputFile":"","withMemory":false,"timeoutSec":"auto"}',
+    '2) {"action":"dispatch_batch","workers":[{"role":"...","label":"<中文短标题>","brief":"<独立切片>","mode":"plan|build","effort":"medium|high|max","agent":"auto","subagents":"auto","outputFile":""}]}',
+    '3) {"action":"dispatch_fleet","host":"<node>","hosts":[],"label":"<中文短标题>","command":"<remote cmd>","ego":false,"timeoutSec":"auto"}',
+    '4) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":4000}',
+    '5) {"action":"memory","op":"read|append|replace|search_memfw","content":"","query":"","limit":6}',
+    '6) {"action":"ask","question":"<中文问题>","options":["<opt1>","<opt2>"],"context":"<1-2 facts>"}',
+    '7) {"action":"reply","content":"<中文Markdown总结>","memoryProposals":[]}',
     '',
     'Runtime:',
     `- Workspace: ${worktreeName || 'default'} (${worktreePath || os.homedir()})`,
     `- Memory ($SA_MEMORY_FILE): ${memoryFile} | Scratch ($SA_SCRATCH_DIR): ${scratchDir}`,
-    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, delegate planning to `--role architect` + blackboard (`$SA_BLACKBOARD_BRIEF_FILE`); parallel `build` auto-isolates worktrees.',
+    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, delegate planning to `--role architect` + blackboard (`$SA_BLACKBOARD_BRIEF_FILE`); use `dispatch_batch` (or multi-line `dispatch_worker`) to spawn parallel L1 workers in one turn, and set `subagents:"auto"|N` for multi-file/multi-angle L2 sub-agents; parallel `build` auto-isolates worktrees.',
     `- Fleet (${fleetHosts.length} nodes${blockedNote}; sa-fleet): use \`dispatch_fleet\` for remote hosts/ego.`
   ]
   if (cleanHost === 'auto') {
@@ -380,18 +568,16 @@ function normalizeFreehandActionObject(obj) {
   const rawAction = String(obj.action || '').trim().toLowerCase()
 
   if (rawAction === 'dispatch_worker') {
-    const brief = String(obj.brief ?? obj.prompt ?? obj.task ?? '').trim()
-    if (!brief) return null
-    const rawRole = String(obj.role || 'implement').trim().toLowerCase()
-    const role = VALID_WORKER_ROLES.has(rawRole) ? rawRole : rawRole || 'implement'
-    const rawMode = String(obj.mode || '').trim().toLowerCase()
-    const mode = VALID_WORKER_MODES.has(rawMode) ? rawMode : ''
-    const rawEffort = String(obj.effort || '').trim().toLowerCase()
-    const effort = VALID_WORKER_EFFORTS.has(rawEffort) ? rawEffort : ''
-    const agent = String(obj.agent || 'auto').trim() || 'auto'
+    const validated = validateDispatchWorkerFields(obj, { requireBrief: true, prefix: 'dispatch_worker' })
+    if (!validated.ok) return null
+    const brief = validated.fields.brief
+    const role = validated.fields.role ?? 'implement'
+    const mode = validated.fields.mode ?? ''
+    const effort = validated.fields.effort ?? ''
+    const agent = validated.fields.agent ?? 'auto'
     const model = String(obj.model || '').trim()
     const context = String(obj.context || '').trim()
-    const tier = String(obj.tier || '').trim()
+    const tier = validated.fields.tier ?? ''
     const excludeVendors = normalizeStringList(
       obj.excludeVendors ?? obj.exclude_vendors ?? obj.excludeVendor ?? obj.exclude_vendor ?? [],
       { lowercase: true }
@@ -399,6 +585,7 @@ function normalizeFreehandActionObject(obj) {
     const outputFile = String(obj.outputFile ?? obj.output_file ?? '').trim()
     const withMemory = parseBoolParam(obj.withMemory ?? obj.with_memory ?? false)
     const timeoutSec = normalizeTimeoutSec(obj.timeoutSec ?? obj.timeout_s)
+    const subagents = validated.fields.subagents
     const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 72) : ''
     return {
       action: 'dispatch_worker',
@@ -411,6 +598,7 @@ function normalizeFreehandActionObject(obj) {
       model,
       ...(context ? { context } : {}),
       ...(tier ? { tier } : {}),
+      ...(subagents !== undefined ? { subagents } : {}),
       excludeVendors,
       outputFile,
       withMemory,
@@ -547,6 +735,138 @@ function normalizeFreehandActionObject(obj) {
   return null
 }
 
+function parseWorkersArray(raw) {
+  if (Array.isArray(raw)) return raw
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (Array.isArray(parsed)) return parsed
+      } catch {
+        return null
+      }
+    }
+  }
+  return null
+}
+
+function expandFreehandActionObject(obj) {
+  const empty = { actions: [], structuredErrors: [], batchErrors: [] }
+  if (!obj || typeof obj !== 'object') return empty
+  const rawAction = String(obj.action || '').trim().toLowerCase()
+  const hasWorkersProp =
+    Object.prototype.hasOwnProperty.call(obj, 'workers') &&
+    obj.workers !== undefined &&
+    obj.workers !== null
+  const isBatchAction = rawAction === 'dispatch_batch' || (rawAction === 'dispatch_worker' && hasWorkersProp)
+
+  if (isBatchAction) {
+    const errors = []
+    const rawWorkers = parseWorkersArray(obj.workers)
+    if (!rawWorkers) {
+      errors.push(`${rawAction}: "workers" must be a non-empty array`)
+      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+    }
+    if (rawWorkers.length === 0) {
+      errors.push(`${rawAction}: "workers" array must not be empty`)
+      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+    }
+    if (rawWorkers.length > MAX_DISPATCH_BATCH_WORKERS) {
+      errors.push(
+        `${rawAction}: workers count (${rawWorkers.length}) exceeds maximum of ${MAX_DISPATCH_BATCH_WORKERS}; split into smaller batches`
+      )
+    }
+
+    const batchFieldCheck = validateDispatchWorkerFields(obj, { requireBrief: false, prefix: rawAction })
+    if (!batchFieldCheck.ok) {
+      errors.push(...batchFieldCheck.errors)
+    }
+
+    const inherited = { ...batchFieldCheck.fields }
+    for (const key of ['model', 'context', 'excludeVendors', 'exclude_vendors', 'withMemory', 'with_memory', 'timeoutSec', 'timeout_s']) {
+      if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') {
+        inherited[key] = obj[key]
+      }
+    }
+
+    const expanded = []
+    for (let i = 0; i < rawWorkers.length; i += 1) {
+      const item = rawWorkers[i]
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        errors.push(`${rawAction}: workers[${i}]: worker entry must be a JSON object`)
+        continue
+      }
+      const itemCheck = validateDispatchWorkerFields(item, {
+        requireBrief: true,
+        prefix: `${rawAction}: workers[${i}]`
+      })
+      if (!itemCheck.ok) {
+        errors.push(...itemCheck.errors)
+        continue
+      }
+      const merged = { ...inherited, ...item, ...itemCheck.fields, action: 'dispatch_worker' }
+      delete merged.maxSubagents
+      delete merged.max_subagents
+      if (itemCheck.fields.subagents !== undefined) {
+        merged.subagents = itemCheck.fields.subagents
+      } else if (batchFieldCheck.fields.subagents !== undefined) {
+        merged.subagents = batchFieldCheck.fields.subagents
+      } else {
+        delete merged.subagents
+      }
+      const normalized = normalizeFreehandActionObject(merged)
+      if (!normalized) {
+        errors.push(`${rawAction}: workers[${i}]: invalid worker entry`)
+        continue
+      }
+      expanded.push(normalized)
+    }
+
+    if (errors.length > 0) {
+      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+    }
+
+    const batchSize = expanded.length
+    const tagged = expanded.map((w, idx) => ({
+      ...w,
+      _batchSize: batchSize,
+      _batchIndex: idx
+    }))
+    return { actions: tagged, structuredErrors: [], batchErrors: [] }
+  }
+
+  if (rawAction === 'dispatch_worker') {
+    const check = validateDispatchWorkerFields(obj, { requireBrief: true, prefix: 'dispatch_worker' })
+    if (!check.ok) {
+      return { actions: [], structuredErrors: check.errors, batchErrors: [] }
+    }
+    const normalized = normalizeFreehandActionObject(obj)
+    return normalized ? { actions: [normalized], structuredErrors: [], batchErrors: [] } : empty
+  }
+
+  const normalized = normalizeFreehandActionObject(obj)
+  return normalized ? { actions: [normalized], structuredErrors: [], batchErrors: [] } : empty
+}
+
+function tagParallelWorkerBatch(actions) {
+  const workerIndices = []
+  for (let i = 0; i < actions.length; i += 1) {
+    if (actions[i]?.action === 'dispatch_worker') workerIndices.push(i)
+  }
+  if (workerIndices.length <= 1) return actions
+  const total = workerIndices.length
+  const orderByIndex = new Map(workerIndices.map((actionIdx, order) => [actionIdx, order]))
+  return actions.map((act, idx) => {
+    if (act?.action !== 'dispatch_worker') return act
+    return {
+      ...act,
+      _batchSize: total,
+      _batchIndex: orderByIndex.get(idx) ?? 0
+    }
+  })
+}
+
 /**
  * Parse one or more DeepSeek-1214 native DSML (`<｜DSML｜invoke name="...">...`)
  * or generic XML `<invoke name="...">` tool calls across all 6 Pure Dispatcher v2
@@ -556,6 +876,8 @@ function parseDsmlToolCalls(txt) {
   const invokeRe =
     /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?([a-zA-Z0-9_-]+)["']?[^>]*>([\s\S]*?)<\/\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s*>/gi
   const results = []
+  const structuredErrors = []
+  const batchErrors = []
   let invokeMatch
   while ((invokeMatch = invokeRe.exec(txt)) !== null) {
     let fnName = String(invokeMatch[1] || '').trim().toLowerCase()
@@ -585,10 +907,22 @@ function parseDsmlToolCalls(txt) {
         // leave raw
       }
     }
-    const normalized = normalizeFreehandActionObject({ ...params, action: fnName })
-    if (normalized) results.push(normalized)
+    if (params.workers && typeof params.workers === 'string') {
+      try {
+        params.workers = JSON.parse(params.workers)
+      } catch {
+        // leave raw
+      }
+    }
+    const expanded = expandFreehandActionObject({ ...params, action: fnName })
+    if (expanded.structuredErrors.length > 0) structuredErrors.push(...expanded.structuredErrors)
+    if (expanded.batchErrors.length > 0) batchErrors.push(...expanded.batchErrors)
+    if (expanded.actions.length > 0) results.push(...expanded.actions)
   }
-  return results
+  if (structuredErrors.length > 0) {
+    return attachParseDiagnostics([], structuredErrors, batchErrors)
+  }
+  return attachParseDiagnostics(tagParallelWorkerBatch(results), [], [])
 }
 
 /**
@@ -650,25 +984,37 @@ export function extractTopLevelJsonObjects(rawText) {
  */
 export function parseFreehandActions(rawText) {
   const txt = String(rawText || '').trim()
-  if (!txt) return []
+  if (!txt) return attachParseDiagnostics([], [], [])
 
   // 1. DeepSeek-1214 native DSML / XML invoke tool calls
   if (txt.includes('DSML') || /<invoke\s+name=/i.test(txt)) {
     const dsmlCalls = parseDsmlToolCalls(txt)
-    if (dsmlCalls.length > 0) return dsmlCalls
+    if (dsmlCalls.length > 0 || dsmlCalls.structuredErrors?.length > 0) return dsmlCalls
   }
 
-  // 2. Balanced JSON objects (handles single object, back-to-back objects, JSON arrays, fenced blocks)
+  // 2. Balanced JSON objects (handles single object, back-to-back objects, JSON arrays, fenced blocks, dispatch_batch)
   const objs = extractTopLevelJsonObjects(txt)
-  const actions = objs.map(normalizeFreehandActionObject).filter(Boolean)
-  if (actions.length > 0) return actions
+  const collectedActions = []
+  const structuredErrors = []
+  const batchErrors = []
+  for (const obj of objs) {
+    const expanded = expandFreehandActionObject(obj)
+    if (expanded.structuredErrors.length > 0) structuredErrors.push(...expanded.structuredErrors)
+    if (expanded.batchErrors.length > 0) batchErrors.push(...expanded.batchErrors)
+    if (expanded.actions.length > 0) collectedActions.push(...expanded.actions)
+  }
+  if (structuredErrors.length > 0) {
+    return attachParseDiagnostics([], structuredErrors, batchErrors)
+  }
+  const actions = tagParallelWorkerBatch(collectedActions)
+  if (actions.length > 0) return attachParseDiagnostics(actions, [], [])
 
   // 2b. Unwrap {"action":"reply","content":"..."} when strict JSON.parse failed due to literal
   // unescaped newlines or max_tokens truncation (never leak raw protocol JSON to the user).
   if (/"action"\s*:\s*"reply"/.test(txt) && /"content"\s*:\s*"/.test(txt)) {
     const partial = extractPartialReplyStream(txt)
     if (partial?.phase === 'reply' && partial.content && partial.content.trim()) {
-      return [{ action: 'reply', content: partial.content.trim() }]
+      return attachParseDiagnostics([{ action: 'reply', content: partial.content.trim() }], [], [])
     }
   }
 
@@ -676,12 +1022,12 @@ export function parseFreehandActions(rawText) {
   if (
     !txt.startsWith('{') &&
     !txt.startsWith('[') &&
-    !/"action"\s*:\s*"(?:dispatch_worker|dispatch_fleet|board|memory|bash|ask|reply)"/.test(txt) &&
+    !/"action"\s*:\s*"(?:dispatch_worker|dispatch_batch|dispatch_fleet|board|memory|bash|ask|reply)"/.test(txt) &&
     !looksLikeMalformedProtocolOutput(txt)
   ) {
-    return [{ action: 'reply', content: txt }]
+    return attachParseDiagnostics([{ action: 'reply', content: txt }], [], [])
   }
-  return []
+  return attachParseDiagnostics([], [], [])
 }
 
 /**
@@ -709,6 +1055,7 @@ export function parseSaWorkerMetadata(rawText) {
   let modelSource = null
   let modelIsDefault = false
   let contextPreset = null
+  let maxSubagents = null
   let failoverNote = null
   let failoverFromAgentId = null
   let failoverToAgentId = null
@@ -749,6 +1096,10 @@ export function parseSaWorkerMetadata(rawText) {
         modelIsDefault = /[·•]默认$/u.test(v)
       } else if (k === 'provider') modelProvider = v
       else if (k === 'context') contextPreset = v
+      else if (k === 'subagents') {
+        const parsedSub = Number(v)
+        if (Number.isFinite(parsedSub) && parsedSub >= 0) maxSubagents = Math.floor(parsedSub)
+      }
     }
   }
   const tailAfterAgent = agentMatch ? txt.slice(agentMatch.index) : txt
@@ -819,6 +1170,7 @@ export function parseSaWorkerMetadata(rawText) {
     ...(modelSource ? { modelSource } : {}),
     ...(modelIsDefault ? { modelIsDefault } : {}),
     ...(contextPreset ? { contextPreset } : {}),
+    ...(maxSubagents !== null ? { maxSubagents } : {}),
     failoverNote,
     ...(failoverFromAgentId ? { failoverFromAgentId } : {}),
     ...(failoverToAgentId ? { failoverToAgentId } : {}),
@@ -1201,7 +1553,7 @@ export function extractPartialReplyStream(rawAccum) {
   )
   if (dsmlIdx >= 0) {
     const tail = trimmed.slice(dsmlIdx)
-    const isDispatchInvoke = /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?(?:dispatch_worker|dispatch_fleet|bash|shell|run_shell|action)["']?/i.test(tail)
+    const isDispatchInvoke = /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?(?:dispatch_worker|dispatch_batch|dispatch_fleet|bash|shell|run_shell|action)["']?/i.test(tail)
     return { phase: isDispatchInvoke ? 'planning_bash' : 'thinking', content: '' }
   }
   const partialDsmlIdx = trimmed.search(/<\s*(?:[｜|]+\s*(?:D(?:S(?:M(?:L)?)?)?)?|(?:\/?\s*)?(?:invoke|calls|function_calls)\b)/i)
@@ -1223,7 +1575,7 @@ export function extractPartialReplyStream(rawAccum) {
   const actionMatch = trimmed.match(/"action"\s*:\s*"([a-zA-Z_]+)"/)
   const action = actionMatch ? actionMatch[1].toLowerCase() : null
 
-  if (action === 'bash' || action === 'dispatch_worker' || action === 'dispatch_fleet') {
+  if (action === 'bash' || action === 'dispatch_worker' || action === 'dispatch_batch' || action === 'dispatch_fleet') {
     const labelMatch = trimmed.match(/"label"\s*:\s*"((?:[^"\\]|\\.)*)"/)
     let label = ''
     if (labelMatch) {
@@ -1251,7 +1603,7 @@ export function extractPartialReplyStream(rawAccum) {
   // while never misclassifying `memory` / `board` / `dispatch_worker` / `bash` payloads as reply prose.
   if (
     action === 'reply' ||
-    (!action && /"content"\s*:\s*"/.test(trimmed) && !/"(?:command|brief|op|query)"\s*:/.test(trimmed))
+    (!action && /"content"\s*:\s*"/.test(trimmed) && !/"(?:command|brief|workers|op|query)"\s*:/.test(trimmed))
   ) {
     const contentIdx = trimmed.search(/"content"\s*:\s*"/)
     if (contentIdx >= 0) {

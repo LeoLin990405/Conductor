@@ -58,6 +58,7 @@ import {
   resolveVendorSlashDispatch,
   selectBestVendorForSlash
 } from '../runtime/index.mjs'
+import { withInterruptResolverSource } from './interrupt-advisor.mjs'
 import { sanitizeErrorText, syncSkillHubPacks } from './workspace-sync.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -342,6 +343,46 @@ function registerSupervisorCoreHandlers(ctx) {
         threadId: input?.threadId || null,
         msgId: input?.msgId || null,
         reason: input?.reason || ''
+      })
+    )
+  )
+
+  trackDisposable(
+    orca.panels.handle('supervisor.listInterrupts', async (input) =>
+      supervisorChat.listInterrupts({
+        threadId: input?.threadId || null,
+        status: typeof input?.status === 'string' && input.status.trim() ? input.status.trim() : null
+      })
+    )
+  )
+
+  trackDisposable(
+    orca.panels.handle('supervisor.resolveInterrupt', async (input) =>
+      withInterruptResolverSource('rpc_caller', () =>
+        supervisorChat.resolveInterrupt({
+          threadId: input?.threadId || null,
+          interruptId: typeof input?.interruptId === 'string' ? input.interruptId : '',
+          answer: typeof input?.answer === 'string' ? input.answer : '',
+          resolvedBy: typeof input?.resolvedBy === 'string' && input.resolvedBy.trim() ? input.resolvedBy.trim() : 'human',
+          resolvedBySource: 'rpc_caller',
+          note: typeof input?.note === 'string' ? input.note : ''
+        })
+      )
+    )
+  )
+
+  trackDisposable(
+    orca.panels.handle('supervisor.consultAdvisor', async (input) =>
+      supervisorChat.consultAdvisor({
+        threadId: input?.threadId || null,
+        question: typeof input?.question === 'string' ? input.question : '',
+        context: typeof input?.context === 'string' ? input.context : '',
+        jobId: typeof input?.jobId === 'string' && input.jobId.trim() ? input.jobId.trim() : null,
+        turnId: typeof input?.turnId === 'string' && input.turnId.trim() ? input.turnId.trim() : null,
+        confidenceThreshold:
+          input?.confidenceThreshold !== undefined ? Number(input.confidenceThreshold) : undefined,
+        autoEscalateInterrupt: input?.autoEscalateInterrupt !== false,
+        resumePayload: input?.resumePayload ?? null
       })
     )
   )

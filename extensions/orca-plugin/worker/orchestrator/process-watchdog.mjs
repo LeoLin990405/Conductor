@@ -191,6 +191,7 @@ export function runFreehandBash({
   rosterFile = '',
   recalledMemoriesFile = '',
   blackboardBriefFile = '',
+  parallelL1Count = null,
   memfwVaultRoot = '',
   excludeVendors = [],
   disabledVendors = [],
@@ -278,6 +279,9 @@ export function runFreehandBash({
       ...(metaFile ? { SA_WORKER_META_FILE: metaFile } : {}),
       ...(recalledMemoriesFile ? { SA_RECALLED_MEMORIES_FILE: recalledMemoriesFile } : {}),
       ...(blackboardBriefFile ? { SA_BLACKBOARD_BRIEF_FILE: blackboardBriefFile } : {}),
+      ...(Number.isFinite(Number(parallelL1Count)) && Number(parallelL1Count) > 1
+        ? { SA_PARALLEL_L1_COUNT: String(Math.floor(Number(parallelL1Count))) }
+        : {}),
       ...(memfwVaultRoot ? { SA_MEMFW_VAULT: memfwVaultRoot } : {}),
       ...(normalizedExcludeEnv.length > 0 ? { SA_EXCLUDE_VENDORS: normalizedExcludeEnv.join(',') } : {}),
       ...(normalizedDisabledEnv.length > 0 ? { SA_DISABLED_VENDORS: normalizedDisabledEnv.join(',') } : {}),

@@ -520,3 +520,54 @@ export function formatCalibrationReportMarkdown(calibration = null) {
 
   return lines.join('\n')
 }
+
+/**
+ * Build a structured, user-confirmable `routing-policy.json` patch proposal for
+ * `calibrationTemperatures` when one or more routing arms exhibit calibration drift.
+ */
+export function buildCalibrationPolicyProposal(records = [], opts = {}) {
+  const calibration = computeRouterCalibration(records, opts)
+  const driftAlerts = Array.isArray(calibration.driftAlerts) ? calibration.driftAlerts : []
+
+  if (driftAlerts.length === 0) {
+    return {
+      hasProposal: false,
+      reason: 'no_calibration_drift',
+      calibration
+    }
+  }
+
+  const calibrationTemperatures = {}
+  for (const alert of driftAlerts) {
+    if (!alert?.armKey) continue
+    calibrationTemperatures[alert.armKey] = clampCalibrationTemperature(alert.recommendedTemperature)
+  }
+
+  const driftCount = driftAlerts.length
+  const patch = { calibrationTemperatures }
+
+  const lines = [
+    '### 路由校准温度补丁建议（需人工确认）',
+    '',
+    `- 检测到 **${driftCount}** 个路由臂存在校准漂移（ECE > \`${fmtNum(calibration.eceDriftThreshold, 2)}\`，最小样本数 \`${calibration.minArmSamples}\`），建议更新 \`routing-policy.json\` 的 \`calibrationTemperatures\`（需用户确认后写入）：`,
+    '',
+    '| 臂 | 样本数 | 当前 ECE | 过自信偏差 | 建议温度 | 预期 ECE | 预期 Brier |',
+    '|---|---:|---:|---:|---:|---:|---:|'
+  ]
+  for (const alert of driftAlerts) {
+    lines.push(
+      `| \`${alert.armKey}\` | ${alert.samples} | ${fmtNum(alert.ece, 4)} | ${fmtSignedPct(alert.overconfidenceGap)} | ${fmtNum(calibrationTemperatures[alert.armKey], 2)} | ${fmtNum(alert.projectedEce, 4)} | ${fmtNum(alert.projectedBrier, 4)} |`
+    )
+  }
+  lines.push('', '```json', JSON.stringify(patch, null, 2), '```')
+
+  return {
+    hasProposal: true,
+    requiresUserConfirm: true,
+    target: 'routing-policy.json',
+    patch,
+    driftCount,
+    summaryMarkdown: lines.join('\n'),
+    calibration
+  }
+}

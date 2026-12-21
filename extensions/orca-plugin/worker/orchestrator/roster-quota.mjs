@@ -217,9 +217,41 @@ export function isAgentInVendorSet(agent, vendorSet) {
   return false
 }
 
+export const POLICY_SCHEMA_VERSION = 2
+
+export const DEFAULT_ROUTING_POLICY_COMMENT =
+  'Conductor deterministic orchestrator policy: controls quota hard-stop gate, optional G11 fail-closed on unknown quota, cross-vendor review enforcement, and per-role model preference order.'
+
+const SAVED_ROUTING_POLICY_COMMENT =
+  'Conductor deterministic orchestrator policy: controls quota hard-stop gate, optional G11 fail-closed on unknown quota, cross-vendor review enforcement, explicit role bindings, and per-role model preference order.'
+
+function writeRoutingPolicyAtomic(policyPath, policyObj, comment = SAVED_ROUTING_POLICY_COMMENT) {
+  fs.mkdirSync(path.dirname(policyPath), { recursive: true })
+  const tmp = `${policyPath}.${process.pid}.${Date.now().toString(36)}.tmp`
+  fs.writeFileSync(
+    tmp,
+    JSON.stringify(
+      {
+        $comment: comment || SAVED_ROUTING_POLICY_COMMENT,
+        ...policyObj
+      },
+      null,
+      2
+    ) + '\n',
+    { encoding: 'utf8', mode: 0o600 }
+  )
+  try {
+    fs.chmodSync(tmp, 0o600)
+  } catch {
+    // ignore
+  }
+  fs.renameSync(tmp, policyPath)
+}
+
 export const DEFAULT_ROUTING_POLICY = {
+  policySchemaVersion: POLICY_SCHEMA_VERSION,
   autoPaused: false,
-  maxConcurrentWorkers: 2,
+  maxConcurrentWorkers: 4,
   maxAutoFailoverRetries: 1,
   maxConsecutiveAutoWakeups: 5,
   autoFixOnReviewReject: false,
@@ -229,6 +261,7 @@ export const DEFAULT_ROUTING_POLICY = {
   failClosedOnUnknownQuota: false,
   enforceCrossVendorReview: true,
   confirmBeforeDispatch: 'off',
+  confirmBeforeDispatchExplicit: false,
   learningMode: 'prefill',
   decisionBackend: DEFAULT_DECISION_BACKEND,
   decisionEndpoint: '',
@@ -247,13 +280,24 @@ export const DEFAULT_ROUTING_POLICY = {
   }
 }
 
-export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
+export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH, { autoMigratePersist = true } = {}) {
   try {
     if (fs.existsSync(policyPath)) {
       const raw = JSON.parse(fs.readFileSync(policyPath, 'utf8'))
-      return {
+      const parsedVersion = Number(raw?.policySchemaVersion)
+      const rawSchemaVersion = Number.isFinite(parsedVersion) && parsedVersion >= 1 ? parsedVersion : 1
+      const rawConfirm = sanitizeConfirmBeforeDispatch(raw?.confirmBeforeDispatch, DEFAULT_ROUTING_POLICY.confirmBeforeDispatch)
+      const shouldMigrateLegacySmart =
+        rawSchemaVersion < POLICY_SCHEMA_VERSION &&
+        raw?.$comment === DEFAULT_ROUTING_POLICY_COMMENT &&
+        raw?.updatedAt === undefined &&
+        raw?.confirmBeforeDispatchExplicit !== true &&
+        rawConfirm === 'smart'
+
+      const loaded = {
+        policySchemaVersion: shouldMigrateLegacySmart ? POLICY_SCHEMA_VERSION : rawSchemaVersion,
         autoPaused: Boolean(raw?.autoPaused),
-        maxConcurrentWorkers: Math.max(1, Math.min(6, Number(raw?.maxConcurrentWorkers) || DEFAULT_ROUTING_POLICY.maxConcurrentWorkers)),
+        maxConcurrentWorkers: Math.max(1, Math.min(8, Number(raw?.maxConcurrentWorkers) || DEFAULT_ROUTING_POLICY.maxConcurrentWorkers)),
         maxAutoFailoverRetries: Math.max(
           0,
           Math.min(3, raw?.maxAutoFailoverRetries !== undefined ? Number(raw.maxAutoFailoverRetries) : DEFAULT_ROUTING_POLICY.maxAutoFailoverRetries)
@@ -271,7 +315,8 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
         quotaHardStopPct: Math.max(50, Math.min(100, Number(raw?.quotaHardStopPct) || DEFAULT_ROUTING_POLICY.quotaHardStopPct)),
         failClosedOnUnknownQuota: Boolean(raw?.failClosedOnUnknownQuota),
         enforceCrossVendorReview: raw?.enforceCrossVendorReview !== false,
-        confirmBeforeDispatch: sanitizeConfirmBeforeDispatch(raw?.confirmBeforeDispatch, DEFAULT_ROUTING_POLICY.confirmBeforeDispatch),
+        confirmBeforeDispatch: shouldMigrateLegacySmart ? 'off' : rawConfirm,
+        confirmBeforeDispatchExplicit: shouldMigrateLegacySmart ? false : Boolean(raw?.confirmBeforeDispatchExplicit),
         learningMode: sanitizeLearningMode(raw?.learningMode, DEFAULT_ROUTING_POLICY.learningMode),
         decisionBackend: sanitizeDecisionBackend(raw?.decisionBackend, DEFAULT_ROUTING_POLICY.decisionBackend),
         decisionEndpoint: sanitizeDecisionEndpoint(raw?.decisionEndpoint),
@@ -289,6 +334,16 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
           ...(raw?.rolePreferences && typeof raw.rolePreferences === 'object' ? raw.rolePreferences : {})
         }
       }
+
+      if (shouldMigrateLegacySmart && autoMigratePersist !== false) {
+        try {
+          writeRoutingPolicyAtomic(policyPath, loaded, raw.$comment)
+        } catch {
+          // fail-open on read-only path
+        }
+      }
+
+      return loaded
     }
   } catch {
     // fallback to defaults
@@ -305,30 +360,21 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH) {
 
 export function ensureRoutingPolicyFile(policyPath = ROUTING_POLICY_PATH) {
   if (fs.existsSync(policyPath)) return { created: false, path: policyPath }
-  fs.mkdirSync(path.dirname(policyPath), { recursive: true })
-  fs.writeFileSync(
-    policyPath,
-    JSON.stringify(
-      {
-        $comment:
-          'Conductor deterministic orchestrator policy: controls quota hard-stop gate, optional G11 fail-closed on unknown quota, cross-vendor review enforcement, and per-role model preference order.',
-        ...DEFAULT_ROUTING_POLICY
-      },
-      null,
-      2
-    ) + '\n',
-    'utf8'
-  )
+  writeRoutingPolicyAtomic(policyPath, DEFAULT_ROUTING_POLICY, DEFAULT_ROUTING_POLICY_COMMENT)
   return { created: true, path: policyPath }
 }
 
 export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
   const current = loadRoutingPolicy(policyPath)
+  const explicitConfirmMode =
+    patch?.confirmBeforeDispatch !== undefined &&
+    VALID_CONFIRM_MODES.has(String(patch.confirmBeforeDispatch || '').trim().toLowerCase())
   const next = {
+    policySchemaVersion: POLICY_SCHEMA_VERSION,
     autoPaused: patch?.autoPaused !== undefined ? Boolean(patch.autoPaused) : current.autoPaused,
     maxConcurrentWorkers:
       patch?.maxConcurrentWorkers !== undefined
-        ? Math.max(1, Math.min(6, Number(patch.maxConcurrentWorkers) || current.maxConcurrentWorkers))
+        ? Math.max(1, Math.min(8, Number(patch.maxConcurrentWorkers) || current.maxConcurrentWorkers))
         : current.maxConcurrentWorkers,
     maxAutoFailoverRetries:
       patch?.maxAutoFailoverRetries !== undefined
@@ -366,6 +412,7 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
       patch?.confirmBeforeDispatch !== undefined
         ? sanitizeConfirmBeforeDispatch(patch.confirmBeforeDispatch, current.confirmBeforeDispatch)
         : current.confirmBeforeDispatch,
+    confirmBeforeDispatchExplicit: explicitConfirmMode ? true : Boolean(current.confirmBeforeDispatchExplicit),
     learningMode:
       patch?.learningMode !== undefined
         ? sanitizeLearningMode(patch.learningMode, current.learningMode)
@@ -415,27 +462,7 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
         ? { ...current.rolePreferences, ...patch.rolePreferences }
         : current.rolePreferences
   }
-  fs.mkdirSync(path.dirname(policyPath), { recursive: true })
-  const tmp = `${policyPath}.${process.pid}.tmp`
-  fs.writeFileSync(
-    tmp,
-    JSON.stringify(
-      {
-        $comment:
-          'Conductor deterministic orchestrator policy: controls quota hard-stop gate, optional G11 fail-closed on unknown quota, cross-vendor review enforcement, explicit role bindings, and per-role model preference order.',
-        ...next
-      },
-      null,
-      2
-    ) + '\n',
-    { encoding: 'utf8', mode: 0o600 }
-  )
-  try {
-    fs.chmodSync(tmp, 0o600)
-  } catch {
-    // ignore
-  }
-  fs.renameSync(tmp, policyPath)
+  writeRoutingPolicyAtomic(policyPath, next, SAVED_ROUTING_POLICY_COMMENT)
   return next
 }
 

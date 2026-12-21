@@ -398,9 +398,16 @@ export function createThreadLifecycle({
     const currentJobs = current?.id ? getRunningJobsForThread(current.id).map(serializeJobSummary) : []
     const currentThreadJobs = current ? collectThreadJobsHistory(current, 24) : []
     const pendingAttention = current ? findUnansweredAttention(current) : null
-    const allRunningJobThreadIds = new Set(Array.from(activeJobs.values()).filter((j) => j.status === 'running').map((j) => j.threadId))
+    const activeTurnThreadIds = Array.from(new Set([...activeAborts.keys(), ...threadTurnChains.keys()]))
+    const activeJobThreadIds = Array.from(
+      new Set(
+        Array.from(activeJobs.values())
+          .filter((j) => j.status === 'running' && j.threadId)
+          .map((j) => j.threadId)
+      )
+    )
+    const busyThreadIds = Array.from(new Set([...activeTurnThreadIds, ...activeJobThreadIds]))
 
-    const runningIds = new Set([...activeAborts.keys(), ...threadTurnChains.keys()])
     const rawSnap = {
       mode: 'freehand-single-pane-supervisor',
       architecture: 'dsh-superagent',
@@ -442,8 +449,12 @@ export function createThreadLifecycle({
       },
       fleet: fleetState,
       focusedWorkspace: typeof getFocusedWorkspace === 'function' ? getFocusedWorkspace() : null,
-      runningThreadIds: Array.from(runningIds),
-      backgroundJobThreadIds: Array.from(allRunningJobThreadIds),
+      runningThreadIds: activeTurnThreadIds,
+      activeTurnThreadIds,
+      activeJobThreadIds,
+      activeJobsCount: runningJobsTotal,
+      busyThreadIds,
+      backgroundJobThreadIds: activeJobThreadIds,
       roster: saSnap.roster || [],
       worktrees: saSnap.worktrees || [],
       projects: saSnap.projects || [],

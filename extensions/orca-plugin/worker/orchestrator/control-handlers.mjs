@@ -51,10 +51,50 @@ export function buildControlSocketHandlers({
     }
   }
 
+  const extractActivityFromSnapshot = (snap) => {
+    const activeTurnThreadIds = Array.isArray(snap?.activeTurnThreadIds)
+      ? Array.from(new Set(snap.activeTurnThreadIds.filter(Boolean)))
+      : Array.isArray(snap?.runningThreadIds)
+        ? Array.from(new Set(snap.runningThreadIds.filter(Boolean)))
+        : []
+    const activeJobThreadIds = Array.isArray(snap?.activeJobThreadIds)
+      ? Array.from(new Set(snap.activeJobThreadIds.filter(Boolean)))
+      : Array.isArray(snap?.backgroundJobThreadIds)
+        ? Array.from(new Set(snap.backgroundJobThreadIds.filter(Boolean)))
+        : Array.isArray(snap?.activeJobs)
+          ? Array.from(
+              new Set(
+                snap.activeJobs
+                  .filter((j) => j && j.status === 'running' && j.threadId)
+                  .map((j) => j.threadId)
+              )
+            )
+          : []
+    const busyThreadIds = Array.isArray(snap?.busyThreadIds)
+      ? Array.from(new Set(snap.busyThreadIds.filter(Boolean)))
+      : Array.from(new Set([...activeTurnThreadIds, ...activeJobThreadIds]))
+    const activeJobsCount =
+      typeof snap?.activeJobsCount === 'number' && Number.isFinite(snap.activeJobsCount)
+        ? Math.max(0, snap.activeJobsCount)
+        : typeof snap?.overview?.runningJobsTotal === 'number' && Number.isFinite(snap.overview.runningJobsTotal)
+          ? Math.max(0, snap.overview.runningJobsTotal)
+          : Array.isArray(snap?.activeJobs)
+            ? snap.activeJobs.filter((j) => j && j.status === 'running').length
+            : activeJobThreadIds.length
+    return {
+      activeTurnThreadIds,
+      activeJobThreadIds,
+      activeJobsCount,
+      busyThreadIds,
+      busy: busyThreadIds.length > 0 || activeJobsCount > 0
+    }
+  }
+
   return {
     ping: async () => {
       const snap = supervisorChat.getSnapshot()
       const srv = typeof getControlSocketServer === 'function' ? getControlSocketServer() : null
+      const activity = extractActivityFromSnapshot(snap)
       return {
         ok: true,
         pid: process.pid,
@@ -62,15 +102,24 @@ export function buildControlSocketHandlers({
         socketPath: resolvedControlSocketPath,
         startedAt: srv?.startedAt || null,
         threadsCount: Array.isArray(snap?.threads) ? snap.threads.length : 0,
-        runningThreadIds: Array.isArray(snap?.runningThreadIds) ? snap.runningThreadIds : []
+        runningThreadIds: activity.busyThreadIds,
+        activeTurnThreadIds: activity.activeTurnThreadIds,
+        activeJobThreadIds: activity.activeJobThreadIds,
+        activeJobsCount: activity.activeJobsCount,
+        busy: activity.busy
       }
     },
     listThreads: async () => {
       const snap = supervisorChat.getSnapshot()
+      const activity = extractActivityFromSnapshot(snap)
       return {
         ok: true,
         activeThreadId: snap?.activeThread?.id || snap?.activeThreadId || null,
-        runningThreadIds: Array.isArray(snap?.runningThreadIds) ? snap.runningThreadIds : [],
+        runningThreadIds: activity.busyThreadIds,
+        activeTurnThreadIds: activity.activeTurnThreadIds,
+        activeJobThreadIds: activity.activeJobThreadIds,
+        activeJobsCount: activity.activeJobsCount,
+        busy: activity.busy,
         overview: snap?.overview || {},
         threads: Array.isArray(snap?.threads) ? snap.threads : []
       }

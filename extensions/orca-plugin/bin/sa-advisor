@@ -1,0 +1,192 @@
+#!/usr/bin/env node
+/**
+ * bin/sa-advisor — Mid-run advisor consultation & recoverable `interrupt_id` HITL CLI (Conductor v12.2).
+ *
+ * Imports backend functionality exclusively through `../worker/orchestrator/index.mjs`.
+ *
+ * Usage:
+ *   sa-advisor ask --thread <threadId> [--job <jobId>] [--context <txt>] [--json] "<question>"
+ *   sa-advisor list --thread <threadId> [--status pending|resolved|expired] [--json]
+ *   sa-advisor resolve --thread <threadId> --id <int_...> --answer "<answer>" [--by human|advisor] [--json]
+ *   sa-advisor --help
+ */
+
+import {
+  consultAdvisor,
+  listThreadInterrupts,
+  resolveInterruptRecord
+} from '../worker/orchestrator/index.mjs'
+
+const BOOLEAN_FLAGS = new Set(['json', 'help', 'no-escalate'])
+
+function parseArgs(argv) {
+  const positionals = []
+  const flags = {}
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]
+    if (tok === '-h') {
+      flags.help = true
+      continue
+    }
+    if (!tok.startsWith('--')) {
+      positionals.push(tok)
+      continue
+    }
+    const eq = tok.indexOf('=')
+    if (eq !== -1) {
+      flags[tok.slice(2, eq)] = tok.slice(eq + 1)
+      continue
+    }
+    const key = tok.slice(2)
+    if (BOOLEAN_FLAGS.has(key)) {
+      flags[key] = true
+      continue
+    }
+    const next = argv[i + 1]
+    if (next !== undefined && !next.startsWith('--')) {
+      flags[key] = next
+      i += 1
+    } else {
+      flags[key] = true
+    }
+  }
+  return { command: positionals[0] || 'help', positionals: positionals.slice(1), flags }
+}
+
+function printHelp() {
+  console.log(`sa-advisor — Mid-run advisor consultation & recoverable interrupt_id HITL CLI
+
+Usage:
+  sa-advisor ask --thread <threadId> [--job <jobId>] [--turn <turnId>] [--context <txt>] [--threshold <0..1>] [--no-escalate] [--json] "<question>"
+  sa-advisor list --thread <threadId> [--status pending|resolved|expired] [--json]
+  sa-advisor resolve --thread <threadId> --id <int_...> --answer "<answer>" [--by human|advisor] [--note "<note>"] [--json]
+
+Options:
+  --thread <id>        Target thread ID (required)
+  --threads-dir <dir>  Override threads base directory (default: ~/.conductor/threads)
+  --json               Emit raw JSON output
+  --help, -h           Show this help message
+`)
+}
+
+function emitOutput(result, asJson, humanLines) {
+  if (asJson) {
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  for (const line of humanLines) {
+    console.log(line)
+  }
+}
+
+async function main() {
+  const { command, positionals, flags } = parseArgs(process.argv.slice(2))
+  if (command === 'help' || command === '--help' || command === '-h' || flags.help) {
+    printHelp()
+    process.exit(0)
+  }
+
+  const asJson = Boolean(flags.json)
+  const threadId = typeof flags.thread === 'string' ? flags.thread.trim() : ''
+  const threadsBaseDir =
+    (typeof flags['threads-dir'] === 'string' && flags['threads-dir'].trim()) ||
+    process.env.CONDUCTOR_THREADS_DIR ||
+    undefined
+
+  if (!threadId) {
+    const errRes = { ok: false, error: 'Missing required --thread <threadId>' }
+    if (asJson) console.log(JSON.stringify(errRes, null, 2))
+    else console.error(`[sa-advisor] ${errRes.error}`)
+    process.exit(2)
+  }
+
+  if (command === 'ask') {
+    const question =
+      (typeof flags.question === 'string' && flags.question.trim()) ||
+      positionals.join(' ').trim()
+    if (!question) {
+      const errRes = { ok: false, error: 'Missing required "<question>" argument' }
+      if (asJson) console.log(JSON.stringify(errRes, null, 2))
+      else console.error(`[sa-advisor] ${errRes.error}`)
+      process.exit(2)
+    }
+
+    const res = await consultAdvisor({
+      threadId,
+      threadsBaseDir,
+      question,
+      context: typeof flags.context === 'string' ? flags.context : '',
+      jobId: typeof flags.job === 'string' && flags.job.trim() ? flags.job.trim() : null,
+      turnId: typeof flags.turn === 'string' && flags.turn.trim() ? flags.turn.trim() : null,
+      confidenceThreshold: flags.threshold !== undefined ? Number(flags.threshold) : undefined,
+      autoEscalateInterrupt: !flags['no-escalate']
+    })
+
+    if (!res.ok) {
+      if (asJson) console.log(JSON.stringify(res, null, 2))
+      else console.error(`[sa-advisor] ${res.error || 'Advisor consultation failed'}`)
+      process.exit(1)
+    }
+
+    emitOutput(res, asJson, [
+      `[sa-advisor] thread=${res.threadId} confidence=${res.confidence} escalate=${res.escalateToHuman} blackboard=${res.blackboardIncluded}`,
+      ...(res.interruptId ? [`interrupt_id=${res.interruptId}`] : []),
+      `advice: ${res.advice}`
+    ])
+    process.exit(0)
+  }
+
+  if (command === 'list') {
+    const status = typeof flags.status === 'string' && flags.status.trim() ? flags.status.trim() : null
+    const res = listThreadInterrupts({ threadId, threadsBaseDir, status })
+    if (!res.ok) {
+      if (asJson) console.log(JSON.stringify(res, null, 2))
+      else console.error(`[sa-advisor] ${res.error || 'Failed to list interrupts'}`)
+      process.exit(1)
+    }
+    const lines = [
+      `[sa-advisor] thread=${res.threadId} total=${res.totalCount} pending=${res.pendingCount}`,
+      ...res.interrupts.map(
+        (it) => `- ${it.id} [${it.status}] (${it.kind}) ${it.question}${it.resolution ? ` => ${it.resolution}` : ''}`
+      )
+    ]
+    emitOutput(res, asJson, lines)
+    process.exit(0)
+  }
+
+  if (command === 'resolve') {
+    const interruptId = typeof flags.id === 'string' ? flags.id.trim() : ''
+    const answer = typeof flags.answer === 'string' ? flags.answer : ''
+    const resolvedBy = typeof flags.by === 'string' && flags.by.trim() ? flags.by.trim() : 'human'
+    const note = typeof flags.note === 'string' ? flags.note : ''
+    const res = resolveInterruptRecord({
+      threadId,
+      threadsBaseDir,
+      interruptId,
+      answer,
+      resolvedBy,
+      resolvedBySource: 'cli_caller',
+      note
+    })
+    if (!res.ok) {
+      if (asJson) console.log(JSON.stringify(res, null, 2))
+      else console.error(`[sa-advisor] ${res.error || 'Failed to resolve interrupt'}`)
+      process.exit(1)
+    }
+    emitOutput(res, asJson, [
+      `[sa-advisor] resolved=${res.interrupt.id} alreadyResolved=${Boolean(res.alreadyResolved)} by=${res.interrupt.resolvedBy} source=${res.interrupt.resolvedBySource || 'cli_caller'}`,
+      `resolution: ${res.interrupt.resolution}`
+    ])
+    process.exit(0)
+  }
+
+  const errRes = { ok: false, error: `Unknown command: ${command}` }
+  if (asJson) console.log(JSON.stringify(errRes, null, 2))
+  else console.error(`[sa-advisor] ${errRes.error}`)
+  process.exit(2)
+}
+
+main().catch((err) => {
+  console.error(`[sa-advisor] ${err instanceof Error ? err.message : String(err)}`)
+  process.exit(1)
+})

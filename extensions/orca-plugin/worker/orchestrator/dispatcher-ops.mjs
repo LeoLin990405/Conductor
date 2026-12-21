@@ -39,6 +39,8 @@ const MAX_MEMORY_WRITE_CHARS = 64000
 const ALLOWED_WORKER_ROLES = new Set(['research', 'architect', 'implement', 'review', 'debug'])
 const ALLOWED_WORKER_MODES = new Set(['plan', 'build'])
 const ALLOWED_WORKER_EFFORTS = new Set(['low', 'medium', 'high', 'max'])
+const ALLOWED_WORKER_TIERS = new Set(['fast', 'balanced', 'deep'])
+const MAX_PARALLEL_COUNT = 1024
 const SAFE_IDENT_RE = /^[a-zA-Z0-9._-]+$/
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._:/@+-]{1,160}$/
 
@@ -182,7 +184,7 @@ function resolveSafeScratchOutputPath(rawOutputFile, scratchDir) {
  * Safely compiles a structured `dispatch_worker` or `dispatch_fleet` action into a
  * clean, single-quoted `sa-worker` or `sa-fleet` command with ZERO shell injection risk.
  */
-export function compileStructuredDispatchToBash(act, { scratchDir = '' } = {}) {
+export function compileStructuredDispatchToBash(act, { scratchDir = '', parallelCount: explicitParallelCount = null } = {}) {
   const fail = (error) => ({
     ok: false,
     command: '',
@@ -204,28 +206,57 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '' } = {}) {
   const timeoutSec = normalizeStructuredTimeout(act.timeoutSec ?? act.timeout_s)
 
   if (action === 'dispatch_worker') {
-    const brief = String(act.brief ?? '').trim()
-    if (!brief) return fail('dispatch_worker requires a non-empty brief')
+    const hasOwn = (k) => Object.prototype.hasOwnProperty.call(act, k) && act[k] !== undefined
+
+    if (typeof act.brief !== 'string' || !act.brief.trim()) {
+      return fail('dispatch_worker requires a non-empty string brief')
+    }
+    const brief = act.brief.trim()
     if (brief.includes('\0')) return fail('dispatch_worker brief must not contain NUL bytes')
 
-    const role = String(act.role || 'implement').trim().toLowerCase()
-    if (!ALLOWED_WORKER_ROLES.has(role)) {
-      return fail(`Invalid dispatch_worker role "${act.role}" (allowed: research, architect, implement, review, debug)`)
+    let role = 'implement'
+    if (hasOwn('role')) {
+      if (typeof act.role !== 'string') {
+        return fail(`Invalid dispatch_worker role "${String(act.role)}" (allowed: research, architect, implement, review, debug)`)
+      }
+      const normRole = act.role.trim().toLowerCase()
+      if (!ALLOWED_WORKER_ROLES.has(normRole)) {
+        return fail(`Invalid dispatch_worker role "${act.role}" (allowed: research, architect, implement, review, debug)`)
+      }
+      role = normRole
     }
 
-    const agent = String(act.agent || 'auto').trim() || 'auto'
-    if (!SAFE_IDENT_RE.test(agent)) {
-      return fail(`Invalid dispatch_worker agent identifier: ${agent}`)
+    let agent = 'auto'
+    if (hasOwn('agent')) {
+      if (typeof act.agent !== 'string' || !act.agent.trim()) {
+        return fail(`Invalid dispatch_worker agent identifier: ${String(act.agent)}`)
+      }
+      agent = act.agent.trim()
+      if (!SAFE_IDENT_RE.test(agent)) {
+        return fail(`Invalid dispatch_worker agent identifier: ${agent}`)
+      }
     }
 
-    const mode = String(act.mode || '').trim().toLowerCase()
-    if (mode && !ALLOWED_WORKER_MODES.has(mode)) {
-      return fail(`Invalid dispatch_worker mode "${act.mode}" (allowed: plan, build)`)
+    let mode = ''
+    if (hasOwn('mode')) {
+      if (typeof act.mode !== 'string') {
+        return fail(`Invalid dispatch_worker mode "${String(act.mode)}" (allowed: plan, build)`)
+      }
+      mode = act.mode.trim().toLowerCase()
+      if (mode && !ALLOWED_WORKER_MODES.has(mode)) {
+        return fail(`Invalid dispatch_worker mode "${act.mode}" (allowed: plan, build)`)
+      }
     }
 
-    const effort = String(act.effort || '').trim().toLowerCase()
-    if (effort && !ALLOWED_WORKER_EFFORTS.has(effort)) {
-      return fail(`Invalid dispatch_worker effort "${act.effort}" (allowed: low, medium, high, max)`)
+    let effort = ''
+    if (hasOwn('effort')) {
+      if (typeof act.effort !== 'string') {
+        return fail(`Invalid dispatch_worker effort "${String(act.effort)}" (allowed: low, medium, high, max)`)
+      }
+      effort = act.effort.trim().toLowerCase()
+      if (effort && !ALLOWED_WORKER_EFFORTS.has(effort)) {
+        return fail(`Invalid dispatch_worker effort "${act.effort}" (allowed: low, medium, high, max)`)
+      }
     }
 
     const model = String(act.model || '').trim()
@@ -238,9 +269,15 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '' } = {}) {
       return fail(`Invalid dispatch_worker context preset: ${context}`)
     }
 
-    const tier = String(act.tier || '').trim()
-    if (tier && !SAFE_IDENT_RE.test(tier)) {
-      return fail(`Invalid dispatch_worker tier: ${tier}`)
+    let tier = ''
+    if (hasOwn('tier')) {
+      if (typeof act.tier !== 'string') {
+        return fail(`Invalid dispatch_worker tier "${String(act.tier)}" (allowed: fast, balanced, deep)`)
+      }
+      tier = act.tier.trim().toLowerCase()
+      if (tier && !ALLOWED_WORKER_TIERS.has(tier)) {
+        return fail(`Invalid dispatch_worker tier "${act.tier}" (allowed: fast, balanced, deep)`)
+      }
     }
 
     const rawExclude = Array.isArray(act.excludeVendors)
@@ -265,6 +302,48 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '' } = {}) {
     const outResolved = resolveSafeScratchOutputPath(act.outputFile, scratchDir)
     if (!outResolved.ok) return fail(outResolved.error)
 
+    let subagents = null
+    if (hasOwn('subagents')) {
+      if (typeof act.subagents === 'number') {
+        if (Number.isInteger(act.subagents) && act.subagents >= 0 && act.subagents <= 6) {
+          subagents = String(act.subagents)
+        } else {
+          return fail(`Invalid dispatch_worker subagents "${act.subagents}" (allowed: auto, max, or integer 0..6)`)
+        }
+      } else if (typeof act.subagents === 'string') {
+        const subStr = act.subagents.trim().toLowerCase()
+        if (subStr === 'auto' || subStr === 'max') {
+          subagents = subStr
+        } else if (/^\d+$/.test(subStr)) {
+          const parsed = Number(subStr)
+          if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 6) {
+            subagents = String(parsed)
+          } else {
+            return fail(`Invalid dispatch_worker subagents "${act.subagents}" (allowed: auto, max, or integer 0..6)`)
+          }
+        } else {
+          return fail(`Invalid dispatch_worker subagents "${act.subagents}" (allowed: auto, max, or integer 0..6)`)
+        }
+      } else {
+        return fail(`Invalid dispatch_worker subagents "${String(act.subagents)}" (allowed: auto, max, or integer 0..6)`)
+      }
+    }
+
+    const toValidParallelCount = (val) => {
+      if (val === undefined || val === null || typeof val === 'boolean') return null
+      if (typeof val === 'string' && val.trim() === '') return null
+      const n = Number(val)
+      if (!Number.isFinite(n)) return null
+      const floored = Math.floor(n)
+      return floored > 1 ? Math.min(MAX_PARALLEL_COUNT, floored) : null
+    }
+    const batchCount = toValidParallelCount(act._batchSize)
+    const overrideCount = toValidParallelCount(explicitParallelCount)
+    const parallelCount =
+      batchCount !== null && overrideCount !== null
+        ? Math.max(batchCount, overrideCount)
+        : overrideCount ?? batchCount
+
     const withMemory = Boolean(act.withMemory)
     const parts = ['sa-worker', '--agent', agent, '--role', role]
     if (mode) parts.push('--mode', mode)
@@ -272,6 +351,8 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '' } = {}) {
     if (tier) parts.push('--tier', tier)
     if (model) parts.push('--model', shellSingleQuote(model))
     if (context) parts.push('--context', context)
+    if (subagents !== null) parts.push('--subagents', subagents)
+    if (parallelCount !== null) parts.push('--parallel-count', String(parallelCount))
     for (const ex of excludeVendors) {
       parts.push('--exclude-vendor', ex)
     }
@@ -299,6 +380,8 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '' } = {}) {
         tier: tier || null,
         model: model || null,
         context: context || null,
+        ...(subagents !== null ? { subagents } : {}),
+        ...(parallelCount !== null ? { parallelCount } : {}),
         excludeVendors,
         outputFile: outResolved.value || null,
         withMemory,
@@ -1012,11 +1095,11 @@ export function isBlockedRawShellFallback(act, { allowOrchestratorRead = false }
 
 const SA_WORKER_VALUE_FLAGS = new Set([
   '--agent', '-a', '--role', '-r', '--mode', '--effort', '--tier',
-  '--model', '-m', '--context', '--exclude-vendor', '-x',
+  '--model', '-m', '--context', '--subagents', '--parallel-count', '--exclude-vendor', '-x',
   '--cwd', '-C', '--timeout', '-t', '--idle-timeout', '--prompt-file', '-f',
   '--output-file', '-o'
 ])
-const SA_WORKER_BOOL_FLAGS = new Set(['--with-memory', '--list', '-l', '--help', '-h'])
+const SA_WORKER_BOOL_FLAGS = new Set(['--with-memory', '--dry-run', '--list', '-l', '--help', '-h'])
 
 function stripShellTokenQuotes(tok) {
   const s = String(tok || '')
@@ -1132,6 +1215,12 @@ export function parseSaWorkerCommandSpec(command) {
   const tier = getFlagVal('--tier') || null
   const model = getFlagVal('--model', '-m') || null
   const context = getFlagVal('--context') || null
+  const subagents = getFlagVal('--subagents') || null
+  const rawParallelCount = getFlagVal('--parallel-count')
+  const parallelCount =
+    rawParallelCount && Number.isFinite(Number(rawParallelCount)) && Math.floor(Number(rawParallelCount)) > 0
+      ? Math.floor(Number(rawParallelCount))
+      : null
   const outputFile = getFlagVal('--output-file', '-o') || null
   const excludeVendors = []
   const seenExcluded = new Set()
@@ -1168,6 +1257,8 @@ export function parseSaWorkerCommandSpec(command) {
     tier,
     model,
     context,
+    ...(subagents ? { subagents } : {}),
+    ...(parallelCount !== null ? { parallelCount } : {}),
     outputFile,
     excludeVendor,
     excludeVendors,

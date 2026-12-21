@@ -45,9 +45,12 @@ export const RPC_METHODS = {
   MARK_REVIEWED: 'supervisor.markReviewed',
   OPEN_DIFF: 'supervisor.openDiff',
   PROBE_FLEET: 'supervisor.probeFleet',
-  // supervisor.* — attention & dispatch approval
+  // supervisor.* — attention, HITL interrupts, advisor & dispatch approval
   ANSWER_ATTENTION: 'supervisor.answerAttention',
   DISMISS_ATTENTION: 'supervisor.dismissAttention',
+  LIST_INTERRUPTS: 'supervisor.listInterrupts',
+  RESOLVE_INTERRUPT: 'supervisor.resolveInterrupt',
+  CONSULT_ADVISOR: 'supervisor.consultAdvisor',
   CONFIRM_DISPATCH: 'supervisor.confirmDispatch',
   REJECT_DISPATCH: 'supervisor.rejectDispatch',
   SAVE_ROLE_BINDINGS: 'supervisor.saveRoleBindings',
@@ -117,6 +120,58 @@ export interface MutationResponse {
   error?: string
   snapshot?: SupervisorSnapshot
   [key: string]: any
+}
+
+export interface InterruptRecord {
+  id: string
+  threadId: string
+  jobId: string | null
+  turnId: string | null
+  kind: string
+  status: 'pending' | 'resolved' | 'expired'
+  question: string
+  options: string[]
+  context: string
+  resumePayload: Record<string, any> | null
+  createdAt: number
+  expiresAt: number
+  resolvedAt: number | null
+  resolution: string | null
+  resolvedBy: string | null
+  resolvedBySource?: 'rpc_caller' | 'cli_caller' | 'direct' | null
+  note?: string
+}
+
+export interface ListInterruptsResponse {
+  ok: boolean
+  threadId?: string
+  interrupts: InterruptRecord[]
+  pendingCount: number
+  totalCount?: number
+  error?: string
+}
+
+export interface ResolveInterruptResponse {
+  ok: boolean
+  alreadyResolved?: boolean
+  expired?: boolean
+  notFound?: boolean
+  interrupt?: InterruptRecord
+  resumePayload?: Record<string, any> | null
+  error?: string
+}
+
+export interface ConsultAdvisorResponse {
+  ok: boolean
+  threadId?: string
+  advice?: string
+  confidence?: number
+  threshold?: number
+  escalateToHuman?: boolean
+  interruptId?: string | null
+  interrupt?: InterruptRecord | null
+  blackboardIncluded?: boolean
+  error?: string
 }
 
 export const supervisorApi = {
@@ -222,6 +277,28 @@ export const supervisorApi = {
 
   dismissAttention: (params: { threadId: string | null; msgId?: string | null }) =>
     callWorker<MutationResponse>(RPC_METHODS.DISMISS_ATTENTION, params, 10000),
+
+  listInterrupts: (params: { threadId?: string | null; status?: 'pending' | 'resolved' | 'expired' | null } = {}) =>
+    callWorker<ListInterruptsResponse>(RPC_METHODS.LIST_INTERRUPTS, params, 10000),
+
+  resolveInterrupt: (params: {
+    threadId?: string | null
+    interruptId: string
+    answer: string
+    resolvedBy?: 'human' | 'advisor' | string
+    note?: string
+  }) => callWorker<ResolveInterruptResponse>(RPC_METHODS.RESOLVE_INTERRUPT, params, 12000),
+
+  consultAdvisor: (params: {
+    threadId?: string | null
+    question: string
+    context?: string
+    jobId?: string | null
+    turnId?: string | null
+    confidenceThreshold?: number
+    autoEscalateInterrupt?: boolean
+    resumePayload?: Record<string, any> | null
+  }) => callWorker<ConsultAdvisorResponse>(RPC_METHODS.CONSULT_ADVISOR, params, 20000),
 
   confirmDispatch: (params: { threadId: string | null; items: any[]; rememberRole: boolean }) =>
     callWorker<MutationResponse>(RPC_METHODS.CONFIRM_DISPATCH, params, 15000),

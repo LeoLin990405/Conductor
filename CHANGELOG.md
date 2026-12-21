@@ -2,6 +2,27 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.2.0] — 2026-12-21
+
+### Added
+- **2-Level Multi-Agent × Sub-Agent Fan-Out (`dispatch_batch` + `L1 × L2` Sub-Agent Budget)** (`worker/runtime/fleet-worktree.mjs`, `worker/orchestrator/freehand-protocol.mjs`, `worker/orchestrator/dispatcher-ops.mjs`, `worker/orchestrator/process-watchdog.mjs`, `worker/orchestrator/turn-step-dispatcher.mjs`, `worker/orchestrator/roster-quota.mjs`, `bin/sa-worker`):
+  - Added first-class `dispatch_batch` structured primitive supporting up to 8 parallel L1 Agents in one JSON action (`compileStructuredDispatchToBash` + batch expansion) and raised default `maxConcurrentWorkers` from `2 → 4` (clamped `1..8`).
+  - Added `subagents` (`"auto" | "max" | 0..6`) parameter on `dispatch_worker` / `dispatch_batch`, upgraded `computeSubagentBudget` to an `M × N ≤ 18` budget ceiling (so 3–6 parallel L1 Agents still grant 2–3 L2 sub-agents each), and wired `--subagents`, `--parallel-count`, `SA_PARALLEL_L1_COUNT`, `SA_MAX_SUBAGENTS`, `[Parallel Subagent Budget]` prompt guidance, and `supportsSubagents` preference end-to-end into `bin/sa-worker`.
+- **Recoverable `interrupt_id` HITL Store & Mid-Run `sa-advisor` Consultation** (`worker/orchestrator/interrupt-advisor.mjs`, `worker/orchestrator/supervisor-chat.mjs`, `worker/orchestrator/rpc-registry.mjs`, `editor/src/lib/supervisorApi.ts`, `bin/sa-advisor`):
+  - Added atomic private (`0600`) per-thread `interrupts.json` store (`createInterruptRecord`, `resolveInterruptRecord`, `listThreadInterrupts`, `getInterruptRecord`) with TTL expiration and redaction so human-in-the-loop checkpoints survive process restarts.
+  - Added mid-run `consultAdvisor` backed by Blackboard L1 briefs, CLI `bin/sa-advisor` (supporting consultation/listing plus persistent escalation/resolution), and 1:1 typed RPCs (`supervisor.listInterrupts`, `supervisor.resolveInterrupt`, `supervisor.consultAdvisor`).
+- **Router Calibration Policy Proposals** (`worker/decision/router-calibration.mjs`):
+  - Added `buildCalibrationPolicyProposal` turning drift-detected arm calibration metrics into safe bounded temperature-scaling proposals.
+
+### Fixed & Refactored
+- **Live Background Job Visibility in `sa-ctl ping` & Legacy `confirmBeforeDispatch` Auto-Migration** (`worker/orchestrator/thread-lifecycle.mjs`, `worker/orchestrator/control-handlers.mjs`, `worker/orchestrator/roster-quota.mjs`):
+  - Fixed `sa-ctl ping` blindness to running background workers by reporting unified `runningThreadIds` (`activeTurnThreadIds ∪ activeJobThreadIds`), `activeJobsCount`, and `busy`.
+  - Added one-time `policySchemaVersion: 2` migration in `loadRoutingPolicy` automatically upgrading untouched pre-`v11.1` `confirmBeforeDispatch: 'smart'` configs to `'off'` (`经验自动`) while preserving explicit user overrides (`confirmBeforeDispatchExplicit: true`).
+- **Anti-Entropy Decomposition of Top 3 Monolith Hotspots** (`worker/decision/`, `worker/orchestrator/`):
+  - Split `worker/decision/eval-regression.mjs` (`2,886 → 755` lines) into `det-rules.mjs` (`1,231` lines) + `edd-evaluator.mjs` (`817` lines).
+  - Split `worker/orchestrator/turn-executor.mjs` (`2,562 → 1,092` lines) into `turn-context-builder.mjs` (`515` lines) + `turn-step-dispatcher.mjs` (`1,348` lines).
+  - Split `worker/orchestrator/chat-store.mjs` (`2,135 → 1,013` lines) into `event-log-store.mjs` (`633` lines) + `step-log-reader.mjs` (`580` lines).
+
 ## [12.1.0] — 2026-12-21
 
 ### Added

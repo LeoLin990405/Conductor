@@ -99,6 +99,11 @@ import {
   DEFAULT_THREADS_DIR,
   runFreehandBash
 } from './freehand-runtime.mjs'
+import {
+  consultAdvisor as consultAdvisorHelper,
+  listThreadInterrupts,
+  resolveInterruptRecord
+} from './interrupt-advisor.mjs'
 import { createMemfwBridge } from './memfw-bridge.mjs'
 import {
   DEFAULT_LIVENESS_POLL_MS,
@@ -186,6 +191,7 @@ export function createSupervisorChatManager({
   skillHubDir = undefined,
   decisionRunner = runDecisionModel,
   decisionProber = probeDecisionEndpoint,
+  advisorImpl = null,
   deepseekUrl = DEFAULT_BRIDGE_BASE,
   asyncWorkers = false,
   pureDispatcherStrict = false,
@@ -1155,6 +1161,94 @@ export function createSupervisorChatManager({
     threadsBaseDir
   })
 
+  function resolveInterruptThreadId(threadId) {
+    if (typeof threadId === 'string' && threadId.trim()) return threadId.trim()
+    return threads[0]?.id || lifecycle.ensureDefaultThread().id
+  }
+
+  function listInterrupts({ threadId = null, status = null, nowMs } = {}) {
+    return listThreadInterrupts({
+      threadId: resolveInterruptThreadId(threadId),
+      threadsBaseDir,
+      status,
+      ...(nowMs !== undefined ? { nowMs } : {})
+    })
+  }
+
+  function resolveInterrupt({ threadId = null, interruptId = '', answer = '', resolvedBy = 'human', note = '', nowMs } = {}) {
+    const tid = resolveInterruptThreadId(threadId)
+    const res = resolveInterruptRecord({
+      threadId: tid,
+      threadsBaseDir,
+      interruptId,
+      answer,
+      resolvedBy,
+      note,
+      ...(nowMs !== undefined ? { nowMs } : {})
+    })
+    if (res.ok && !res.alreadyResolved && res.interrupt) {
+      recordThreadEvent(tid, {
+        turnId: res.interrupt.turnId || null,
+        type: 'interrupt.resolved',
+        payload: {
+          interruptId: res.interrupt.id,
+          kind: res.interrupt.kind,
+          status: res.interrupt.status,
+          resolvedBy: res.interrupt.resolvedBy,
+          jobId: res.interrupt.jobId || null
+        }
+      })
+      emitSnapshot()
+    }
+    return res
+  }
+
+  async function consultAdvisor({
+    threadId = null,
+    question = '',
+    context = '',
+    jobId = null,
+    turnId = null,
+    confidenceThreshold,
+    advisorImpl: callAdvisorImpl = null,
+    autoEscalateInterrupt = true,
+    resumePayload = null,
+    ttlMs,
+    nowMs
+  } = {}) {
+    const tid = resolveInterruptThreadId(threadId)
+    const res = await consultAdvisorHelper({
+      threadId: tid,
+      threadsBaseDir,
+      question,
+      context,
+      jobId,
+      turnId,
+      ...(confidenceThreshold !== undefined ? { confidenceThreshold } : {}),
+      advisorImpl: callAdvisorImpl || advisorImpl || null,
+      autoEscalateInterrupt,
+      resumePayload,
+      ...(ttlMs !== undefined ? { ttlMs } : {}),
+      ...(nowMs !== undefined ? { nowMs } : {})
+    })
+    if (res.ok && res.interruptId) {
+      recordThreadEvent(tid, {
+        turnId: res.interrupt?.turnId || turnId || null,
+        type: 'interrupt.created',
+        payload: {
+          interruptId: res.interruptId,
+          kind: res.interrupt?.kind || 'advisor_escalation',
+          jobId: res.interrupt?.jobId || jobId || null,
+          confidence: res.confidence,
+          escalateToHuman: res.escalateToHuman,
+          blackboardIncluded: res.blackboardIncluded
+        }
+      })
+      emitSnapshot()
+    }
+    return res
+  }
+
   return {
     getSnapshot: lifecycle.getSnapshot,
     listSlashCommands: lifecycle.listSlashCommands,
@@ -1162,6 +1256,9 @@ export function createSupervisorChatManager({
     probeFleet: lifecycle.probeFleet,
     sendMessage,
     ...refinerAndBoardHandlers,
+    listInterrupts,
+    resolveInterrupt,
+    consultAdvisor,
     answerAttention: lifecycle.answerAttention,
     dismissAttention: lifecycle.dismissAttention,
     confirmDispatch,

@@ -15,6 +15,7 @@
  *   - `./supervisor-chat.mjs`: Supervisor chat orchestration & unified worker dispatch
  *   - `./workspace-sync.mjs`: Workbench opener, status bar payload, Orca context sync & Skill Hub sync
  *   - `./control-handlers.mjs`: Control socket handlers, handoff inbox drainer & attention notifications
+ *   - `./interrupt-advisor.mjs`: Recoverable `interrupt_id` HITL protocol & mid-run advisor consultation
  *   - `./rpc-registry.mjs`: Grouped Orca panel RPC handlers (`super.*`, `supervisor.*`, `skillHub.*`, `harness.*`, `okf.*`, `sched.*`)
  */
 
@@ -31,4 +32,5 @@ export * from './super-agent.mjs'
 export * from './supervisor-chat.mjs'
 export * from './workspace-sync.mjs'
 export * from './control-handlers.mjs'
+export * from './interrupt-advisor.mjs'
 export * from './rpc-registry.mjs'

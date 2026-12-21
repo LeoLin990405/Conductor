@@ -634,22 +634,86 @@ export async function mergeAndCleanupIsolatedWorktree({
   }
 }
 
+function parseFiniteIntParam(raw, fallback, minVal = 0) {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') return fallback
+  if (typeof raw === 'string' && raw.trim() === '') return fallback
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(minVal, Math.floor(n))
+}
+
 /**
- * Compute bounded L1 × L2 subagent fan-out hint (M × N <= 6).
+ * Compute bounded 2-level L1 × L2 subagent fan-out budget.
+ *
+ * Allows multiple parallel L1 Agents (e.g. 3–6 parallel workers) to EACH spawn
+ * multiple parallel L2 Sub-Agents while strictly enforcing the invariant:
+ *   0 <= maxSubagents <= Math.min(maxPerAgent, Math.floor(maxTotalFanOut / M))
+ * so `M * maxSubagents <= maxTotalFanOut` ALWAYS holds across every branch.
  */
-export function computeSubagentBudget({ parallelL1Count = 1, effort = 'medium', scopeSize = 'medium', isolated = false } = {}) {
-  const eff = String(effort || 'medium').toLowerCase()
-  const scope = String(scopeSize || 'medium').toLowerCase()
-  if (eff === 'low' || scope === 'small') {
-    return { maxSubagents: 0, note: '' }
+export function computeSubagentBudget({
+  parallelL1Count = 1,
+  effort = 'medium',
+  scopeSize = 'medium',
+  isolated = false,
+  requestedSubagents = 'auto',
+  maxPerAgent = 6,
+  maxTotalFanOut = 18
+} = {}) {
+  const eff = String(effort || 'medium').trim().toLowerCase()
+  const scope = String(scopeSize || 'medium').trim().toLowerCase()
+  const m = parseFiniteIntParam(parallelL1Count, 1, 1)
+  const perAgentCap = parseFiniteIntParam(maxPerAgent, 6, 0)
+  const totalFanOutCap = parseFiniteIntParam(maxTotalFanOut, 18, 0)
+  const iso = Boolean(isolated)
+
+  const effectivePerAgentCap = Math.max(0, Math.min(perAgentCap, Math.floor(totalFanOutCap / m)))
+
+  const rawReq = requestedSubagents === null || requestedSubagents === undefined ? 'auto' : requestedSubagents
+  const reqStr = typeof rawReq === 'string' ? rawReq.trim().toLowerCase() : ''
+  const isExplicitNumeric =
+    (typeof rawReq === 'number' && Number.isFinite(rawReq)) ||
+    (typeof rawReq === 'string' && /^-?\d+$/.test(reqStr))
+
+  let desired = 0
+  if (isExplicitNumeric) {
+    desired = Math.max(0, Math.floor(Number(rawReq)))
+  } else if (reqStr === 'max') {
+    desired = eff === 'low' ? 0 : effectivePerAgentCap
+  } else {
+    // 'auto' (default)
+    if (eff === 'low' || scope === 'small') {
+      desired = 0
+    } else if (m === 1) {
+      desired = eff === 'max' ? 4 : 3
+    } else if (m === 2) {
+      desired = eff === 'max' ? 3 : 2
+    } else if (m <= 6) {
+      desired = 3
+    } else {
+      desired = 1
+    }
   }
-  const m = Math.max(1, Number(parallelL1Count) || 1)
-  const maxSubagents = m === 1 ? 3 : m === 2 ? 2 : 1
-  const scopeHint = isolated
-    ? 'You are running inside an isolated git worktree; keep any subagent edits disjoint by file.'
-    : 'For read-only scans or disjoint file edits, you may spawn parallel subagents using fast/lightweight sub-models.'
+
+  const maxSubagents = Math.max(0, Math.min(desired, effectivePerAgentCap))
+  const effectiveTotalCeiling = m * maxSubagents
+  if (maxSubagents <= 0) {
+    return {
+      maxSubagents: 0,
+      parallelL1Count: m,
+      effectiveTotalCeiling: 0,
+      isolated: iso,
+      note: ''
+    }
+  }
+
+  const scopeHint = iso
+    ? 'You are running inside an isolated git worktree; keep all subagent file edits strictly disjoint by file.'
+    : 'Keep all subagent file edits strictly disjoint by file (prefer parallel read/analysis, verification, or non-overlapping file slices).'
   return {
     maxSubagents,
-    note: `[Parallel Subagent Budget: up to ${maxSubagents} internal subagent(s) allowed (global M×N<=6). ${scopeHint}]`
+    parallelL1Count: m,
+    effectiveTotalCeiling,
+    isolated: iso,
+    note: `[Parallel Subagent Budget: up to ${maxSubagents} parallel internal subagent(s) authorized for this L1 agent (${m} L1 × ${maxSubagents} L2 = ${effectiveTotalCeiling} fan-out ceiling). Actively spawn up to ${maxSubagents} parallel subagents for independent read/analysis/disjoint-file slices; ${scopeHint} Synthesize all subagent results before replying.]`
   }
 }

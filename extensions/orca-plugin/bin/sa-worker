@@ -27,6 +27,7 @@ import {
 } from '../worker/orchestrator/index.mjs'
 import {
   CONTEXT_PRESETS,
+  computeSubagentBudget,
   expandSlashCommandPrompt,
   isAgentExcluded,
   isAgentInVendorCooldown,
@@ -35,10 +36,34 @@ import {
   readActiveVendorCooldowns,
   recordVendorCooldown,
   resolveEffectiveModelLabel,
+  resolveProfile,
   resolveWorkerExecutionProfile,
   runHeadlessWorker,
   stripAnsi
 } from '../worker/runtime/index.mjs'
+
+function parseSubagentsFlag(raw) {
+  if (raw === undefined || raw === null) {
+    return { ok: false, error: 'missing value for --subagents (allowed: auto, max, or integer 0..6)' }
+  }
+  const s = String(raw).trim().toLowerCase()
+  if (s === 'auto' || s === 'max') return { ok: true, value: s }
+  if (/^\d+$/.test(s)) {
+    const n = Number(s)
+    if (Number.isInteger(n) && n >= 0 && n <= 6) return { ok: true, value: n }
+  }
+  return { ok: false, error: `invalid --subagents value "${raw}" (allowed: auto, max, or integer 0..6)` }
+}
+
+const MAX_PARALLEL_COUNT = 1024
+
+function normalizeParallelCountFlag(raw) {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') return null
+  if (typeof raw === 'string' && raw.trim() === '') return null
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 1) return null
+  return Math.max(1, Math.min(MAX_PARALLEL_COUNT, Math.floor(n)))
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -50,6 +75,9 @@ function parseArgs(argv) {
     tier: null,
     model: null,
     context: null,
+    subagents: 'auto',
+    parallelCount: null,
+    dryRun: false,
     excludeVendors: [],
     cwd: process.env.SA_WORKTREE_PATH || process.cwd(),
     timeoutSec: null,
@@ -78,6 +106,18 @@ function parseArgs(argv) {
     else if (a === '--tier') opts.tier = argv[++i] || null
     else if (a === '--model' || a === '-m') opts.model = argv[++i] || null
     else if (a === '--context') opts.context = argv[++i] || null
+    else if (a === '--subagents' || a.startsWith('--subagents=')) {
+      const rawVal = a === '--subagents' ? argv[++i] : a.slice('--subagents='.length)
+      const parsedSub = parseSubagentsFlag(rawVal)
+      if (!parsedSub.ok) {
+        console.error(`[sa-worker] error: ${parsedSub.error}`)
+        process.exit(2)
+      }
+      opts.subagents = parsedSub.value
+    }
+    else if (a === '--parallel-count') opts.parallelCount = normalizeParallelCountFlag(argv[++i])
+    else if (a.startsWith('--parallel-count=')) opts.parallelCount = normalizeParallelCountFlag(a.slice('--parallel-count='.length))
+    else if (a === '--dry-run') opts.dryRun = true
     else if (a === '--exclude-vendor' || a === '-x') {
       const v = argv[++i]
       if (v) {
@@ -105,7 +145,7 @@ function parseArgs(argv) {
     else if (a === '--output-file' || a === '-o') opts.outputFile = argv[++i] || null
     else if (a === '--with-memory') opts.withMemory = true
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: sa-worker --list | sa-worker [--agent <id|auto>] [--role <role>] [--mode <plan|build>] [--effort <low|medium|high|max>] [--tier <fast|balanced|deep>] [--model <id>] [--exclude-vendor <v>] [--cwd <dir>] [--timeout <sec|auto|0>] [--idle-timeout <sec>] [--prompt-file <file>] [--output-file <scratch-file>] "<prompt>"')
+      console.log('Usage: sa-worker --list | sa-worker [--agent <id|auto>] [--role <role>] [--mode <plan|build>] [--effort <low|medium|high|max>] [--tier <fast|balanced|deep>] [--model <id>] [--subagents <auto|max|0..6>] [--parallel-count <M>] [--exclude-vendor <v>] [--cwd <dir>] [--timeout <sec|auto|0>] [--idle-timeout <sec>] [--prompt-file <file>] [--output-file <scratch-file>] [--dry-run] "<prompt>"')
       process.exit(0)
     } else {
       opts.promptParts.push(a)
@@ -309,6 +349,36 @@ async function main() {
     }
   }
 
+  const savedRoleProfile = policy?.roleProfiles?.[String(opts.role || '').toLowerCase()] || null
+  const preProfile = resolveWorkerExecutionProfile({
+    agent: null,
+    role: opts.role,
+    mode: opts.mode,
+    effort: opts.effort,
+    tier: opts.tier,
+    context: opts.context,
+    roleProfile: savedRoleProfile
+  })
+  const envParallelCount = normalizeParallelCountFlag(process.env.SA_PARALLEL_L1_COUNT)
+  const parallelL1Count =
+    opts.parallelCount !== null && envParallelCount !== null
+      ? Math.max(opts.parallelCount, envParallelCount)
+      : opts.parallelCount ?? envParallelCount ?? 1
+  const subagentBudget = computeSubagentBudget({
+    parallelL1Count,
+    effort: preProfile.effort,
+    isolated: Boolean(process.env.SA_ISOLATED_WORKTREE),
+    requestedSubagents: opts.subagents
+  })
+  if (subagentBudget.maxSubagents > 0) {
+    process.env.SA_MAX_SUBAGENTS = String(subagentBudget.maxSubagents)
+    if (subagentBudget.note) {
+      prompt = `${prompt}\n\n${subagentBudget.note}`
+    }
+  } else {
+    delete process.env.SA_MAX_SUBAGENTS
+  }
+
   try {
     const aociPath = opts.cwd ? path.join(opts.cwd, 'aoci.txt') : ''
     if (aociPath && fs.existsSync(aociPath) && fs.statSync(aociPath).isFile()) {
@@ -409,10 +479,24 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
   return (picked || fallback).slice(0, maxLen)
 }
 
+  const isSubagentCapableAgent = (agent) => {
+    if (!agent) return false
+    if (typeof agent.supportsSubagents === 'boolean') return agent.supportsSubagents
+    const prof = resolveProfile(agent.id) || resolveProfile(agent.orcaAgent) || resolveProfile(agent.vendor)
+    return Boolean(prof?.supportsSubagents)
+  }
+
   const activeCooldowns = readActiveVendorCooldowns()
   const requestedAgent = opts.agent && opts.agent !== 'auto' ? resolveAgentByQuery(roster, opts.agent) : null
   const requestedExcluded = requestedAgent ? isAgentExcluded(requestedAgent, hardExcludedSet) : false
   const requestedCoolingDown = requestedAgent ? isAgentInVendorCooldown(requestedAgent, activeCooldowns) : false
+  const pinnedRoleBinding =
+    policy?.roleBindings &&
+    typeof policy.roleBindings[opts.role] === 'string' &&
+    policy.roleBindings[opts.role].trim() &&
+    policy.roleBindings[opts.role].trim().toLowerCase() !== 'auto'
+      ? policy.roleBindings[opts.role].trim()
+      : null
   let chosen = requestedAgent
   if (!chosen || !chosen.available || chosen.depleted || requestedExcluded || requestedCoolingDown) {
     if (opts.agent && opts.agent !== 'auto') {
@@ -428,8 +512,20 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       emitWorkerMeta(`[sa-worker] notice: requested agent "${opts.agent}" (${reason}), auto-routing via CodexBar`)
     }
     const eligible = filterEligibleRoster(roster, [], activeCooldowns)
-    chosen = eligible.length > 0
-      ? pickBestAgent(eligible, {
+    const preferSubagentCapable =
+      subagentBudget.maxSubagents >= 2 &&
+      (!opts.agent || opts.agent === 'auto') &&
+      !pinnedRoleBinding
+    const subagentEligible = preferSubagentCapable
+      ? eligible.filter(
+          (a) =>
+            isSubagentCapableAgent(a) &&
+            (!Array.isArray(a.roles) || a.roles.length === 0 || a.roles.includes(opts.role))
+        )
+      : []
+    const routingPool = subagentEligible.length > 0 ? subagentEligible : eligible
+    chosen = routingPool.length > 0
+      ? pickBestAgent(routingPool, {
           role: opts.role,
           excludeVendors: [...hardExcludedSet],
           preferredIds: chosen && !requestedExcluded && !requestedCoolingDown ? [chosen.id] : [],
@@ -446,7 +542,41 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
   const maxSec = timeoutPolicy.maxSec
   const idleSec = opts.idleTimeoutSec !== null ? opts.idleTimeoutSec : timeoutPolicy.idleSec
   const timeoutMs = maxSec * 1000
-  const savedRoleProfile = policy?.roleProfiles?.[String(opts.role || '').toLowerCase()] || null
+
+  if (opts.dryRun) {
+    const profile = resolveWorkerExecutionProfile({
+      agent: chosen,
+      role: opts.role,
+      mode: opts.mode,
+      effort: opts.effort,
+      tier: opts.tier,
+      model: opts.model,
+      context: opts.context,
+      roleProfile: savedRoleProfile
+    })
+    const effModel = resolveEffectiveModelLabel(chosen, profile)
+    const modelTag = effModel.model ? `, model=${effModel.model}${effModel.isDefault ? '·默认' : ''}` : ''
+    const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
+    const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
+    emitWorkerMeta(
+      `[sa-worker] agent=${chosen.id} (${chosen.label}, vendor=${chosen.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}, idle=${idleSec}s, max=${maxSec}s)`
+    )
+    process.stdout.write(
+      `${JSON.stringify({
+        dryRun: true,
+        agent: chosen.id,
+        vendor: chosen.vendor,
+        role: opts.role,
+        mode: profile.mode,
+        effort: profile.effort,
+        parallelL1Count,
+        subagentBudget,
+        env: subagentBudget.maxSubagents > 0 ? { SA_MAX_SUBAGENTS: String(subagentBudget.maxSubagents) } : {},
+        prompt
+      }, null, 2)}\n`
+    )
+    process.exit(0)
+  }
 
   const runOnce = async (agent, { isFailover = false } = {}) => {
     const profile = resolveWorkerExecutionProfile({
@@ -464,8 +594,9 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     const effModel = resolveEffectiveModelLabel(agent, profile)
     const modelTag = effModel.model ? `, model=${effModel.model}${effModel.isDefault ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
+    const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
     emitWorkerMeta(
-      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}, idle=${idleSec}s, max=${maxSec}s)`
+      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}, idle=${idleSec}s, max=${maxSec}s)`
     )
     let result
     if (agent.kind === 'direct-bridge' && agent.bridgeUrl) {
