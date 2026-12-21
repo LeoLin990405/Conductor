@@ -671,7 +671,11 @@ test('P1-5: CPU watchdog stays active after short-lived child exits and cpuSec d
     timeoutSec: 5,
     idleTimeoutMs: 220,
     watchdogIntervalMs: 60,
-    activityProbeImpl: async () => samples[Math.min(idx++, samples.length - 1)]
+    activityProbeImpl: async () => {
+      const n = idx++
+      if (n < samples.length) return samples[n]
+      return { procCount: 2, cpuSec: 1.6 + (n - samples.length + 1) * 0.7, latestMtimeMs: 1000 }
+    }
   })
   assert.equal(res.ok, true, `expected watchdog to stay alive after cpuSec drop, got: ${res.output}`)
   assert.match(res.output, /alive_ok/)
