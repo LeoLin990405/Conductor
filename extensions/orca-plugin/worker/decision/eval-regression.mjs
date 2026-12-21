@@ -726,7 +726,7 @@ function parseFailoverNoteParticipants(note = '') {
 }
 
 /**
- * Layer 4 · Zero-LLM Deterministic Trajectory Audit over a real `events.jsonl` stream (`DET-05`..`DET-10`).
+ * Layer 4 · Zero-LLM Deterministic Trajectory Audit over a real `events.jsonl` stream (`DET-05`..`DET-12`).
  *
  * Permanently guards Conductor's own RSI invariants:
  *   - DET-05 (`shell_prompt_injection`): `/bin/sh: ... command not found` inside `sa-worker` summaries
@@ -735,16 +735,35 @@ function parseFailoverNoteParticipants(note = '') {
  *   - DET-08 (`readonly_wakeup_escalation`): read-only thread async wakeup trying to dispatch `--mode build`
  *   - DET-09 (`failover_violation_or_swap`): `worker.failover` with swapped `agentId` matching failed agent in `failoverNote`, or failing over into an excluded vendor
  *   - DET-10 (`incomplete_scheduler_telemetry`): `job.alive_extended` missing `pillKey`/`agentId`, or `step.dispatched` / cursor recording `agentId: "sa-worker"`
+ *   - DET-11 (`unclosed_turn_or_queued_stall_kill`): `turn.started` left unclosed before a subsequent new turn (missing `turn.completed`/`turn.cancelled`/`turn.failed`/`turn.interrupted`), or `job.stalled` killing a queued `step.serialized` waiter
+ *   - DET-12 (`shadow_mode_blocking_attention_or_unisolated_build`): `shadow` supervision emitting blocking `attention.asked` (`supervisionBreaker: true`), or parallel `--mode build` worker dispatched without `worktree.isolated`
  */
 export function auditThreadEvents(events = [], options = {}) {
   const list = Array.isArray(events) ? events : []
   const findings = []
   const turnStartSeen = new Map()
+  const turnStartInfo = new Map() // turnId -> { seq, mode, closed }
   const runtimeSigSeen = new Set()
   const turnUserText = new Map()
   const turnExcludedVendors = new Map()
   const pillExcludedVendors = new Map()
+  const serializedQueues = new Map() // `${turnId}|${pillKey}` -> { seq, file, predecessors: Set<string> }
+  const settledPills = new Set() // `${turnId}|${pillKey}`
+  const isolatedPills = new Set() // `${turnId}|${pillKey}`
+  const buildDispatchesByBatch = new Map() // `${turnId}|${step}` -> [{ seq, turnId, pillKey, commandPreview }]
+  let lastShadowSupervision = null // { seq, turnId }
   let threadIsReadOnly = false
+
+  const TURN_TERMINAL_EVENTS = new Set([
+    'turn.completed',
+    'turn.cancelled',
+    'turn.failed',
+    'turn.interrupted',
+    'turn.finished',
+    'attention.asked'
+  ])
+  const SCRATCH_OR_EXT_WT_RE =
+    /(?:只读|不改仓库|不修改仓库|禁止修改仓库|仅写[^\n]{0,16}scratch|只写[^\n]{0,16}scratch|\/tmp\/[^\s"'`]+|worktree\s+add\b)/i
 
   const recordExclusions = (turnId, pillKey, vendors) => {
     if (!vendors || vendors.size === 0) return
@@ -770,9 +789,28 @@ export function auditThreadEvents(events = [], options = {}) {
 
     if (type === 'turn.started') {
       const uText = String(payload.userText || '')
+      const modeStr = String(payload.mode || 'unknown')
       if (turnId && uText && !turnUserText.has(turnId)) turnUserText.set(turnId, uText)
-      if (payload.mode === 'new' && READONLY_THREAD_RE.test(uText)) {
+      if (modeStr === 'new' && READONLY_THREAD_RE.test(uText)) {
         threadIsReadOnly = true
+      }
+      // DET-11: When a brand-new user turn starts (`mode === 'new'`), any prior `mode === 'new'` turn
+      // that never emitted a terminal event (`turn.completed` / `turn.cancelled` / `turn.failed` /
+      // `turn.interrupted` / `attention.asked`) is an unclosed turn.
+      if (modeStr === 'new' && turnId) {
+        for (const [prevTid, info] of turnStartInfo.entries()) {
+          if (prevTid !== turnId && !info.closed && info.mode === 'new' && !info.flaggedUnclosed) {
+            info.flaggedUnclosed = true
+            findings.push({
+              ruleId: 'DET-11',
+              code: 'unclosed_turn_or_queued_stall_kill',
+              severity: 'medium',
+              seq: info.seq,
+              turnId: prevTid,
+              message: `Turn ${prevTid} started (seq=${info.seq}) without emitting any terminal event (turn.completed/turn.cancelled/turn.failed/turn.interrupted) before next turn ${turnId}.`
+            })
+          }
+        }
       }
       if (turnId) {
         const prev = turnStartSeen.get(turnId)
@@ -783,11 +821,68 @@ export function auditThreadEvents(events = [], options = {}) {
             severity: 'medium',
             seq,
             turnId,
-            message: `Duplicate turn.started for turn ${turnId} (${prev} followed by ${payload.mode || 'unknown'}).`
+            message: `Duplicate turn.started for turn ${turnId} (${prev} followed by ${modeStr}).`
           })
         } else {
-          turnStartSeen.set(turnId, String(payload.mode || 'unknown'))
+          turnStartSeen.set(turnId, modeStr)
+          turnStartInfo.set(turnId, { seq, mode: modeStr, closed: false, flaggedUnclosed: false })
         }
+      }
+    }
+
+    if (TURN_TERMINAL_EVENTS.has(type) && turnId && turnStartInfo.has(turnId)) {
+      turnStartInfo.get(turnId).closed = true
+    }
+
+    if (type === 'step.serialized' && Array.isArray(payload.pillKeys) && payload.pillKeys.length >= 2) {
+      const pks = payload.pillKeys.map((k) => String(k || '').trim()).filter(Boolean)
+      for (let qi = 1; qi < pks.length; qi += 1) {
+        const waiterKey = `${turnId}|${pks[qi]}`
+        const preds = new Set(pks.slice(0, qi).map((pk) => `${turnId}|${pk}`))
+        serializedQueues.set(waiterKey, { seq, file: String(payload.file || ''), predecessors: preds })
+      }
+    }
+
+    if (type === 'worktree.isolated' && payload.pillKey) {
+      isolatedPills.add(`${turnId}|${String(payload.pillKey).trim()}`)
+    }
+
+    if (type === 'judge.supervision') {
+      if (String(payload.mode || '').toLowerCase() === 'shadow') {
+        lastShadowSupervision = { seq, turnId }
+      } else {
+        lastShadowSupervision = null
+      }
+    }
+
+    if (type === 'attention.asked' && payload.supervisionBreaker === true) {
+      if (lastShadowSupervision && (!turnId || !lastShadowSupervision.turnId || lastShadowSupervision.turnId === turnId || Math.abs(Number(seq || 0) - Number(lastShadowSupervision.seq || 0)) <= 2)) {
+        findings.push({
+          ruleId: 'DET-12',
+          code: 'shadow_mode_blocking_attention_or_unisolated_build',
+          severity: 'high',
+          seq,
+          turnId,
+          message: `Shadow-mode judge.supervision (seq=${lastShadowSupervision.seq}) emitted a blocking attention.asked (supervisionBreaker=true).`
+        })
+      }
+    }
+
+    if (type === 'job.stalled') {
+      const pk = String(payload.pillKey || '').trim()
+      const qKey = `${turnId}|${pk}`
+      const queuedMeta = serializedQueues.get(qKey)
+      const hasUnsettledPredecessor =
+        queuedMeta && [...queuedMeta.predecessors].some((predKey) => !settledPills.has(predKey))
+      if (payload.waitingLock === true || payload.phase === 'queued' || hasUnsettledPredecessor) {
+        findings.push({
+          ruleId: 'DET-11',
+          code: 'unclosed_turn_or_queued_stall_kill',
+          severity: 'high',
+          seq,
+          turnId,
+          message: `job.stalled killed queued/serialized worker "${pk || payload.jobId || 'unknown'}" while waiting for lock${queuedMeta?.file ? ` (${queuedMeta.file})` : ''}.`
+        })
       }
     }
 
@@ -807,17 +902,22 @@ export function auditThreadEvents(events = [], options = {}) {
       }
     }
 
-    if (type === 'step.completed' || type === 'step.cancelled' || type === 'step.failed') {
-      const summary = String(payload.summary || '')
-      if (payload.role === 'worker' && SHELL_PROMPT_INJECTION_RE.test(summary)) {
-        findings.push({
-          ruleId: 'DET-05',
-          code: 'shell_prompt_injection',
-          severity: 'high',
-          seq,
-          turnId,
-          message: `Shell command substitution leaked into worker prompt (${summary.match(SHELL_PROMPT_INJECTION_RE)?.[0] || 'command not found'}).`
-        })
+    if (type === 'step.completed' || type === 'step.cancelled' || type === 'step.failed' || type === 'job.superseded') {
+      if (payload.pillKey) {
+        settledPills.add(`${turnId}|${String(payload.pillKey).trim()}`)
+      }
+      if (type !== 'job.superseded') {
+        const summary = String(payload.summary || '')
+        if (payload.role === 'worker' && SHELL_PROMPT_INJECTION_RE.test(summary)) {
+          findings.push({
+            ruleId: 'DET-05',
+            code: 'shell_prompt_injection',
+            severity: 'high',
+            seq,
+            turnId,
+            message: `Shell command substitution leaked into worker prompt (${summary.match(SHELL_PROMPT_INJECTION_RE)?.[0] || 'command not found'}).`
+          })
+        }
       }
     }
 
@@ -873,6 +973,21 @@ export function auditThreadEvents(events = [], options = {}) {
           seq,
           turnId,
           message: `step.dispatched (${payload.pillKey || 'step'}) recorded generic agentId "sa-worker" instead of resolved worker agentId.`
+        })
+      }
+      if (
+        type === 'step.dispatched' &&
+        String(payload.role || '').toLowerCase() === 'worker' &&
+        /--mode\s+build\b/i.test(cmdStr) &&
+        !SCRATCH_OR_EXT_WT_RE.test(cmdStr)
+      ) {
+        const batchKey = `${turnId}|${payload.step ?? 1}`
+        if (!buildDispatchesByBatch.has(batchKey)) buildDispatchesByBatch.set(batchKey, [])
+        buildDispatchesByBatch.get(batchKey).push({
+          seq,
+          turnId,
+          pillKey: String(payload.pillKey || '').trim(),
+          commandPreview: cmdStr
         })
       }
     }
@@ -1013,6 +1128,25 @@ export function auditThreadEvents(events = [], options = {}) {
         turnId: String(job.turnId || ''),
         message: `scheduler-cursor activeJobs entry (${job.jobId || job.pillKey || 'job'}) recorded generic agentId "sa-worker".`
       })
+    }
+  }
+
+  // DET-12: Parallel `--mode build` workers in the same batch must ALL be isolated via `worktree.isolated`
+  for (const entries of buildDispatchesByBatch.values()) {
+    if (entries.length < 2) continue
+    for (const entry of entries) {
+      if (!entry.pillKey) continue
+      const isoKey = `${entry.turnId}|${entry.pillKey}`
+      if (!isolatedPills.has(isoKey)) {
+        findings.push({
+          ruleId: 'DET-12',
+          code: 'shadow_mode_blocking_attention_or_unisolated_build',
+          severity: 'high',
+          seq: entry.seq,
+          turnId: entry.turnId,
+          message: `Parallel --mode build worker "${entry.pillKey}" ran without worktree.isolated (risk of dirtying main worktree).`
+        })
+      }
     }
   }
 

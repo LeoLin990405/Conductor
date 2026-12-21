@@ -10,6 +10,10 @@
  *   sa-mem propose --title "<title>" --body "<body>" [--type decision]
  *     (validates via `memfw add --dry-run` and stages into `$SA_MEMORY_FILE` for human review;
  *      autonomous agents NEVER write directly to the persistent vault without human confirmation.)
+ *   sa-mem board-put --thread <id> --kind <kind> --key <key> --summary "<text>" [--detail "<text>"] [--paths p1,p2] [--commit <sha>] [--author <name>]
+ *   sa-mem board-list [--thread <id>] [--head <sha>] [--kind <kind>] [--json]
+ *   sa-mem board-brief [--thread <id>] [--role <role>] [--paths p1,p2] [--head <sha>] [--max-chars 2800] [--write]
+ *   sa-mem board-claim --paths p1,p2 [--thread <id>] [--key <key>] [--author <name>] [--release]
  */
 
 import fs from 'node:fs'
@@ -19,14 +23,46 @@ import {
   addMemfwMemory,
   appendStagedMemoryProposal,
   auditMemfwPrivacy,
+  compileBlackboardBrief,
   getMemfwHandoff,
   listMemfwConversations,
+  readSessionBlackboard,
   recallHydratedMemories,
-  showMemfwMemory
+  showMemfwMemory,
+  upsertBlackboardEntry,
+  writeBlackboardBriefFile
 } from '../worker/knowledge/index.mjs'
 
 function parseFlags(args) {
-  const out = { pos: [], n: 4, limit: 8, project: '', title: '', body: '', type: 'decision', privacy: '', reason: '', vault: process.env.SA_MEMFW_VAULT || DEFAULT_MEMFW_VAULT }
+  const out = {
+    pos: [],
+    n: 4,
+    limit: 8,
+    project: '',
+    title: '',
+    body: '',
+    type: 'decision',
+    privacy: '',
+    reason: '',
+    vault: process.env.SA_MEMFW_VAULT || DEFAULT_MEMFW_VAULT,
+    thread: process.env.SA_THREAD_ID || 'default',
+    kind: '',
+    key: '',
+    summary: '',
+    detail: '',
+    author: process.env.SA_WORKER_ID || 'worker',
+    commit: '',
+    head: '',
+    paths: [],
+    status: '',
+    role: '',
+    maxChars: 2800,
+    baseDir: process.env.SA_BLACKBOARD_DIR || '',
+    scratchDir: '',
+    write: false,
+    release: false,
+    json: false
+  }
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i]
     if (a === '--') {
@@ -46,6 +82,27 @@ function parseFlags(args) {
     else if (a === '--privacy') out.privacy = args[++i] || ''
     else if (a === '--reason') out.reason = args[++i] || ''
     else if (a === '-r' || a === '--vault') out.vault = args[++i] || out.vault
+    else if (a === '--thread') out.thread = args[++i] || out.thread
+    else if (a === '--kind') out.kind = args[++i] || ''
+    else if (a === '--key') out.key = args[++i] || ''
+    else if (a === '--summary') out.summary = args[++i] || ''
+    else if (a === '--detail') out.detail = args[++i] || ''
+    else if (a === '--author') out.author = args[++i] || out.author
+    else if (a === '--commit') out.commit = args[++i] || ''
+    else if (a === '--head') out.head = args[++i] || ''
+    else if (a === '--paths' || a === '--path') {
+      const raw = String(args[++i] || '')
+      out.paths.push(...raw.split(',').map((s) => s.trim()).filter(Boolean))
+    } else if (a === '--status') out.status = args[++i] || ''
+    else if (a === '--role') out.role = args[++i] || ''
+    else if (a === '--max-chars') {
+      const v = Number(args[++i])
+      if (Number.isFinite(v) && v > 0) out.maxChars = Math.floor(v)
+    } else if (a === '--base-dir') out.baseDir = args[++i] || ''
+    else if (a === '--scratch-dir') out.scratchDir = args[++i] || ''
+    else if (a === '--write') out.write = true
+    else if (a === '--release') out.release = true
+    else if (a === '--json') out.json = true
     else out.pos.push(a)
   }
   return out
@@ -57,7 +114,9 @@ async function main() {
   const opts = parseFlags(argv.slice(1))
 
   if (!sub || sub === '-h' || sub === '--help') {
-    console.log('Usage: sa-mem search "<query>" [-n 4] | show <id> | conversations [--project <name>] | handoff <session_id> | propose --title "<t>" --body "<b>"')
+    console.log(
+      'Usage: sa-mem search "<query>" [-n 4] | show <id> | conversations [--project <name>] | handoff <session_id> | propose --title "<t>" --body "<b>" | board-put | board-list | board-brief | board-claim'
+    )
     process.exit(0)
   }
 
@@ -161,6 +220,123 @@ async function main() {
       })
     }
     console.log(`[sa-mem] 已通过 dry-run 校验并暂存候选提案：「${title}」（本轮回复结束将弹出实时记忆确认卡供用户勾选确认入库）。`)
+    return
+  }
+
+  if (sub === 'board-put') {
+    const key = (opts.key || opts.title || opts.pos[0] || '').trim()
+    if (!key) {
+      console.error('[sa-mem] error: board-put requires --key <key>')
+      process.exit(2)
+    }
+    const summary = (opts.summary || opts.pos.slice(1).join(' ') || opts.title || key).trim()
+    const detail = (opts.detail || opts.body || '').trim()
+    const res = upsertBlackboardEntry(
+      opts.thread,
+      {
+        kind: opts.kind || 'finding',
+        key,
+        summary,
+        detail,
+        author: opts.author,
+        commitSha: opts.commit || opts.head || '',
+        paths: opts.paths,
+        status: opts.status || 'active'
+      },
+      { baseDir: opts.baseDir || undefined }
+    )
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2))
+    } else {
+      console.log(`[sa-mem] board-put ok: [${res.entry.kind}] ${res.entry.key} (${res.totalCount} entries)`)
+    }
+    return
+  }
+
+  if (sub === 'board-list') {
+    const currentHead = opts.head || opts.commit || ''
+    const board = readSessionBlackboard(opts.thread, {
+      baseDir: opts.baseDir || undefined,
+      currentHead
+    })
+    const kindFilter = String(opts.kind || '').trim().toLowerCase()
+    const entries = kindFilter ? board.entries.filter((e) => e.kind === kindFilter) : board.entries
+    if (opts.json) {
+      console.log(JSON.stringify({ ...board, entries }, null, 2))
+      return
+    }
+    if (entries.length === 0) {
+      console.log('共享会话黑板当前为空。')
+      return
+    }
+    for (const e of entries) {
+      const p = e.paths.length > 0 ? ` [${e.paths.join(',')}]` : ''
+      console.log(`[${e.status}][${e.kind}] ${e.key}${p}\t(${e.author})\t${e.summary}`)
+    }
+    return
+  }
+
+  if (sub === 'board-brief') {
+    const currentHead = opts.head || opts.commit || ''
+    const brief = compileBlackboardBrief({
+      threadId: opts.thread,
+      baseDir: opts.baseDir || undefined,
+      role: opts.role,
+      targetPaths: opts.paths,
+      currentHead,
+      maxChars: opts.maxChars
+    })
+    let briefFilePath = null
+    if (opts.write || opts.scratchDir) {
+      briefFilePath = writeBlackboardBriefFile(opts.thread, brief.text, {
+        scratchDir: opts.scratchDir || process.env.SA_SCRATCH_DIR || '',
+        baseDir: opts.baseDir || undefined
+      })
+    }
+    if (opts.json) {
+      console.log(JSON.stringify({ ...brief, briefFilePath }, null, 2))
+      return
+    }
+    if (!brief.text) {
+      console.log('共享会话黑板当前为空。')
+    } else {
+      console.log(brief.text)
+    }
+    return
+  }
+
+  if (sub === 'board-claim') {
+    const claimedPaths = [...opts.paths, ...opts.pos].map((s) => String(s || '').trim()).filter(Boolean)
+    const key = (opts.key || claimedPaths[0] || '').trim()
+    if (!key) {
+      console.error('[sa-mem] error: board-claim requires --paths <p1,p2> or --key <key>')
+      process.exit(2)
+    }
+    const status = opts.release ? 'resolved' : opts.status || 'active'
+    const summary =
+      opts.summary ||
+      (status === 'resolved'
+        ? `Released write lock on ${claimedPaths.join(', ') || key}`
+        : `Claimed write lock on ${claimedPaths.join(', ') || key}`)
+    const res = upsertBlackboardEntry(
+      opts.thread,
+      {
+        kind: 'claim_lock',
+        key,
+        summary,
+        detail: opts.detail || opts.body || '',
+        author: opts.author,
+        commitSha: opts.commit || opts.head || '',
+        paths: claimedPaths.length > 0 ? claimedPaths : [key],
+        status
+      },
+      { baseDir: opts.baseDir || undefined }
+    )
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2))
+    } else {
+      console.log(`[sa-mem] board-claim ${status}: ${res.entry.key} (${res.entry.paths.join(', ')})`)
+    }
     return
   }
 

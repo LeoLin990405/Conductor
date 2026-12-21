@@ -36,7 +36,8 @@ import {
   recordVendorCooldown,
   resolveEffectiveModelLabel,
   resolveWorkerExecutionProfile,
-  runHeadlessWorker
+  runHeadlessWorker,
+  stripAnsi
 } from '../worker/runtime/index.mjs'
 
 function parseArgs(argv) {
@@ -290,6 +291,33 @@ async function main() {
     prompt = `${prompt}\n\n[注意：当前任务已由宿主配置 --output-file，请直接把完整最终正文输出到标准回复中，无需在 plan 模式下尝试写文件，宿主会在你完成后自动原子落盘到目标 scratch 文件。]`
   }
 
+  if (String(opts.role || '').trim().toLowerCase() === 'review') {
+    prompt = `${prompt}\n\n[评审裁决要求：请在报告末尾单独一行明确给出最终结论，且仅使用 VERDICT: APPROVE、VERDICT: CHANGES_REQUESTED 或 VERDICT: REJECT 之一。]`
+  }
+
+  const blackboardBriefFile = process.env.SA_BLACKBOARD_BRIEF_FILE
+  if (blackboardBriefFile && fs.existsSync(blackboardBriefFile)) {
+    try {
+      if (fs.statSync(blackboardBriefFile).isFile()) {
+        const bbText = fs.readFileSync(blackboardBriefFile, 'utf8').trim()
+        if (bbText) {
+          prompt = `${prompt}\n\n---\n### 共享会话黑板（按需参考，只读/增量写回）\n${bbText.slice(0, 3200)}`
+        }
+      }
+    } catch {
+      // ignore unreadable blackboard brief
+    }
+  }
+
+  try {
+    const aociPath = opts.cwd ? path.join(opts.cwd, 'aoci.txt') : ''
+    if (aociPath && fs.existsSync(aociPath) && fs.statSync(aociPath).isFile()) {
+      prompt = `${prompt}\n\n[仓库索引提示：当前工作目录存在 aoci.txt / aoci.code.txt，盲目扫仓前请优先只读查阅其中模块与符号摘要。]\n[严禁在并行 worktree 中修改、覆盖或重新生成任何 aoci.*.txt 文件。]`
+    }
+  } catch {
+    // ignore aoci probe errors
+  }
+
   if (opts.withMemory) {
     const savedCtx = policy?.roleProfiles?.[String(opts.role || '').toLowerCase()]?.context || 'auto'
     const ctxKey = (opts.context && opts.context !== 'auto' ? opts.context : savedCtx) || 'auto'
@@ -365,6 +393,20 @@ function emitWorkerMeta(line) {
       // ignore side-channel write errors
     }
   }
+}
+
+function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error') {
+  const lines = stripAnsi(String(rawErr || ''))
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^\[sa-worker(?:\]|:)/i.test(l))
+  const quotaHit = [...lines].reverse().find((l) => isQuotaExhaustionError(l))
+  const joined = quotaHit || lines.slice(-3).join(' | ')
+  const picked = joined
+    .replace(/\[sa-worker(?:\]|:)[^\n]*/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return (picked || fallback).slice(0, maxLen)
 }
 
   const activeCooldowns = readActiveVendorCooldowns()
@@ -449,7 +491,7 @@ function emitWorkerMeta(line) {
         context: profile.context,
         timeoutMs,
         slidingTimeout: true,
-        maxTimeoutMs: Math.min(7200_000, Math.max(timeoutMs * 2, 3600_000)),
+        maxTimeoutMs: Math.min(7200_000, Math.max(timeoutMs * 2, 4800_000)),
         // Parent runFreehandBash owns the OS CPU+file activity watchdog; keep headless-runner's stdout idle guard generous
         // while still honoring an explicit `--idle-timeout` override.
         idleTimeoutMs: opts.idleTimeoutSec !== null
@@ -489,12 +531,13 @@ function emitWorkerMeta(line) {
     if (!agent || result?.ok || result?.cancelled) return false
     const errText = String(result?.error || '').trim()
     const outTail = String(result?.output || '').slice(-400)
-    const combined = errText || outTail
+    const combined = [errText, outTail].filter(Boolean).join('\n')
     if (!isQuotaExhaustionError(combined)) return false
+    const quotaSource = isQuotaExhaustionError(errText) ? errText : combined
     const entry = recordVendorCooldown({
       vendor: agent.vendor,
       agentId: agent.id,
-      reason: (errText || outTail).replace(/\s+/g, ' ').trim().slice(0, 220)
+      reason: formatCleanErrorSummary(quotaSource, 220, 'quota exhausted')
     })
     if (entry) {
       const mins = Math.max(1, Math.round((entry.expiresAt - entry.recordedAt) / 60000))
@@ -536,7 +579,7 @@ function emitWorkerMeta(line) {
     for (const tok of normalizeExcludeVendorTokens([alt.vendor, alt.id])) {
       triedVendors.add(tok)
     }
-    const cleanReason = String(res.error || 'failed').replace(/\s+/g, ' ').trim().slice(0, 110)
+    const cleanReason = formatCleanErrorSummary(res.error, 110, 'failed')
     emitWorkerMeta(
       `[sa-worker] failover: ${lastAgent.id} failed (${cleanReason}) -> ${alt.id} (${alt.label})`
     )
@@ -621,7 +664,7 @@ function emitWorkerMeta(line) {
     process.exit(0)
   }
   if (res.output) process.stdout.write(`${String(res.output).trim()}\n`)
-  emitWorkerMeta(`[sa-worker] failed: ${res.error || 'unknown error'}`)
+  emitWorkerMeta(`[sa-worker] failed: ${formatCleanErrorSummary(res.error, 240, 'unknown error')}`)
   process.exit(1)
 }
 

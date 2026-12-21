@@ -4,12 +4,12 @@
 
 **面向 [Orca Desktop](https://github.com/stablyai/orca) 的事件驱动、验证工程化 Super-Agent 插件套件**
 
-零运行时 npm 依赖 · 纯 Node.js ESM · 4 个原生 Orca 插件 · Jev 成本-效果前沿 `model@effort` 预算路由 · 四层独立验证工程（`sa-verify`） · Sigma 延迟记忆门控 · MoL 跨模型隐藏交接摘要 · HCP 仓库声明式 `.conductor/harness.json` · `memfw` 实时记忆闭环。
+零运行时 npm 依赖 · 纯 Node.js ESM · 4 个原生 Orca 插件 · AlphaCN 风格发送前提示词补全与确认后全程自动推进 · 实时运行日志与轨迹流 · 跨 Worktree 共享会话黑板与 AOCI/CodeGraph 适配 · Jev 成本-效果前沿 `model@effort` 预算路由 · 四层独立验证工程（`sa-verify` + `DET-01..12`） · Sigma 延迟记忆门控 · `memfw` 实时记忆闭环。
 
 [**English**](README.md) · **简体中文**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.8.0"><img src="https://img.shields.io/badge/release-v10.8.0-2563EB?style=flat-square" alt="v10.8.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v11.0.0"><img src="https://img.shields.io/badge/release-v11.0.0-2563EB?style=flat-square" alt="v11.0.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -27,7 +27,9 @@
         │
         ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Super-Agent 主管（事件驱动异步唤醒 · 零忙轮询 · 熔断保护）             │
+│  Super-Agent 主管（事件驱动异步唤醒 · 入口确认后自动推进）              │
+│   ├─ Prompt Refiner（v11.0）──► 发送前提示词补全卡 + 零预设个人偏好     │
+│   ├─ 共享会话黑板 + AOCI/CodeGraph（v11.0）──► L2/L1/L0 分级上下文注入  │
 │   ├─ Sigma 延迟记忆门控 ──► skip（新鲜短轮）/ fast（线索）/ deep+SAG   │
 │   │                          └─ 首次触发上下文压缩后自动升档深召回      │
 │   ├─ HCP 三层 Harness ──► global → .conductor/harness.json → local     │
@@ -47,7 +49,7 @@
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  独立四层验证工程（bin/sa-verify，v10.3）                               │
 │   L1 范围与测试防篡改守卫        L2 隔离确定性预言机（自动隔离 PYTHONPATH）│
-│   L3 红绿差分证明（Red-Green）   L4 轨迹确定性审计（DET-01..10）        │
+│   L3 红绿差分证明（Red-Green）   L4 轨迹确定性审计（DET-01..12）        │
 │   └─ 输出带 receiptSha256 的防篡改验证回执                              │
 └─────────────────────────────────────────────────────────────────────────┘
                 │
@@ -61,22 +63,22 @@
 
 | 插件标识 | 路径 | 职责 |
 |---|---|---|
-| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent 编排主管**：事件驱动异步唤醒、Freehand 任务拆解与 `/` 命令、Jev `model@effort` 智能预算路由、Sigma 延迟记忆门控、MoL 跨模型隐藏交接、HCP `.conductor/harness.json`、四层独立验证工程（`sa-verify` + `DET-01..10`）、Worker Live Computer（结构化轨迹 + 改动文件流 + 一键 Diff）、`memfw` 实时记忆确认卡、冷仓 Skill Hub、多厂商静默 CLI 派发（`sa-worker`）、可配置 SSH/Ego-lite 机队调度（`sa-fleet`）与自动调度器。 |
+| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent 编排主管**：事件驱动异步唤醒（支持入口确认后全程自动推进与收官完整清单）、AlphaCN 风格发送前提示词补全卡与零预设个人工程画像、跨 Worktree 共享会话黑板与只读 AOCI/CodeGraph 适配、Freehand 任务拆解与 `/` 命令、Jev `model@effort` 智能预算路由、Sigma 延迟记忆门控、MoL 跨模型隐藏交接、HCP `.conductor/harness.json`、四层独立验证工程（`sa-verify` + `DET-01..12`）、实时 Worker Live Computer（2s 实时日志流 + 结构化工具轨迹 + 改动文件流 + 一键 Diff）、`memfw` 实时记忆确认卡、冷仓 Skill Hub、多厂商静默 CLI 派发（`sa-worker`）、可配置 SSH/Ego-lite 机队调度（`sa-fleet`）与自动调度器。 |
 | `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent 工具箱**：安全 CLI 自动升级（忙会话保护）、记忆与项目中心检索、候选记忆审核，以及 Ego-lite / CrossDesk 跨机浏览器调度。 |
 | `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar 状态栏**：在 Orca 状态栏实时展示多厂商额度遥测（由零外部依赖的 [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py) 驱动）。 |
 | `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **工作区视图**：原生左侧边栏一键专注视图（经 `project.setHidden` 隐藏而不打断运行中的 Agent）、可折叠色标项目分组、活跃 Agent 与 git-dirty 过滤、Worktree 快捷跳转与空闲自动整理。 |
 
 ---
 
-## 核心能力（`v10.3` → `v10.8`）
+## 核心能力（`v10.3` → `v11.0`）
 
-### 1. 四层独立验证工程（`v10.3`）
+### 1. 四层独立验证工程（`v10.3` → `v11.0`）
 通过 [`worker/verification/`](extensions/orca-plugin/worker/verification) 与可执行 CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify) 彻底解耦“实现者”与“验证者”，输出带 `receiptSha256` 的防篡改回执：
 
 - **L1 范围与测试防篡改守卫**（[`contract.mjs`](extensions/orca-plugin/worker/verification/contract.mjs)）：校验 `allowedPaths` / `protectedPaths`，拦截新增 `skip` / `xfail` / `.only` / `assert True` 与删断言行为，同时区分并放行合法移除旧 `@pytest.mark.xfail`。
 - **L2 隔离确定性预言机**（[`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)）：在独立临时 `HOME` / `TMPDIR` 沙箱内运行冻结验收命令，清除 `MEMFW_HOME` / `SA_MEMFW_VAULT` 保护真实记忆库，并自动将当前 worktree 的 `src/` 与 `packages/*/src` 前置到 `PYTHONPATH`，杜绝可编辑 venv 跨 worktree 污染。
 - **L3 红绿差分证明（Red-Green）**（[`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)）：在临时 detached worktree 检出 `baseRef`，仅覆盖改动测试文件验证旧代码必 **红（FAIL）**、新代码必 **绿（PASS）**，杜绝空心恒绿测试。
-- **L4 轨迹确定性审计（`DET-01..10`）**（[`eval-regression.mjs`](extensions/orca-plugin/worker/decision/eval-regression.mjs)）：自动检测 Shell 提示注入（`DET-05`）、重复事件（`DET-06`）、跨域 UI 技能误召回（`DET-07`）、只读唤醒越权建构（`DET-08`）、故障切换字段错位或越权切入禁用厂商（`DET-09`）与调度器遥测缺字段/`"sa-worker"` 占位 ID（`DET-10`）。
+- **L4 轨迹确定性审计（`DET-01..12`）**（[`eval-regression.mjs`](extensions/orca-plugin/worker/decision/eval-regression.mjs)）：自动检测 Shell 提示注入（`DET-05`）、重复事件（`DET-06`）、跨域 UI 技能误召回（`DET-07`）、只读唤醒越权建构（`DET-08`）、故障切换字段错位或越权切入禁用厂商（`DET-09`）、调度器遥测缺字段（`DET-10`）、未闭合回合或排队等待锁被误判 `job.stalled` 误杀（`DET-11`），以及 `shadow` 观察态误发阻塞确认卡或并行 `--mode build` 未隔离 worktree（`DET-12`）。
 
 ```bash
 extensions/orca-plugin/bin/sa-verify \
@@ -113,6 +115,13 @@ extensions/orca-plugin/bin/sa-verify \
   }
 }
 ```
+
+### 4. 实时日志流、共享会话黑板、AOCI/CodeGraph 与发送前提示词补全（`v11.0`）
+- **实时运行日志与轨迹查看器**（[`RightRail.tsx`](extensions/orca-plugin/editor/src/components/RightRail.tsx)、[`chat-store.mjs`](extensions/orca-plugin/worker/orchestrator/chat-store.mjs)、[`cli-runner.mjs`](extensions/orca-plugin/worker/runtime/cli-runner.mjs)）：在 `runHeadlessWorker` 内做流式行合并彻底消除 `zcode`/`pi-jsonl` 单字刷屏，统一 `tool.updated` 工具轨迹（`⚡ Bash` / `📖 Read` / `✏️ Edit` / `🔌 MCP`）；前端每 2 秒拉取最新 120KB 实时日志与实时轨迹，提供 `实时运行中 · LIVE` 状态条、自动滚底开关与向上滚动自动暂停/「回到底部」悬浮按钮，且失败/超时必定落盘 `step-*.log`。
+- **跨 Worktree 共享会话黑板**（[`session-blackboard.mjs`](extensions/orca-plugin/worker/knowledge/session-blackboard.mjs)、[`bin/sa-mem`](extensions/orca-plugin/bin/sa-mem)）：与永久 `memfw` 严格隔离的原子私有会话存储（`0600`），支持 commit 级陈旧检测、`claim_lock` 写路径声明、完成/故障切换 `finding` 共享，以及固定顺序 L2/L1/L0 分级简报经 `SA_BLACKBOARD_BRIEF_FILE` 注入并行 Worker。
+- **零耦合只读 AOCI-CODE + CodeGraph 适配器**（[`aoci-adapter.mjs`](extensions/orca-plugin/worker/knowledge/aoci-adapter.mjs)）：只读探测仓库内可选 `aoci.txt` / `aoci.code.txt` 与 `.codegraph/`，按目标路径注入相关 FRAS 摘要并严禁在并行 worktree 中修改 `aoci.*.txt`。
+- **AlphaCN 风格发送前提示词补全、全程自动推进与收官完整清单**（[`prompt-refiner.mjs`](extensions/orca-plugin/worker/knowledge/prompt-refiner.mjs)、[`PromptRefinerCard.tsx`](extensions/orca-plugin/editor/src/components/PromptRefinerCard.tsx)）：零预设个人工程画像（`~/.conductor/personal-profile.json`），支持前端零延迟勾选/增删维度与一句话微调重写；入口点击「确认并自动推进」（`entryConfirmed: true`）后跳过中途逐个 Worker 弹窗（仅拦截破坏性操作与 enforce 防护），并在本轮最后一个后台任务收官时注入 `[End-of-Run Full Manifest]` 输出一份完整的结构化交付账本。
+- **12+ 项实跑故障彻底修复**：消除 `same_scratch_file` 误串行与排队等锁误杀 `job.stalled`、隔离并行 `--role research --mode build` worktree、支持中文限额报错与重置时间冷却（`[1308]` / `parseQuotaResetMs`）、修复 `async_wakeup` 汇报核实误判（读取 8KB 落盘产物）、升级中英文 `reviewVerdict` 解析、修复双键重启恢复重复标记、放行 `$SA_SCRATCH_DIR` 只读检索，并根治 `shadow` 语义监督误熔断。
 
 ---
 

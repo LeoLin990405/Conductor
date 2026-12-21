@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Tabs } from 'radix-ui'
 import {
   Activity,
+  ArrowDown,
   ArrowRight,
   BookOpen,
   CheckCircle2,
@@ -27,7 +28,7 @@ import {
 } from 'lucide-react'
 import { callWorker, copyTextToClipboard, formatElapsed, formatResetShort } from '../../../ui-shared/ipc'
 import { AgentBadge, VendorIcon } from '../../../ui-shared/VendorIcon'
-import { LogSearchMatch, StepDetailData, SupervisorSnapshot, ThreadJob } from '../lib/types'
+import { LivePillPatch, LogSearchMatch, StepDetailData, SupervisorSnapshot, ThreadJob } from '../lib/types'
 import { modelDisplayName, parseModelIdentity } from '../lib/model'
 
 export type RailTab = 'tasks' | 'quota' | 'roles' | 'fleet'
@@ -42,6 +43,7 @@ interface RightRailProps {
   inspectorTab: 'trace' | 'files' | 'raw'
   onInspectorTabChange: (t: 'trace' | 'files' | 'raw') => void
   stepDetails: Record<string, { loading: boolean; data: StepDetailData | null; error: string | null }>
+  livePills?: Record<string, LivePillPatch>
   onLoadStepDetail: (params: { msgId?: string | null; pillKey?: string | null; jobId?: string | null; force?: boolean }) => void
   onExtendJob: (jobId: string, sec: number) => void
   onCancelJob: (jobId: string) => void
@@ -74,6 +76,7 @@ function TasksPanel({
   inspectorTab,
   onInspectorTabChange,
   stepDetails,
+  livePills,
   onLoadStepDetail,
   onExtendJob,
   onCancelJob,
@@ -88,6 +91,7 @@ function TasksPanel({
   | 'inspectorTab'
   | 'onInspectorTabChange'
   | 'stepDetails'
+  | 'livePills'
   | 'onLoadStepDetail'
   | 'onExtendJob'
   | 'onCancelJob'
@@ -100,6 +104,11 @@ function TasksPanel({
   const [searchingLogs, setSearchingLogs] = useState(false)
   const [logSearchRes, setLogSearchRes] = useState<{ query: string; matches: LogSearchMatch[]; scannedSteps: number } | null>(null)
   const [rawLineFilter, setRawLineFilter] = useState('')
+  const [autoFollow, setAutoFollow] = useState(true)
+  const logPreRef = useRef<HTMLPreElement | null>(null)
+  const programmaticScrollRef = useRef(false)
+  const prevJobStatusRef = useRef<string | null>(null)
+  const prevProgressTailRef = useRef<string>('')
 
   const jobs = (snap.threadJobs && snap.threadJobs.length > 0 ? snap.threadJobs : snap.activeJobs) || []
   const qNorm = searchQuery.trim().toLowerCase()
@@ -117,9 +126,42 @@ function TasksPanel({
   const selKey = selectedJob ? makeKey(selectedJob) : null
   const detailState = selKey ? stepDetails[selKey] : undefined
   const detail = detailState?.data || null
+  const livePill = selKey ? livePills?.[selKey] : undefined
+  const isSelectedRunning = selectedJob?.status === 'running'
+  const effectiveProgressTail = livePill?.progressTail || selectedJob?.progressTail || ''
+
+  const mergedTraceEvents = useMemo(() => {
+    const fromDetail = Array.isArray(detail?.traceEvents) ? detail!.traceEvents : []
+    const fromLive = Array.isArray(livePill?.traceEvents) ? livePill!.traceEvents : []
+    if (fromLive.length === 0) return fromDetail
+    if (fromDetail.length === 0) return fromLive
+    const base = fromDetail.length >= fromLive.length ? fromDetail : fromLive
+    const extra = fromDetail.length >= fromLive.length ? fromLive : fromDetail
+    const seen = new Set(base.map((e) => `${e.kind || ''}|${e.label || ''}|${e.detail || ''}`))
+    const out = [...base]
+    for (const ev of extra) {
+      const sig = `${ev.kind || ''}|${ev.label || ''}|${ev.detail || ''}`
+      if (!seen.has(sig)) {
+        seen.add(sig)
+        out.push(ev)
+      }
+    }
+    return out
+  }, [detail?.traceEvents, livePill?.traceEvents])
+
+  const fullRawText = detail?.output || detail?.progressTail || livePill?.progressTail || selectedJob?.progressTail || ''
+  const allRawLines = useMemo(() => (fullRawText ? fullRawText.split('\n') : []), [fullRawText])
+  const qf = rawLineFilter.trim().toLowerCase()
+  const shownRawText = useMemo(
+    () => (qf ? allRawLines.filter((l) => l.toLowerCase().includes(qf)).join('\n') : fullRawText),
+    [allRawLines, fullRawText, qf]
+  )
 
   useEffect(() => {
     setRawLineFilter('')
+    setAutoFollow(true)
+    prevProgressTailRef.current = ''
+    prevJobStatusRef.current = selectedJob?.status || null
   }, [selKey])
 
   useEffect(() => {
@@ -132,7 +174,7 @@ function TasksPanel({
     }
   }, [selKey, selectedJob, detailState, onLoadStepDetail])
 
-  // Auto-refresh inspected step detail every 3s while the selected Worker is actively running
+  // Auto-refresh inspected step detail every 2000ms while the selected Worker is actively running
   useEffect(() => {
     if (!selectedJob || selectedJob.status !== 'running') return
     const id = setInterval(() => {
@@ -143,9 +185,67 @@ function TasksPanel({
         jobId: selectedJob.jobId || null,
         force: true
       })
-    }, 3000)
+    }, 2000)
     return () => clearInterval(id)
   }, [selectedJob?.status, selectedJob?.turnId, selectedJob?.pillKey, selectedJob?.jobId, onLoadStepDetail])
+
+  // Refresh immediately when selectedJob.progressTail (or livePill.progressTail) changes while running
+  useEffect(() => {
+    if (!selectedJob || selectedJob.status !== 'running') return
+    if (!effectiveProgressTail || effectiveProgressTail === prevProgressTailRef.current) return
+    prevProgressTailRef.current = effectiveProgressTail
+    onLoadStepDetail({
+      msgId: selectedJob.turnId || null,
+      pillKey: selectedJob.pillKey || null,
+      jobId: selectedJob.jobId || null,
+      force: true
+    })
+  }, [selectedJob?.status, selectedJob?.turnId, selectedJob?.pillKey, selectedJob?.jobId, effectiveProgressTail, onLoadStepDetail])
+
+  // Final force refresh when transitioning from running -> settled so full persisted log replaces live tail
+  useEffect(() => {
+    const prevStatus = prevJobStatusRef.current
+    const nextStatus = selectedJob?.status || null
+    prevJobStatusRef.current = nextStatus
+    if (selectedJob && prevStatus === 'running' && nextStatus && nextStatus !== 'running') {
+      onLoadStepDetail({
+        msgId: selectedJob.turnId || null,
+        pillKey: selectedJob.pillKey || null,
+        jobId: selectedJob.jobId || null,
+        force: true
+      })
+    }
+  }, [selectedJob?.status, selectedJob?.turnId, selectedJob?.pillKey, selectedJob?.jobId, onLoadStepDetail])
+
+  const scrollLogToBottom = () => {
+    const el = logPreRef.current
+    if (!el) return
+    programmaticScrollRef.current = true
+    el.scrollTop = el.scrollHeight
+    requestAnimationFrame(() => {
+      programmaticScrollRef.current = false
+    })
+  }
+
+  useEffect(() => {
+    if (inspectorTab !== 'raw' || !autoFollow) return
+    scrollLogToBottom()
+  }, [shownRawText, autoFollow, inspectorTab, selKey])
+
+  const handleLogScroll = () => {
+    const el = logPreRef.current
+    if (!el) return
+    if (programmaticScrollRef.current) {
+      programmaticScrollRef.current = false
+      return
+    }
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distFromBottom > 28) {
+      if (autoFollow) setAutoFollow(false)
+    } else if (distFromBottom <= 10) {
+      if (!autoFollow) setAutoFollow(true)
+    }
+  }
 
   const runLogSearch = async (overrideScope?: 'thread' | 'all') => {
     const q = searchQuery.trim()
@@ -410,7 +510,7 @@ function TasksPanel({
                   onClick={() => onInspectorTabChange('trace')}
                 >
                   <Activity size={11} />
-                  <span>轨迹 ({detail?.traceEvents?.length ?? selectedJob.traceCount ?? 0})</span>
+                  <span>轨迹 ({mergedTraceEvents.length > 0 ? mergedTraceEvents.length : (detail ? 0 : selectedJob.traceCount ?? 0)})</span>
                 </button>
                 <button
                   type="button"
@@ -431,13 +531,13 @@ function TasksPanel({
               </div>
 
               <div className="fd-row-gap">
-                {detail?.output && (
+                {fullRawText && (
                   <button
                     type="button"
                     className="fd-icon-btn"
                     title="复制完整输出"
                     onClick={async () => {
-                      const ok = await copyTextToClipboard(detail.output)
+                      const ok = await copyTextToClipboard(fullRawText)
                       onToast(ok ? '已复制任务输出' : '复制失败')
                     }}
                   >
@@ -463,23 +563,43 @@ function TasksPanel({
             </div>
           </div>
 
-          <div className="fd-inspector-body">
-            {!detailState || (detailState.loading && !detail) ? (
+          <div className={`fd-inspector-body${inspectorTab === 'raw' ? ' is-raw-mode' : ''}`}>
+            {!detailState || (detailState.loading && !detail && !fullRawText && mergedTraceEvents.length === 0) ? (
               <div className="fd-inspector-empty">正在按需加载任务详情…</div>
-            ) : detailState.error && !detail ? (
+            ) : detailState.error && !detail && !fullRawText && mergedTraceEvents.length === 0 ? (
               <div className="fd-err-banner">详情加载失败：{detailState.error}</div>
             ) : inspectorTab === 'trace' ? (
-              (detail?.traceEvents || []).length > 0 ? (
-                <div className="fd-trace-list mono">
-                  {detail!.traceEvents.map((ev, idx) => (
-                    <div key={idx} className={`fd-trace-row is-${ev.kind || 'meta'}`}>
-                      <span className="fd-trace-kind">{ev.label || ev.kind}</span>
-                      <span className="fd-trace-detail">{ev.detail}</span>
+              mergedTraceEvents.length > 0 ? (
+                <div className="fd-trace-wrap">
+                  <div className="fd-trace-list mono">
+                    {mergedTraceEvents.map((ev, idx) => (
+                      <div key={idx} className={`fd-trace-row is-${ev.kind || 'meta'}`}>
+                        <span className="fd-trace-kind">{ev.label || ev.kind}</span>
+                        <span className="fd-trace-detail">{ev.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {isSelectedRunning && (
+                    <div className="fd-trace-live-footer">
+                      <span className="fd-live-dot tone-ok is-pulse" />
+                      <span>实时更新中…</span>
                     </div>
-                  ))}
+                  )}
                 </div>
               ) : (
-                <div className="fd-inspector-empty">暂无结构化轨迹，可切到「日志」查看完整输出。</div>
+                <div className="fd-trace-wrap">
+                  <div className="fd-inspector-empty">
+                    {isSelectedRunning
+                      ? '正在等待首个工具调用轨迹（Bash / Read / Edit / MCP）…'
+                      : '暂无结构化轨迹，可切到「日志」查看完整输出。'}
+                  </div>
+                  {isSelectedRunning && (
+                    <div className="fd-trace-live-footer">
+                      <span className="fd-live-dot tone-ok is-pulse" />
+                      <span>实时更新中…</span>
+                    </div>
+                  )}
+                </div>
               )
             ) : inspectorTab === 'files' ? (
               (detail?.changedFiles || []).length > 0 ? (
@@ -496,35 +616,53 @@ function TasksPanel({
               )
             ) : (
               <div className="fd-raw-log">
+                {isSelectedRunning && (
+                  <div className="fd-live-log-strip">
+                    <div className="fd-live-log-status">
+                      <span className="fd-live-dot tone-ok is-pulse" />
+                      <span className="fd-live-log-badge">实时运行中 · LIVE</span>
+                      <span className="fd-subtle-meta mono tnum">{allRawLines.length} 行</span>
+                    </div>
+                    <button
+                      type="button"
+                      className={`fd-btn-ghost fd-btn-xs${autoFollow ? ' is-active' : ''}`}
+                      onClick={() => {
+                        const next = !autoFollow
+                        setAutoFollow(next)
+                        if (next) scrollLogToBottom()
+                      }}
+                      title={autoFollow ? '已开启自动滚底（向上滚动会自动暂停）' : '点击开启自动滚底'}
+                    >
+                      <span>自动滚底</span>
+                    </button>
+                  </div>
+                )}
                 {detail?.failoverNote && (
                   <div className="fd-memfw-rh-note">换厂容灾：{detail.failoverNote}</div>
                 )}
                 {detail?.outputFilePath && <div className="fd-log-meta mono">自动落盘：{detail.outputFilePath}</div>}
                 {detail?.logPath && <div className="fd-log-meta mono">日志文件：{detail.logPath}</div>}
+                {detail?.isLiveLog && detail?.metaLogPath && !detail?.logPath && (
+                  <div className="fd-log-meta mono">实时日志：{detail.metaLogPath}</div>
+                )}
                 {detail?.command && <pre className="fd-cmd-pre mono">$ {detail.command}</pre>}
                 {(() => {
-                  const fullText = detail?.output || selectedJob.progressTail || ''
-                  const allLines = fullText ? fullText.split('\n') : []
-                  const qf = rawLineFilter.trim().toLowerCase()
-                  const shownText = qf
-                    ? allLines.filter((l) => l.toLowerCase().includes(qf)).join('\n')
-                    : fullText
-                  const hitCount = qf ? (shownText ? shownText.split('\n').length : 0) : allLines.length
+                  const hitCount = qf ? (shownRawText ? shownRawText.split('\n').length : 0) : allRawLines.length
                   return (
                     <>
-                      {allLines.length > 18 && (
+                      {allRawLines.length > 18 && (
                         <div className="fd-task-search-input-wrap">
                           <Search size={11} className="fd-muted-icon" />
                           <input
                             type="text"
                             className="fd-task-search-input"
-                            placeholder={`筛选本步日志行（共 ${allLines.length} 行）…`}
+                            placeholder={`筛选本步日志行（共 ${allRawLines.length} 行）…`}
                             value={rawLineFilter}
                             onChange={(e) => setRawLineFilter(e.target.value)}
                           />
                           {qf && (
                             <span className="fd-subtle-meta mono tnum">
-                              {hitCount}/{allLines.length}
+                              {hitCount}/{allRawLines.length}
                             </span>
                           )}
                           {rawLineFilter && (
@@ -539,9 +677,33 @@ function TasksPanel({
                           )}
                         </div>
                       )}
-                      <pre className="fd-out-pre mono">
-                        {shownText || (qf ? `本步日志中无包含 “${rawLineFilter.trim()}” 的行` : '暂无输出内容')}
-                      </pre>
+                      <div className="fd-raw-log-viewport">
+                        <pre
+                          ref={logPreRef}
+                          className="fd-out-pre mono"
+                          onScroll={handleLogScroll}
+                        >
+                          {shownRawText ||
+                            (qf
+                              ? `本步日志中无包含 “${rawLineFilter.trim()}” 的行`
+                              : isSelectedRunning
+                                ? 'Worker 已启动，正在等待实时输出…'
+                                : '暂无输出内容')}
+                        </pre>
+                        {isSelectedRunning && !autoFollow && allRawLines.length > 0 && (
+                          <button
+                            type="button"
+                            className="fd-log-jump-bottom"
+                            onClick={() => {
+                              setAutoFollow(true)
+                              scrollLogToBottom()
+                            }}
+                          >
+                            <ArrowDown size={11} />
+                            <span>回到底部</span>
+                          </button>
+                        )}
+                      </div>
                     </>
                   )
                 })()}
@@ -1651,6 +1813,7 @@ export function RightRail(props: RightRailProps) {
             inspectorTab={props.inspectorTab}
             onInspectorTabChange={props.onInspectorTabChange}
             stepDetails={props.stepDetails}
+            livePills={props.livePills}
             onLoadStepDetail={props.onLoadStepDetail}
             onExtendJob={props.onExtendJob}
             onCancelJob={props.onCancelJob}

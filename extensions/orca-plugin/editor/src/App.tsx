@@ -4,6 +4,7 @@ import { callWorker, initOrcaThemeSync, onPluginEvent } from '../../ui-shared/ip
 import { ChatPane } from './components/ChatPane'
 import { ComposerDock } from './components/ComposerDock'
 import { MemorySheet } from './components/MemorySheet'
+import { PromptRefinerConfirmPayload } from './components/PromptRefinerCard'
 import { RailTab, RightRail } from './components/RightRail'
 import { SkillHubSheet } from './components/SkillHubSheet'
 import { TopBar, WorkbenchView } from './components/TopBar'
@@ -13,6 +14,8 @@ import {
   LivePillPatch,
   LiveStreamState,
   OptimisticTurn,
+  PromptRefineResponse,
+  PromptRefinementDraft,
   StepDetailData,
   SupervisorSnapshot,
   ThreadJob
@@ -49,6 +52,15 @@ export default function App() {
   const [memfwBusyMsgId, setMemfwBusyMsgId] = useState<string | null>(null)
   const [probingFleet, setProbingFleet] = useState(false)
   const [optimisticTurn, setOptimisticTurn] = useState<OptimisticTurn | null>(null)
+  const [refinerResponse, setRefinerResponse] = useState<PromptRefineResponse | null>(null)
+  const [refiningPrompt, setRefiningPrompt] = useState(false)
+  const [autoRefineShort, setAutoRefineShort] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('conductor:autoRefineShort') === '1'
+    } catch {
+      return false
+    }
+  })
 
   const [showRail, setShowRail] = useState<boolean>(() => (typeof window !== 'undefined' ? window.innerWidth >= 1080 : true))
   const [railTab, setRailTab] = useState<RailTab>('tasks')
@@ -430,7 +442,7 @@ export default function App() {
     }
   }, [snap?.runningThreadIds?.length, snap?.activeJobs?.length, snap?.backgroundJobThreadIds?.length, refreshSnapshot])
 
-  const sendMessage = async (overrideText?: string) => {
+  const sendMessage = async (overrideText?: string, opts?: { entryConfirmed?: boolean }) => {
     const text = (overrideText ?? draft).trim()
     if (!text || sending) return
     const savedDraft = overrideText === undefined ? draft : null
@@ -441,7 +453,14 @@ export default function App() {
     try {
       const res = await callWorker(
         'supervisor.send',
-        { threadId: activeThreadId, text, worktreeSelector: worktree, brainId, targetHost },
+        {
+          threadId: activeThreadId,
+          text,
+          worktreeSelector: worktree,
+          brainId,
+          targetHost,
+          entryConfirmed: Boolean(opts?.entryConfirmed)
+        },
         20000
       )
       setOptimisticTurn(null)
@@ -456,11 +475,115 @@ export default function App() {
     }
   }
 
+  const handleToggleAutoRefineShort = (next: boolean) => {
+    setAutoRefineShort(next)
+    try {
+      window.localStorage.setItem('conductor:autoRefineShort', next ? '1' : '0')
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const handleRequestRefine = async (rawText?: string) => {
+    const clean = String(rawText ?? draft).trim()
+    if (!clean || refiningPrompt || sending) return
+    setRefiningPrompt(true)
+    try {
+      const res = await callWorker<PromptRefineResponse>(
+        'supervisor.refinePrompt',
+        {
+          threadId: activeThreadId,
+          worktreeSelector: worktree,
+          rawText: clean
+        },
+        15000
+      )
+      if (res?.ok && res.draft) {
+        setRefinerResponse(res)
+      } else {
+        toast(`提示词优化失败：${res?.error || '未返回补全结果'}`)
+      }
+    } catch (err: any) {
+      toast(`提示词优化失败：${err?.message || err}`)
+    } finally {
+      setRefiningPrompt(false)
+    }
+  }
+
+  const handleReRefine = async (tweakInstruction: string, currentDraft: PromptRefinementDraft) => {
+    const cleanTweak = tweakInstruction.trim()
+    if (!cleanTweak || refiningPrompt) return
+    setRefiningPrompt(true)
+    try {
+      const res = await callWorker<PromptRefineResponse>(
+        'supervisor.refinePrompt',
+        {
+          threadId: activeThreadId,
+          worktreeSelector: worktree,
+          rawText: currentDraft.originalPrompt,
+          tweakInstruction: cleanTweak,
+          currentDraft
+        },
+        15000
+      )
+      if (res?.ok && res.draft) {
+        setRefinerResponse(res)
+      } else {
+        toast(`提示词重写失败：${res?.error || '未返回补全结果'}`)
+      }
+    } catch (err: any) {
+      toast(`提示词重写失败：${err?.message || err}`)
+    } finally {
+      setRefiningPrompt(false)
+    }
+  }
+
+  const handleConfirmRefine = async (payload: PromptRefinerConfirmPayload) => {
+    setRefinerResponse(null)
+    setDraft('')
+    callWorker(
+      'supervisor.commitPromptRefinement',
+      {
+        threadId: activeThreadId,
+        action: 'confirm',
+        selectedDimensions: payload.selectedDimensions,
+        removedDimensions: payload.removedDimensions,
+        addedDimensions: payload.addedDimensions,
+        tweakInstruction: payload.tweakInstruction,
+        originalPrompt: payload.draft.originalPrompt,
+        finalPrompt: payload.finalPrompt
+      },
+      8000
+    ).catch(() => {})
+    await sendMessage(payload.finalPrompt, { entryConfirmed: true })
+  }
+
+  const handleSendOriginalFromRefine = async (refinedDraft: PromptRefinementDraft) => {
+    const raw = refinedDraft.originalPrompt || draft.trim()
+    setRefinerResponse(null)
+    setDraft('')
+    callWorker(
+      'supervisor.commitPromptRefinement',
+      {
+        threadId: activeThreadId,
+        action: 'send_original',
+        originalPrompt: raw
+      },
+      8000
+    ).catch(() => {})
+    if (raw) await sendMessage(raw)
+  }
+
+  const handleCancelRefine = () => {
+    setRefinerResponse(null)
+  }
+
   const handleSelectThread = (id: string) => {
     setActiveThreadId(id)
     setSelectedTaskKey(null)
     setLiveStreams({})
     setLivePills({})
+    setRefinerResponse(null)
     setView('chat')
     refreshSnapshot({ force: false, threadId: id })
   }
@@ -476,6 +599,7 @@ export default function App() {
       setSelectedTaskKey(null)
       setLiveStreams({})
       setLivePills({})
+      setRefinerResponse(null)
       setView('chat')
       if (res?.snapshot) applyIncomingSnapshot(res.snapshot, { forcePickers: true })
     } catch (err: any) {
@@ -901,6 +1025,15 @@ export default function App() {
                   onToggleAutoContinue={(next) => handleSetPrefs({ autoContinueOnWakeup: next })}
                   onChangeMaxAutoWakeups={(nextLimit) => handleSavePolicy({ maxConsecutiveAutoWakeups: nextLimit })}
                   onChangeDecisionHarness={(patch) => handleSavePolicy({ decisionHarness: patch })}
+                  refinerResponse={refinerResponse}
+                  refiningPrompt={refiningPrompt}
+                  autoRefineShort={autoRefineShort}
+                  onToggleAutoRefineShort={handleToggleAutoRefineShort}
+                  onRequestRefine={handleRequestRefine}
+                  onReRefine={handleReRefine}
+                  onConfirmRefine={handleConfirmRefine}
+                  onSendOriginalFromRefine={handleSendOriginalFromRefine}
+                  onCancelRefine={handleCancelRefine}
                 />
               </>
             )}
@@ -923,6 +1056,7 @@ export default function App() {
               inspectorTab={inspectorTab}
               onInspectorTabChange={setInspectorTab}
               stepDetails={stepDetails}
+              livePills={livePills}
               onLoadStepDetail={loadStepDetail}
               onExtendJob={handleExtendJob}
               onCancelJob={handleCancelJob}

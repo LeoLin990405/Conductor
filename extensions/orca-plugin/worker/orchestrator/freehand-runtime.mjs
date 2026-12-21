@@ -243,10 +243,10 @@ export function buildFreehandSystemPrompt({
     `- Workspace: ${worktreeName || 'default'} (${worktreePath || os.homedir()})`,
     `- Memory ($SA_MEMORY_FILE): ${memoryFile}`,
     `- Scratch ($SA_SCRATCH_DIR): ${scratchDir}`,
-    '- Workers: `sa-worker --agent auto --role <research|architect|implement|review|debug> [--mode <plan|build>] [--effort <low|medium|high|max>] [--output-file "$SA_SCRATCH_DIR/<file>.md"] [--with-memory] "<brief>"`. Always use `--agent auto` unless user named one, set a short Chinese `"label"`, and use distinct `--output-file` scratch names when dispatching parallel writers.',
-    '- Effort & Parallelism: `low` for small fixes/docs; `medium` for features/tests; `high` only for architecture/hard debug. Emit one JSON per line for parallel workers (never pack 2 `sa-worker` in one `bash`); parallel repo `build` auto-isolates temp git worktrees.',
+    '- Workers: `sa-worker --agent auto --role <research|architect|implement|review|debug> [--mode <plan|build>] [--effort <low|medium|high|max>] [--output-file "$SA_SCRATCH_DIR/<file>.md"] [--with-memory] "<brief>"`. Use `--agent auto` unless named, Chinese `"label"`, distinct `--output-file` scratch names, delegate planning to `--role architect` + blackboard (`$SA_BLACKBOARD_BRIEF_FILE`).',
+    '- Parallelism: `low` for small fixes; `medium` for features/tests; `high` for architecture/hard debug. One JSON per line for parallel workers; parallel repo `build` auto-isolates worktrees.',
     `- Fleet (${fleetHosts.length} nodes${blockedNote}): \`sa-fleet --list\` or \`sa-fleet [--host <node>|--hosts <a,b>] [--ego] "<cmd>"\`.`,
-    '- Long-term memfw: `sa-mem search|show|handoff|propose` or `reply.memoryProposals` (pops user confirm card; never auto-writes).'
+    '- memfw: `sa-mem search|show|handoff|propose` or `reply.memoryProposals` (user confirm card).'
   ]
   if (cleanHost === 'auto') {
     lines.push(
@@ -774,8 +774,9 @@ function stripQuotedLiteralsForPolicy(cmd) {
 }
 
 const DISPATCHER_VERBS = new Set(['sa-worker', 'sa-fleet', 'sa-mem', 'sa-verify', 'wait', 'true', 'false'])
-const MEMORY_SCRATCH_VERBS = new Set(['cat', 'head', 'tail', 'wc', 'printf', 'echo', 'tee', 'rm', 'ls', 'sed', 'mkdir', 'stat', 'grep', 'sort', 'uniq', 'cut'])
-const PIPE_FILTER_VERBS = new Set(['head', 'tail', 'wc', 'sort', 'uniq', 'grep', 'cut', 'awk', 'sed', 'tr', 'cat'])
+const MEMORY_SCRATCH_VERBS = new Set(['cat', 'head', 'tail', 'wc', 'printf', 'echo', 'tee', 'rm', 'ls', 'sed', 'mkdir', 'stat', 'grep', 'rg', 'awk', 'sort', 'uniq', 'cut'])
+const READONLY_SCRATCH_SEARCH_VERBS = new Set(['rg', 'grep', 'awk', 'sed'])
+const PIPE_FILTER_VERBS = new Set(['head', 'tail', 'wc', 'sort', 'uniq', 'grep', 'rg', 'cut', 'awk', 'sed', 'tr', 'cat'])
 
 /**
  * Parse live worker identity & failover announcements emitted by `bin/sa-worker` on stderr.
@@ -920,33 +921,160 @@ export function parseSaWorkerMetadata(rawText) {
 }
 
 /**
- * DSH Worker Computer live trace parser (v6.0.0):
+ * BUG-07b: Structured Chinese/English review verdict parser.
+ * Recognizes `VERDICT: APPROVE|CHANGES_REQUESTED|REJECT`, bold/standalone verdict tokens
+ * (`**REQUEST_CHANGES**`, `**APPROVE**`, `**REJECT**`), and Chinese structured headings
+ * (`总体结论` / `审阅结论` / `终审结论` + `通过` / `需修改` / `打回`).
+ */
+export function extractReviewVerdict(text) {
+  const raw = String(text || '').trim()
+  if (!raw) return 'unknown'
+  const normalized = raw.replace(/[*`]+/g, '')
+
+  // 1. Explicit `VERDICT:` / structured conclusion lines (prefer last occurrence if multiple appear)
+  const explicitVerdictRe =
+    /(?:\bVERDICT|总体结论|综合结论|审阅结论|终审结论|评审结论|复核结论|结论)\s*[:：\n\r\s]{1,12}(CHANGES_REQUESTED|REQUEST_CHANGES|REJECTED|REJECT|APPROVE_WITH_NITS|APPROVED|APPROVE|LGTM|PASSED|PASS|FAILED|FAIL)\b/gi
+  let explicitMatch = null
+  let em
+  while ((em = explicitVerdictRe.exec(normalized)) !== null) explicitMatch = em
+  if (explicitMatch?.[1]) {
+    const tok = explicitMatch[1].toUpperCase()
+    if (tok === 'REJECT' || tok === 'REJECTED') return 'rejected'
+    if (tok === 'CHANGES_REQUESTED' || tok === 'REQUEST_CHANGES' || tok === 'FAIL' || tok === 'FAILED') {
+      return 'changes_requested'
+    }
+    if (tok === 'APPROVE' || tok === 'APPROVED' || tok === 'APPROVE_WITH_NITS' || tok === 'LGTM' || tok === 'PASS' || tok === 'PASSED') {
+      return 'approved'
+    }
+  }
+
+  // 2. Bold or standalone verdict tokens (`**REQUEST_CHANGES**`, `**APPROVE**`, `**REJECT**`)
+  const boldTokenRe = /\*\*\s*(CHANGES_REQUESTED|REQUEST_CHANGES|REJECTED|REJECT|APPROVE_WITH_NITS|APPROVED|APPROVE)\s*\*\*/gi
+  let boldMatch = null
+  let bm
+  while ((bm = boldTokenRe.exec(raw)) !== null) boldMatch = bm
+  if (boldMatch?.[1]) {
+    const tok = boldMatch[1].toUpperCase()
+    if (tok === 'REJECT' || tok === 'REJECTED') return 'rejected'
+    if (tok === 'CHANGES_REQUESTED' || tok === 'REQUEST_CHANGES') return 'changes_requested'
+    return 'approved'
+  }
+  if (/^\s*(REJECT|REJECTED)\s*[。.,!！]?\s*$/im.test(normalized)) return 'rejected'
+  if (/^\s*(CHANGES_REQUESTED|REQUEST_CHANGES)\s*[。.,!！]?\s*$/im.test(normalized)) return 'changes_requested'
+  if (/^\s*(APPROVE_WITH_NITS|APPROVE|APPROVED|LGTM)\s*[。.,!！]?\s*$/im.test(normalized)) return 'approved'
+
+  // 3. Chinese structured verdict heading (`总体结论` / `审阅结论` / `评审结论` + `通过` / `需修改` / `打回`)
+  const zhHeadingRe = /(?:^|\n)\s*(?:#{1,4}\s*)?(?:总体结论|综合结论|审阅结论|终审结论|评审结论|复核结论|审查结论|结论)\s*[:：\n\r]?([^\n]{0,120}(?:\n[^\n]{0,120})?)/gi
+  let zhMatch = null
+  let zm
+  while ((zm = zhHeadingRe.exec(normalized)) !== null) zhMatch = zm
+  if (zhMatch?.[1]) {
+    const snippet = zhMatch[1]
+    if (/(?:打回|驳回|拒绝合并|拒绝合入|不予通过|严禁合入)/.test(snippet)) return 'rejected'
+    if (/(?:需修改|需要修改|需整改|需回炉|建议修改|有条件通过|暂不通过|未通过|不通过|存在阻塞)/.test(snippet)) {
+      return 'changes_requested'
+    }
+    if (/(?:(?<![未不暂])通过|批准|建议合入|可合入|准予合入|验收通过|审阅通过|复核通过)/.test(snippet)) {
+      return 'approved'
+    }
+  }
+
+  // 4. Secondary fallback heuristics
+  if (/(?:打回重写|驳回合并|拒绝合并|reject(?:ed)?\s+pr)/i.test(normalized)) return 'rejected'
+  if (/(changes[_ ]+requested|request[_ ]+changes|blocking\s+issue|not\s+approved|需回炉|需修改|未通过|存在阻塞)/i.test(normalized)) {
+    return 'changes_requested'
+  }
+  if (/(^|\s)(lgtm|approve_with_nits|approved)(\s|$|[.,!。])|(复核通过|验收通过|审查通过|审阅通过|全部测试通过)/i.test(normalized)) {
+    return 'approved'
+  }
+  return 'unknown'
+}
+
+/**
+ * DSH Worker Computer live trace parser (v11.0):
  * Converts headless CLI progress lines into concise structured trace steps
- * (`read` / `edit` / `bash` / `test` / `meta` / `warn` / `verdict`), deduped cleanly.
+ * (`read` / `edit` / `bash` / `mcp` / `tool` / `test` / `meta` / `warn` / `verdict`),
+ * filtering out 1-3 char token-fragment spam and stripping `[sa-worker:progress]` prefixes.
  */
 export function extractStructuredTraceEvents(rawText, { maxEvents = 50 } = {}) {
   const txt = stripAnsi(String(rawText || ''))
   if (!txt) return []
   const events = []
   const seen = new Set()
+  const isFragmentSpam = (s) => {
+    const body = String(s || '').replace(/\s+/g, ' ').trim()
+    if (!body || body.length < 4) return true
+    // Pure punctuation/symbols/digits fragment
+    if (/^[\d\s.,;:!?'"`~()[\]{}<>/\\|_+=-]{1,6}$/.test(body)) return true
+    return false
+  }
   const push = (kind, label, detail) => {
-    const cleanDetail = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 110)
-    if (!cleanDetail) return
+    const cleanDetail = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+    if (isFragmentSpam(cleanDetail)) return
     const key = `${kind}|${cleanDetail}`
     if (seen.has(key)) return
     seen.add(key)
     events.push({ kind, label, detail: cleanDetail, ts: Date.now() })
   }
 
+  const classifyToolName = (toolName) => {
+    const t = String(toolName || '').trim().toLowerCase()
+    if (!t || t === 'tool') return { kind: 'tool', label: '工具' }
+    if (/^(?:read|glob|grep|rg|search|find|ls|list|view|cat|fetch|web)/.test(t)) {
+      return { kind: 'read', label: '读文件' }
+    }
+    if (/^(?:edit|write|patch|apply_patch|replace|create|multi_edit|notebook)/.test(t)) {
+      return { kind: 'edit', label: '改代码' }
+    }
+    if (/^(?:bash|shell|exec|run|terminal|command|cmd)/.test(t)) {
+      return { kind: 'bash', label: '终端' }
+    }
+    if (/^mcp/.test(t) || t.includes('mcp')) {
+      return { kind: 'mcp', label: 'MCP' }
+    }
+    return { kind: 'tool', label: '工具' }
+  }
+
   for (const rawLine of txt.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line || line.length < 3) continue
+    const line = rawLine.trim().replace(/^\[sa-worker:progress\]\s*/i, '').trim()
+    if (!line || line.length < 4) continue
+    if (/^思考中[:：]?\s*/.test(line)) {
+      // Never pollute structured tool traces with streaming thinking fragments
+      continue
+    }
     if (/^\[sa-worker\]\s+failover:/i.test(line)) {
       push('warn', '换厂容灾', line.replace(/^\[sa-worker\]\s+failover:\s*/i, ''))
+    } else if (/^\[sa-worker\]\s+cooldown:/i.test(line)) {
+      push('warn', '厂商冷却', line.replace(/^\[sa-worker\]\s+cooldown:\s*/i, ''))
+    } else if (/^\[sa-worker\]\s+runtime:/i.test(line)) {
+      push('meta', '运行模型', line.replace(/^\[sa-worker\]\s+runtime:\s*/i, ''))
     } else if (/^\[sa-worker\]\s+agent=/i.test(line)) {
       push('meta', '已派发', line.replace(/^\[sa-worker\]\s+/i, ''))
     } else if (/^VERDICT:\s*(APPROVE|CHANGES_REQUESTED|REJECT)/i.test(line)) {
       push('verdict', '跨厂审阅', line)
+    } else if (/^🔌\s*MCP\b/i.test(line)) {
+      push('mcp', 'MCP', line.replace(/^🔌\s*MCP[:：\s]*/i, ''))
+    } else if (/^⚡\s*Bash[:：\s]/i.test(line)) {
+      push('bash', '终端', line.replace(/^⚡\s*Bash[:：\s]+/i, ''))
+    } else if (/^📖\s*Read[:：\s]/i.test(line)) {
+      push('read', '读文件', line.replace(/^📖\s*Read[:：\s]+/i, ''))
+    } else if (/^✏️\s*Edit[:：\s]/i.test(line)) {
+      push('edit', '改代码', line.replace(/^✏️\s*Edit[:：\s]+/i, ''))
+    } else if (/^执行命令[:：\s]/i.test(line)) {
+      push('bash', '终端', line.replace(/^执行命令[:：\s]+/i, ''))
+    } else if (/^调用工具\s+([^\s:：]+)(?:[:：\s]+(.*))?$/i.test(line)) {
+      const tm = line.match(/^调用工具\s+([^\s:：]+)(?:[:：\s]+(.*))?$/i)
+      const toolName = tm?.[1] || ''
+      const rest = (tm?.[2] || '').trim()
+      if (toolName.toLowerCase() === 'tool' && !rest) continue
+      const cls = classifyToolName(toolName)
+      push(cls.kind, cls.label, rest ? `${toolName}: ${rest}` : toolName)
+    } else if (/^调用\s+([^\s:：]+)\s*[:：]\s*(.+)$/i.test(line)) {
+      const tm = line.match(/^调用\s+([^\s:：]+)\s*[:：]\s*(.+)$/i)
+      const toolName = tm?.[1] || ''
+      const rest = (tm?.[2] || '').trim()
+      const cls = classifyToolName(toolName)
+      push(cls.kind, cls.label, `${toolName}: ${rest}`)
     } else if (/^(?:📖|读取|读文件|Read\b|Glob\b|Grep\b|搜索|检索)[:：\s]/i.test(line)) {
       push('read', '读文件', line.replace(/^(?:📖|读取|读文件|Read|Glob|Grep|搜索|检索)[:：\s]+/i, ''))
     } else if (/^(?:✏️|✎|编辑|写入|修改|Edit\b|Write\b|Patch\b|apply_patch)[:：\s]/i.test(line)) {
@@ -1639,8 +1767,37 @@ export function validateDispatcherCommand(command, { memoryFile = '', scratchDir
       const targetsScratch = targetsOrchestratorFile(seg)
       const safeRelativeInScratch = inScratchDir && !/(?:^|\s)(?:\/|~\/)/.test(seg)
       if (targetsScratch || safeRelativeInScratch) {
-        prevSegAllowed = true
-        continue
+        // BUG-09: Enforce strict read-only & path-boundary guard for rg/grep/awk/sed
+        if (READONLY_SCRATCH_SEARCH_VERBS.has(verb)) {
+          const hasUnsafePathArg = (() => {
+            // Reject any `..` anywhere in the raw command for these verbs
+            if (raw.includes('..')) return true
+            // Reject external absolute or home paths in tokens (other than orchestrator paths or /dev/null)
+            for (let ti = idx + 1; ti < tokens.length; ti += 1) {
+              const tok = tokens[ti]
+              if (!tok || tok.startsWith('-')) continue
+              if (tok === `""` || tok === `''` || tok === `"${ORCH_PATH_MARKER}"`) continue
+              if (targetsOrchestratorFile(tok)) continue
+              if (/^\/dev\/null$/.test(tok)) continue
+              if (/^(?:\/|~\/)/.test(tok)) return true
+              // Outside `cd $SA_SCRATCH_DIR`, reject relative file/dir paths like `src/app.js`
+              if (!inScratchDir && /[\\/]/.test(tok)) return true
+            }
+            return false
+          })()
+          const hasMutatingFlag =
+            (verb === 'sed' && (/(?:^|\s)-(?:[a-zA-Z]*i|--in-place\b)/.test(seg) || /[>]/.test(seg))) ||
+            (verb === 'awk' &&
+              (/[>]/.test(seg) ||
+                /\bawk\b[^;\n|]*?(?:>|>>|\bsystem\s*\(|\bgetline\b)/i.test(raw)))
+          if (!hasUnsafePathArg && !hasMutatingFlag) {
+            prevSegAllowed = true
+            continue
+          }
+        } else {
+          prevSegAllowed = true
+          continue
+        }
       }
     }
 
@@ -1906,12 +2063,14 @@ export function runFreehandBash({
   scratchDir = '',
   rosterFile = '',
   recalledMemoriesFile = '',
+  blackboardBriefFile = '',
   memfwVaultRoot = '',
   excludeVendors = [],
   disabledVendors = [],
   targetHost = null,
   signal = null,
   onProgress = null,
+  onMetaFile = null,
   registerExtender = null,
   activityProbeImpl = probeProcessGroupActivity,
   spawnImpl = spawn
@@ -1991,6 +2150,7 @@ export function runFreehandBash({
       SA_ROSTER_JSON: rosterFile,
       ...(metaFile ? { SA_WORKER_META_FILE: metaFile } : {}),
       ...(recalledMemoriesFile ? { SA_RECALLED_MEMORIES_FILE: recalledMemoriesFile } : {}),
+      ...(blackboardBriefFile ? { SA_BLACKBOARD_BRIEF_FILE: blackboardBriefFile } : {}),
       ...(memfwVaultRoot ? { SA_MEMFW_VAULT: memfwVaultRoot } : {}),
       ...(normalizedExcludeEnv.length > 0 ? { SA_EXCLUDE_VENDORS: normalizedExcludeEnv.join(',') } : {}),
       ...(normalizedDisabledEnv.length > 0 ? { SA_DISABLED_VENDORS: normalizedDisabledEnv.join(',') } : {}),
@@ -2084,11 +2244,20 @@ export function runFreehandBash({
           idleSec: Math.round(effectiveIdleMs / 1000),
           procCount: lastProcCount,
           cpuSec: lastCpuSec >= 0 ? Number(lastCpuSec.toFixed(2)) : 0,
-          workerMeta
+          workerMeta,
+          metaLogPath: metaFile || null
         })
       } catch {
         // ignore
       }
+    }
+
+    // BUG-02b: Expose metaFile immediately after spawn so live log/trace readers can attach right away
+    if (metaFile) {
+      if (typeof onMetaFile === 'function') {
+        try { onMetaFile(metaFile) } catch {}
+      }
+      emitProgress(true)
     }
 
     const metaPollTimer = metaFile
@@ -2215,7 +2384,9 @@ export function runFreehandBash({
 
       let logPath = null
       let modelOutput = combined
-      if (scratchDir && combined.length > ARCHIVE_LOG_THRESHOLD_CHARS) {
+      const isFailureOrTimeout = Boolean(killedByIdle || killedByTimeout || errMsg || (!killedByAbort && code !== 0))
+      // BUG-11b: Always persist `step-*.log` on failure / watchdog timeout (even when stdout is short/empty)
+      if (scratchDir && (combined.length > ARCHIVE_LOG_THRESHOLD_CHARS || isFailureOrTimeout)) {
         try {
           fs.mkdirSync(scratchDir, { recursive: true, mode: 0o700 })
           const safeTag = String(turnTag || '')
@@ -2223,7 +2394,24 @@ export function runFreehandBash({
             .replace(/[^a-zA-Z0-9_-]/g, '')
             .slice(-10)
           logPath = path.join(scratchDir, safeTag ? `step-${safeTag}-${stepIndex}.log` : `step-${stepIndex}.log`)
-          fs.writeFileSync(logPath, `${combined}\n`, { encoding: 'utf8', mode: 0o600 })
+          const cleanMetaFallback = stripAnsi(metaBuf || '').trim()
+          const failBanner = killedByIdle
+            ? `[watchdog] 无活动看门狗超时（连续 ${Math.round(effectiveIdleMs / 1000)}s 无输出且无进程推进）`
+            : killedByTimeout
+              ? `[watchdog] 达到安全总上限 (${deadlineAt > 0 ? Math.round((deadlineAt - startedAt) / 1000) : policy.maxSec}s)`
+              : errMsg
+                ? `[error] ${errMsg}`
+                : code !== 0
+                  ? `[exit] code=${code}`
+                  : ''
+          const logPayload = [
+            combined,
+            cleanMetaFallback && !combined.includes(cleanMetaFallback.slice(0, 80)) ? `--- live meta log ---\n${cleanMetaFallback}` : '',
+            failBanner
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+          fs.writeFileSync(logPath, `${logPayload || '(empty output)'}\n`, { encoding: 'utf8', mode: 0o600 })
         } catch {
           logPath = null
         }

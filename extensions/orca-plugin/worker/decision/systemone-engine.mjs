@@ -1166,18 +1166,33 @@ export async function evaluateSupervisionProgress({
     return { status: 'ERROR', mode: cleanMode, progressState: null, topProb: null, shouldEarlyBreak: false, advisory: '', latencyMs: raw.latencyMs }
   }
   const th = resolveGateThresholds('supervision', thresholds, policy)
+  const latestRound = recentRounds.at(-1) || null
+  // BUG-12: Never trigger a `drifting` early-break on a cleanly completed (`exitCode === 0`) worker
+  // that produced real merged / code deliverables.
+  const latestHasCleanDeliverable = Boolean(
+    latestRound &&
+      String(latestRound.status || '').toLowerCase() === 'done' &&
+      (latestRound.exitCode === undefined || latestRound.exitCode === null || Number(latestRound.exitCode) === 0) &&
+      (latestRound.worktreeMerged === true ||
+        latestRound.merged === true ||
+        (Array.isArray(latestRound.changedFiles) && latestRound.changedFiles.length > 0))
+  )
+  const suppressedDriftingBreaker = choice === 'drifting' && latestHasCleanDeliverable
   const isAdverse = choice === 'looping' || choice === 'drifting'
-  const status = isAdverse
-    ? topProb >= th.earlyBreak
-      ? 'FAIL'
-      : 'INCONCLUSIVE'
-    : topProb >= th.pass
-      ? 'PASS'
-      : 'INCONCLUSIVE'
-  const shouldEarlyBreak = isAdverse && topProb >= th.earlyBreak
+  const status = suppressedDriftingBreaker
+    ? 'INCONCLUSIVE'
+    : isAdverse
+      ? topProb >= th.earlyBreak
+        ? 'FAIL'
+        : 'INCONCLUSIVE'
+      : topProb >= th.pass
+        ? 'PASS'
+        : 'INCONCLUSIVE'
+  const shouldEarlyBreak = !suppressedDriftingBreaker && isAdverse && topProb >= th.earlyBreak
   const pct = Math.round(topProb * 100)
-  const advisory =
-    choice === 'looping'
+  const advisory = suppressedDriftingBreaker
+    ? `语义监督提示偏航（${pct}%），但最新步骤已干净完成并合入真实产物，已跳过误报熔断`
+    : choice === 'looping'
       ? `语义监督检测到后台任务疑似原地空转（置信 ${pct}%），建议提前确认或调整策略`
       : choice === 'drifting'
         ? `语义监督检测到后台任务疑似偏离原始目标（置信 ${pct}%），建议人工复核方向`
@@ -1190,6 +1205,7 @@ export async function evaluateSupervisionProgress({
     progressState: choice,
     topProb: Number(topProb.toFixed(3)),
     shouldEarlyBreak,
+    ...(suppressedDriftingBreaker ? { suppressedDriftingBreaker: true } : {}),
     advisory,
     latencyMs: raw.latencyMs
   }
@@ -1231,7 +1247,7 @@ export async function evaluateResponseGrounding({
   thresholds = null,
   executionFacts = [],
   draftReply = '',
-  timeoutMs = 10000,
+  timeoutMs = 4500,
   fetchImpl = globalThis.fetch,
   env = process.env
 } = {}) {

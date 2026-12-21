@@ -351,10 +351,51 @@ export interface StepDetailData {
   traceEvents: TraceEvent[]
   changedFiles: ChangedFile[]
   logPath?: string | null
+  metaLogPath?: string | null
+  isLiveLog?: boolean
   digestPath?: string | null
   outputFilePath?: string | null
   failoverNote?: string | null
   error?: string | null
+}
+
+export interface PromptDimensionItem {
+  id: string
+  label: string
+  detail?: string
+  checked: boolean
+  source?: 'default' | 'personal' | 'custom' | 'llm' | string
+}
+
+export interface PromptRefinementDraft {
+  originalPrompt: string
+  intentLabel: string
+  targetModules: string[]
+  dimensions: PromptDimensionItem[]
+  clarifyingAssumptions: string[]
+  expandedPrompt: string
+  repoSummary?: string
+  appliedTraits?: string[]
+}
+
+export interface PromptRefineMeta {
+  usedLlm?: boolean
+  source?: string
+  latencyMs?: number
+  elapsedMs?: number
+  hasAoci?: boolean
+  hasCodeGraph?: boolean
+  blankCanvas?: boolean
+  usedTraitsCount?: number
+  aociEntryCount?: number
+  repoSummaryLine?: string
+}
+
+export interface PromptRefineResponse {
+  ok: boolean
+  draft: PromptRefinementDraft
+  meta?: PromptRefineMeta
+  error?: string
 }
 
 export interface SupervisorSnapshot {

@@ -641,6 +641,19 @@ export function evaluateJobLiveness({
   scratchProbeFn = probeScratchActivity
 }) {
   const p = job?.pill || {}
+  // BUG-01: Queued / waiting-lock jobs have not spawned yet and MUST NEVER accumulate silentMs
+  // or trigger `job.stalled` while waiting on a serialization lock.
+  if (job?.waitingLock === true || job?.phase === 'queued' || p?.waitingLock === true) {
+    tracker.lastAliveAt = nowMs
+    tracker.stallEmitted = false
+    p.lastAliveAt = nowMs
+    p.idleMs = 0
+    p.activityState = 'queued'
+    if (!p.livenessLabel || p.livenessLabel.startsWith('静默') || p.livenessLabel === '等待响应') {
+      p.livenessLabel = '排队等待锁'
+    }
+    return { alive: true, queued: true, stalled: false, silentMs: 0, autoExtended: false, procCount: 1 }
+  }
   const procCount = Math.max(1, Number(p.procCount || 1))
   const cpuSec = Number(p.cpuSec || 0)
   const outSig = `${String(p.output || '').length}:${String(p.progressTail || '')}`
@@ -712,43 +725,113 @@ export function evaluateJobLiveness({
 
 /**
  * Startup recovery: scan each thread's `events.jsonl` for dispatched worker jobs that have no
- * matching terminal event (`step.completed`, `step.cancelled`, `job.superseded`,
- * `job.interrupted_on_restart`, `thread.cancelled`) and record explicit restart markers.
+ * matching terminal event (`step.completed`, `step.failed`, `step.cancelled`, `job.superseded`,
+ * `job.interrupted_on_restart`, `thread.cancelled`, `turn.cancelled`) and record explicit restart markers.
+ *
+ * BUG-08 fix: tracks and deletes open dispatches by BOTH `jobId` and `turnId:pillKey`, and
+ * cross-checks `th.messages` so already-settled pills never emit duplicate `job.interrupted_on_restart`.
  */
 export function recoverOrphanedJobsFromEvents(threads = [], { threadsBaseDir, recordThreadEvent } = {}) {
   const recoveredByThread = {}
+  const TERMINAL_STEP_EVENTS = new Set([
+    'step.completed',
+    'step.failed',
+    'step.cancelled',
+    'job.superseded',
+    'job.interrupted_on_restart'
+  ])
+
   for (const th of threads || []) {
     if (!th?.id) continue
     const evSnap = readThreadEvents(th.id, { baseDir: threadsBaseDir, limit: 400 })
     const events = Array.isArray(evSnap?.events) ? evSnap.events : []
     if (events.length === 0) continue
 
-    const openDispatches = new Map()
+    const openRecords = new Set()
+    const byJobId = new Map()
+    const byTurnPill = new Map()
+
+    const removeRecord = (rec) => {
+      if (!rec) return
+      openRecords.delete(rec)
+      if (rec.jobId && byJobId.get(rec.jobId) === rec) byJobId.delete(rec.jobId)
+      if (rec.turnPillKey && byTurnPill.get(rec.turnPillKey) === rec) byTurnPill.delete(rec.turnPillKey)
+    }
+
     for (const ev of events) {
       const p = ev?.payload || {}
-      const key = p.jobId || (ev.turnId && p.pillKey ? `${ev.turnId}:${p.pillKey}` : null)
-      if (ev.type === 'step.dispatched' && p.role === 'worker' && key) {
-        openDispatches.set(key, {
-          key,
-          jobId: p.jobId || null,
-          pillKey: p.pillKey || null,
-          turnId: ev.turnId || null,
+      const jobId = p.jobId ? String(p.jobId) : null
+      const pillKey = p.pillKey ? String(p.pillKey) : null
+      const turnId = ev.turnId ? String(ev.turnId) : null
+      const turnPillKey = turnId && pillKey ? `${turnId}:${pillKey}` : null
+      const primaryKey = jobId || turnPillKey
+
+      if (ev.type === 'step.dispatched' && p.role === 'worker' && primaryKey) {
+        if (jobId && byJobId.has(jobId)) removeRecord(byJobId.get(jobId))
+        if (turnPillKey && byTurnPill.has(turnPillKey)) removeRecord(byTurnPill.get(turnPillKey))
+        const rec = {
+          key: primaryKey,
+          jobId,
+          pillKey,
+          turnId,
+          turnPillKey,
           title: p.title || '后台任务',
           agentId: p.agentId || '',
           dispatchedAt: ev.ts || null
-        })
-      } else if (
-        ['step.completed', 'step.cancelled', 'job.superseded', 'job.interrupted_on_restart'].includes(ev.type) &&
-        key
-      ) {
-        openDispatches.delete(key)
+        }
+        openRecords.add(rec)
+        if (jobId) byJobId.set(jobId, rec)
+        if (turnPillKey) byTurnPill.set(turnPillKey, rec)
+      } else if (TERMINAL_STEP_EVENTS.has(ev.type)) {
+        if (jobId && byJobId.has(jobId)) removeRecord(byJobId.get(jobId))
+        if (turnPillKey && byTurnPill.has(turnPillKey)) removeRecord(byTurnPill.get(turnPillKey))
+        if (!jobId && !turnPillKey && pillKey) {
+          for (const rec of Array.from(openRecords)) {
+            if (rec.pillKey === pillKey) removeRecord(rec)
+          }
+        }
+      } else if (ev.type === 'turn.cancelled' && turnId) {
+        for (const rec of Array.from(openRecords)) {
+          if (rec.turnId === turnId) removeRecord(rec)
+        }
       } else if (ev.type === 'thread.cancelled') {
-        openDispatches.clear()
+        openRecords.clear()
+        byJobId.clear()
+        byTurnPill.clear()
       }
     }
 
-    if (openDispatches.size > 0) {
-      const orphans = Array.from(openDispatches.values())
+    // Cross-check `th.messages` so pills already settled before restart NEVER emit duplicate restart markers
+    if (openRecords.size > 0 && Array.isArray(th.messages) && th.messages.length > 0) {
+      const settledByJobId = new Set()
+      const settledByTurnPill = new Set()
+      for (const m of th.messages) {
+        if (m?.role !== 'assistant' || !Array.isArray(m.delegations)) continue
+        for (const d of m.delegations) {
+          if (!d) continue
+          const st = String(d.status || '').toLowerCase()
+          const isAlreadySettled =
+            st === 'done' ||
+            st === 'failed' ||
+            st === 'error' ||
+            (st === 'cancelled' && String(d.error || '').trim() !== '插件重启中断')
+          if (!isAlreadySettled) continue
+          if (d.jobId) settledByJobId.add(String(d.jobId))
+          if (m.id && d.key) settledByTurnPill.add(`${m.id}:${d.key}`)
+        }
+      }
+      for (const rec of Array.from(openRecords)) {
+        if (
+          (rec.jobId && settledByJobId.has(rec.jobId)) ||
+          (rec.turnPillKey && settledByTurnPill.has(rec.turnPillKey))
+        ) {
+          removeRecord(rec)
+        }
+      }
+    }
+
+    if (openRecords.size > 0) {
+      const orphans = Array.from(openRecords).map(({ turnPillKey: _tp, ...rest }) => rest)
       recoveredByThread[th.id] = orphans
       for (const orph of orphans) {
         recordThreadEvent?.(th.id, {
@@ -1047,6 +1130,33 @@ export function createEventDrivenScheduler({
     return cancelledIds
   }
 
+  function markJobSpawned(jobId, nowMs = Date.now()) {
+    const job = activeJobs.get(jobId)
+    if (job) {
+      job.waitingLock = false
+      job.phase = 'running'
+      job.startedAt = nowMs
+      if (job.pill) {
+        job.pill.waitingLock = false
+        job.pill.startedAt = nowMs
+        job.pill.lastAliveAt = nowMs
+        job.pill.idleMs = 0
+        job.pill.activityState = 'active'
+        job.pill.livenessLabel = '活性保活'
+      }
+    }
+    const tr = trackers.get(jobId)
+    if (tr) {
+      tr.lastAliveAt = nowMs
+      tr.lastCpuSec = Number(job?.pill?.cpuSec || 0)
+      tr.lastOutSig = `${String(job?.pill?.output || '').length}:${String(job?.pill?.progressTail || '')}`
+      tr.lastScratchBytes = 0
+      tr.lastScratchMtimeMs = 0
+      tr.stallEmitted = false
+    }
+    if (job?.threadId) persistCursor(job.threadId)
+  }
+
   function tickLiveness(nowMs = Date.now()) {
     if (stopped) return []
     const stalledEvents = []
@@ -1056,6 +1166,17 @@ export function createEventDrivenScheduler({
       if (!job || job.status !== 'running') continue
       const tracker = trackers.get(job.id)
       if (!tracker) continue
+      // BUG-01: Never increment silentMs or trigger job.stalled while job is queued waiting for a lock
+      if (job.waitingLock === true || job.phase === 'queued' || job.pill?.waitingLock === true) {
+        tracker.lastAliveAt = nowMs
+        tracker.stallEmitted = false
+        if (job.pill) {
+          job.pill.lastAliveAt = nowMs
+          job.pill.idleMs = 0
+          job.pill.activityState = 'queued'
+        }
+        continue
+      }
       const prevLabel = job.pill?.livenessLabel || ''
       const res = evaluateJobLiveness({
         job,
@@ -1181,6 +1302,7 @@ export function createEventDrivenScheduler({
 
   return {
     registerJob,
+    markJobSpawned,
     supersedeMatchingJobs,
     handleJobSettled,
     handleThreadCancelled,

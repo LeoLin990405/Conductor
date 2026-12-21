@@ -2,6 +2,41 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [11.0.0] — 2026-12-21
+
+### Added
+- **Cross-Worktree Shared Session Blackboard** (`worker/knowledge/session-blackboard.mjs`, `bin/sa-mem`, `bin/sa-worker`, `worker/orchestrator/chat-routing-helpers.mjs`, `worker/orchestrator/supervisor-chat.mjs`):
+  - Added an atomic private (`0600`, write-tmp-rename) per-thread working store (`~/.conductor/threads/<threadId>/blackboard.json`, strictly separated from the permanent `memfw` vault) supporting `plan_node`, `repo_fact`, `env_fact`, `claim_lock`, and `finding` entries with `kind+key` deduplication, 120-entry cap, and commit-aware staleness (`readSessionBlackboard` / `markStaleBlackboardEntries`).
+  - Added graded L2/L1/L0 brief compilation (`compileBlackboardBrief` with fixed prompt-cache section ordering) written to `.sa-blackboard-brief.md` and injected into parallel workers via `SA_BLACKBOARD_BRIEF_FILE`, with automatic `claim_lock` registration pre-spawn and `finding` upserts on completion/failover.
+  - Added `sa-mem board-put | board-list | board-brief | board-claim` subcommands and `supervisor.getBlackboard` RPC.
+- **Zero-Coupling Optional AOCI-CODE + CodeGraph Capability Adapter** (`worker/knowledge/aoci-adapter.mjs`, `bin/sa-worker`, `worker/main.mjs`):
+  - Clean-room MIT read-only detector and FRAS parser (`detectRepoIntelligenceCapabilities`, `lookupAociEntries`, `formatRepoCapabilitiesBrief`) for optional `aoci.txt` / `aoci.code.txt` and `.codegraph/` indexes, instructing workers to consult existing repo maps before blind directory scans and never modify `aoci.*.txt` inside parallel worktrees; exposed via `supervisor.getRepoCapabilities`.
+- **AlphaCN-Aligned Pre-Send `PromptRefinerCard` & Emergent Personal Engineering Profile** (`worker/knowledge/prompt-refiner.mjs`, `editor/src/components/PromptRefinerCard.tsx`, `editor/src/components/ComposerDock.tsx`, `editor/src/App.tsx`, `worker/main.mjs`):
+  - Added zero-preset ("blank canvas") personal engineering profile persisted atomically (`0600`) at `~/.conductor/personal-profile.json`, learning solely from explicit confirmations, dimension toggles, custom additions, and tweaks (`recordProfileCommit`).
+  - Added pre-send `PromptRefinerCard` with zero-latency client-side dimension re-composition, AOCI/CodeGraph badges, 1-line tweak re-refine, ✨「优化」button, optional「短句自动优化」toggle (`SHORT_PROMPT_AUTO_THRESHOLD = 64`, skipping `/slash` and short control replies), and RPCs `supervisor.refinePrompt`, `supervisor.commitPromptRefinement`, and `supervisor.getPersonalProfile`.
+- **Autopilot After Entry Confirmation & End-of-Run Complete Manifest** (`worker/orchestrator/supervisor-chat.mjs`, `worker/orchestrator/chat-routing-helpers.mjs`, `worker/main.mjs`):
+  - Passing `entryConfirmed: true` (via `PromptRefinerCard`「确认并自动推进」or API) persists `autopilotConfirmedAt` on the thread and skips routine per-worker/per-round mid-run confirmation dialogs and healthy auto-wakeup caps while still gating genuinely destructive commands (`isDestructiveOrBlockingCommand`) and enforce-mode guards.
+  - When the final active background job of a thread completes, injects `[End-of-Run Full Manifest]` (`buildEndOfRunManifestBlock`) into the `async_wakeup` prompt so the Supervisor Brain outputs ONE complete structured delivery ledger covering all batch workers.
+- **Realtime Live Running Log & Trace Viewer** (`editor/src/components/RightRail.tsx`, `worker/orchestrator/freehand-runtime.mjs`, `worker/orchestrator/chat-store.mjs`, `worker/orchestrator/supervisor-chat.mjs`):
+  - Exposes `metaLogPath` immediately after spawn (`onMetaFile` + `onProgress`), streams latest 120KB of stripped live logs and enriched live `traceEvents` via `readStepDetailFromThreads` (`isLiveLog: true`), and adds 2000ms live polling, `实时运行中 · LIVE` strip, auto-follow toggle with manual scroll-up pause & 「回到底部」 pill, and live-merged tool call trace updates in `RightRail`.
+- **L4 Trajectory Audit Rules `DET-11` & `DET-12`** (`worker/decision/eval-regression.mjs`):
+  - `DET-11` (`unclosed_turn_or_queued_stall_kill`): flags unclosed `turn.started` turns missing terminal events (`turn.completed` / `turn.cancelled` / `turn.failed` / `turn.interrupted`) and `job.stalled` kills on queued `step.serialized` waiters.
+  - `DET-12` (`shadow_mode_blocking_attention_or_unisolated_build`): flags `shadow`-mode supervision emitting blocking `attention.asked` (`supervisionBreaker: true`) and parallel `--mode build` workers dispatched without `worktree.isolated`.
+
+### Fixed (12+ Live-Run Bugs)
+- **BUG-01 (False `same_scratch_file` Serialization & Queued `job.stalled` Kills)**: `analyzeParallelBatchPlan` now collects only explicit write targets (`--output-file`, shell `>`/`>>`/`tee`) instead of read-only prompt references; `evaluateJobLiveness`/`tickLiveness` skip `waitingLock`/`queued` jobs and `markJobSpawned` resets clocks on lock exit.
+- **BUG-02a (`zcode` / `pi-jsonl` Token-Fragment Spam & `tool.updated`)**: Added streaming delta line coalescing in `runHeadlessWorker` + `{ deltaText, deltaKind, silentDelta: true }` in `parseStructuredCliEvent` (preserving `lastActivityAt` while flushing only coherent lines on newline / >=48 chars / 4s throttle), and unified `zcode` `tool.updated` progress lines (`⚡ Bash:`, `📖 Read:`, `✏️ Edit:`, `🔌 MCP <name>:`).
+- **BUG-03 (`--role research --mode build` Worktree Isolation)**: Any parallel `--mode build` worker (including `--role research --mode build`) now receives an isolated git worktree unless strictly scratch-only.
+- **BUG-04 (Chinese Quota Exhaustion & Reset-Time Cooldown)**: Expanded `QUOTA_EXHAUSTION_ERROR_RE` for Chinese limit messages (`[1308]`, `使用上限`, `已达到...上限`, `限额将在...重置`, `超出...限额`), exported `parseQuotaResetMs(errorText, nowMs)` (bounded `15m..6h`) wired into `recordVendorCooldown`, stripped repeated `[sa-worker]` banners from failure summaries, and raised `sa-worker` sliding `maxTimeoutMs` cap to `Math.min(7200_000, Math.max(timeoutMs * 2, 4800_000))`.
+- **BUG-06 (False `judge.grounding` FAIL on `async_wakeup`)**: `collectGroundingFacts` now reads woken job `outputFilePath` / `digestPath` from disk (up to 8,000 chars head+tail) and tightens grounding fetch timeout to `4500ms`.
+- **BUG-07b (EN/ZH Review Verdict Parsing)**: Added `--role review` 1-line `VERDICT: APPROVE|CHANGES_REQUESTED|REJECT` prompt guidance in `bin/sa-worker` and upgraded `extractReviewVerdict` for English/Chinese bold and `总体结论` patterns (including on-disk reports).
+- **BUG-08 (Duplicate `job.interrupted_on_restart`)**: Fixed `recoverOrphanedJobsFromEvents` dual-key (`jobId` + `turnId:pillKey`) tracking and cross-checked `th.messages` so already-settled pills never emit duplicate restart markers.
+- **BUG-09 (Read-Only Scratch Inspection)**: Allowed read-only `rg`/`grep`/`awk`/`sed` in `validateDispatcherCommand` strictly on `$SA_SCRATCH_DIR` / `$SA_MEMORY_FILE` while blocking path traversal, external paths, `sed -i`, and `awk` redirections.
+- **BUG-10 (`turn.cancelled` Telemetry)**: Emitted `turn.cancelled` consistently when turns or pending dispatches are cancelled.
+- **BUG-11b (Failed Step Log Persistence)**: Always persist `step-*.log` (including live meta fallback and watchdog/exit banner) on failure or watchdog timeout even when stdout is empty.
+- **BUG-12 (`shadow` Supervision False Breakers)**: `shadow` supervision mode never emits blocking `attention.asked`, suppresses `drifting` early-break on cleanly completed (`exitCode === 0`) merged deliverables, and anchors evaluation on the thread's substantive task goal (`resolveSubstantiveTaskGoal`).
+- **Regression Suites**: Added `tests/v110-runtime-streaming-cooldown.test.mjs`, `tests/v110-blackboard-aoci-refiner.test.mjs`, and `tests/v110-orchestrator-realtime-autopilot.test.mjs` (345/345 isolated plugin tests passing).
+
 ## [10.8.0] — 2026-12-20
 
 ### Added & Hardened

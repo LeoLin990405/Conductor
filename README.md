@@ -4,12 +4,12 @@
 
 **Event-Driven, Verification-Engineered Super-Agent Plugin Suite for [Orca Desktop](https://github.com/stablyai/orca)**
 
-Zero runtime npm dependencies · Pure Node.js ESM · 4 native Orca plugins · Jev Cost-to-Outcome `model@effort` routing · 4-layer Verification Engineering (`sa-verify`) · Sigma delayed memory gate · MoL hidden cross-worker handoffs · HCP repo-declarative `.conductor/harness.json` · Real-time `memfw` memory loop.
+Zero runtime npm dependencies · Pure Node.js ESM · 4 native Orca plugins · AlphaCN-aligned pre-send Prompt Refiner & Autopilot · Realtime live log/trace streaming · Cross-worktree Session Blackboard + AOCI/CodeGraph adapter · Jev Cost-to-Outcome `model@effort` routing · 4-layer Verification Engineering (`sa-verify` + `DET-01..12`) · Sigma delayed memory gate · Real-time `memfw` memory loop.
 
 **English** · [**简体中文**](README.zh-CN.md)
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v10.8.0"><img src="https://img.shields.io/badge/release-v10.8.0-2563EB?style=flat-square" alt="v10.8.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v11.0.0"><img src="https://img.shields.io/badge/release-v11.0.0-2563EB?style=flat-square" alt="v11.0.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#included-orca-plugins"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#verification-engineering-v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -27,7 +27,9 @@ User / Slash Command (/plan /review /security /probe)
         │
         ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Super-Agent Supervisor (Event-Driven Async Wakeup · Zero Busy Polling) │
+│  Super-Agent Supervisor (Event-Driven Async Wakeup · Autopilot Mode)    │
+│   ├─ Prompt Refiner (v11.0) ──► Pre-send card + emergent profile        │
+│   ├─ Session Blackboard + AOCI/CodeGraph (v11.0) ──► L2/L1/L0 briefs    │
 │   ├─ Sigma Delayed Memory Gate ──► skip (fresh) / fast (cue) / deep+SAG │
 │   │                                 └─ auto-escalates after compaction  │
 │   ├─ HCP 3-Tier Harness ──► global → .conductor/harness.json → local    │
@@ -47,7 +49,7 @@ User / Slash Command (/plan /review /security /probe)
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  Independent 4-Layer Verification Engineering (`bin/sa-verify`, v10.3)  │
 │   L1 Scope & Test-Tamper Guard   L2 Isolated Deterministic Oracle       │
-│   L3 Red-Green Differential      L4 DET-01..10 Trajectory Audit         │
+│   L3 Red-Green Differential      L4 DET-01..12 Trajectory Audit         │
 │   └─ Tamper-evident VerificationReceipt (`receiptSha256`)               │
 └─────────────────────────────────────────────────────────────────────────┘
                 │
@@ -61,22 +63,22 @@ User / Slash Command (/plan /review /security /probe)
 
 | Plugin Key | Path | Role |
 |---|---|---|
-| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent Orchestrator**: Event-driven async wakeup supervisor, Freehand task decomposer & `/` slash commands, Jev Cost-to-Outcome `model@effort` budget router, Sigma delayed memory gate, MoL hidden cross-worker handoffs, HCP `.conductor/harness.json`, 4-layer Verification Engineering (`sa-verify` + `DET-01..10`), Worker Live Computer (structured tool trace + changed-file stream + 1-click Diff), interactive `memfw` memory confirmation cards, cold-storage Skill Hub recall, silent multi-vendor CLI delegation (`sa-worker`), user-configured SSH/Ego-lite fleet (`sa-fleet`), and Auto-Scheduler / Blurt `#auto` intake. |
+| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent Orchestrator**: Event-driven async wakeup supervisor with entry-confirmed Autopilot & End-of-Run Full Manifest, AlphaCN-aligned Pre-Send Prompt Refiner & emergent personal engineering profile, Cross-worktree Session Blackboard + read-only AOCI/CodeGraph adapter, Freehand task decomposer & `/` slash commands, Jev Cost-to-Outcome `model@effort` budget router, Sigma delayed memory gate, MoL hidden cross-worker handoffs, HCP `.conductor/harness.json`, 4-layer Verification Engineering (`sa-verify` + `DET-01..12`), Realtime Worker Live Computer (2s live log streaming + structured tool trace + changed-file stream + 1-click Diff), interactive `memfw` memory confirmation cards, cold-storage Skill Hub recall, silent multi-vendor CLI delegation (`sa-worker`), user-configured SSH/Ego-lite fleet (`sa-fleet`), and Auto-Scheduler / Blurt `#auto` intake. |
 | `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent Toolkit**: Safe CLI auto-updater (busy-session guard), Memory & Project Hub search, authoritative candidate review, and Ego-lite / CrossDesk browser fleet dispatch. |
 | `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar Status Bar**: Live multi-provider quota telemetry in the Orca status bar (powered by standalone stdlib [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py)). |
 | `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **Workspace Views**: One-click native left-sidebar Focus Views (via `project.setHidden` without interrupting running agents), collapsible color-coded project groups, live agent & git-dirty filters, worktree quick-jump/rename, and idle auto-tidy. |
 
 ---
 
-## Key Capabilities (`v10.3` → `v10.8`)
+## Key Capabilities (`v10.3` → `v11.0`)
 
-### 1. Verification Engineering (`v10.3`)
+### 1. Verification Engineering (`v10.3` → `v11.0`)
 Conductor strictly separates **Implementer** from **Verifier** via [`worker/verification/`](extensions/orca-plugin/worker/verification) and CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify), producing a tamper-evident `VerificationReceipt` with `receiptSha256`:
 
 - **L1 — Scope & Test-Tamper Guard** ([`contract.mjs`](extensions/orca-plugin/worker/verification/contract.mjs)): Enforces `allowedPaths` / `protectedPaths` (with explicit `allowProtectedMutations`), blocks newly added `skip` / `xfail` / `.only` / `assert True` and assertion deletions, while permitting legitimate removal of obsolete `@pytest.mark.xfail` markers.
 - **L2 — Isolated Deterministic Oracle** ([`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)): Runs frozen checks under a fresh `HOME` / `TMPDIR` sandbox, unsets `MEMFW_HOME` / `SA_MEMFW_VAULT`, and auto-prepends worktree `src/` & `packages/*/src` to `PYTHONPATH` to prevent editable-venv cross-worktree leakage.
 - **L3 — Red-Green Differential Proof** ([`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)): Checks out `baseRef` in a temporary detached worktree, overlays **only** the changed test files from `headRef`, and proves tests **FAIL (Red)** on base and **PASS (Green)** on head — eliminating vacuous always-green tests.
-- **L4 — Trajectory Audit (`DET-01..10`)** ([`eval-regression.mjs`](extensions/orca-plugin/worker/decision/eval-regression.mjs)): Deterministically flags shell prompt injection (`DET-05`), duplicate `turn.started` / `worker.runtime` emissions (`DET-06`), off-domain UI skill recalls (`DET-07`), read-only wakeup build escalations (`DET-08`), swapped/excluded-vendor failovers (`DET-09`), and incomplete scheduler telemetry or generic `"sa-worker"` cursor IDs (`DET-10`).
+- **L4 — Trajectory Audit (`DET-01..12`)** ([`eval-regression.mjs`](extensions/orca-plugin/worker/decision/eval-regression.mjs)): Deterministically flags shell prompt injection (`DET-05`), duplicate `turn.started` / `worker.runtime` emissions (`DET-06`), off-domain UI skill recalls (`DET-07`), read-only wakeup build escalations (`DET-08`), swapped/excluded-vendor failovers (`DET-09`), incomplete scheduler telemetry (`DET-10`), unclosed turns or queued `step.serialized` stall kills (`DET-11`), and `shadow`-mode blocking attention or unisolated parallel `--mode build` workers (`DET-12`).
 
 ```bash
 extensions/orca-plugin/bin/sa-verify \
@@ -113,6 +115,13 @@ Implemented in [`worker/decision/budget-router.mjs`](extensions/orca-plugin/work
   }
 }
 ```
+
+### 4. Realtime Streaming, Session Blackboard, AOCI/CodeGraph & Prompt Refiner (`v11.0`)
+- **Realtime Running Log & Trace Viewer** ([`RightRail.tsx`](extensions/orca-plugin/editor/src/components/RightRail.tsx), [`chat-store.mjs`](extensions/orca-plugin/worker/orchestrator/chat-store.mjs), [`cli-runner.mjs`](extensions/orca-plugin/worker/runtime/cli-runner.mjs)): Coalesces `zcode`/`pi-jsonl` token deltas to eliminate 1-char spam, normalizes `tool.updated` actions (`⚡ Bash`, `📖 Read`, `✏️ Edit`, `🔌 MCP`), streams live 120KB `metaLogPath` logs & enriched `traceEvents` every 2s with auto-follow / scroll-pause, and guarantees `step-*.log` persistence on failure or watchdog timeout.
+- **Cross-Worktree Shared Session Blackboard** ([`session-blackboard.mjs`](extensions/orca-plugin/worker/knowledge/session-blackboard.mjs), [`bin/sa-mem`](extensions/orca-plugin/bin/sa-mem)): Atomic `0600` per-thread store (strictly separated from `memfw`) with commit-aware staleness, `claim_lock` / `finding` sharing across parallel worktrees & failovers, and prompt-cache-ordered L2/L1/L0 briefs injected via `SA_BLACKBOARD_BRIEF_FILE`.
+- **Optional Read-Only AOCI-CODE + CodeGraph Adapter** ([`aoci-adapter.mjs`](extensions/orca-plugin/worker/knowledge/aoci-adapter.mjs)): Detects `aoci.txt`/`aoci.code.txt` and `.codegraph/` without external coupling, injects relevant FRAS entries before blind scans, and forbids editing `aoci.*.txt` inside parallel worktrees.
+- **AlphaCN-Aligned Pre-Send Prompt Refiner, Autopilot & End-of-Run Manifest** ([`prompt-refiner.mjs`](extensions/orca-plugin/worker/knowledge/prompt-refiner.mjs), [`PromptRefinerCard.tsx`](extensions/orca-plugin/editor/src/components/PromptRefinerCard.tsx)): Zero-preset emergent personal engineering profile (`~/.conductor/personal-profile.json`), instant client-side dimension toggles + 1-line tweak re-refine; confirming once at entry (`entryConfirmed: true`) enables mid-run Autopilot (gating only genuinely destructive actions/enforce guards) and produces ONE complete `[End-of-Run Full Manifest]` delivery ledger when the final background worker settles.
+- **12+ Live-Run Reliability Fixes**: Eliminated false `same_scratch_file` serialization and queued `job.stalled` kills, isolated parallel `--role research --mode build` worktrees, added Chinese quota reset-time cooldown parsing (`[1308]` / `parseQuotaResetMs`), fixed `async_wakeup` grounding with 8KB on-disk artifact facts, upgraded EN/ZH `reviewVerdict` parsing, fixed dual-key restart recovery, and prevented `shadow` supervision false breakers.
 
 ---
 

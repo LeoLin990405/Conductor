@@ -996,7 +996,8 @@ export function createWorkerRuntime(orca, options = {}) {
         worktreeSelector: params?.worktreeSelector || null,
         brainId: params?.brainId || null,
         targetHost: params?.targetHost || null,
-        newThread: wantsNew && !targetThreadId
+        newThread: wantsNew && !targetThreadId,
+        entryConfirmed: Boolean(params?.entryConfirmed)
       })
       if (res?.threadId && (typeof params?.asyncWorkers === 'boolean' || typeof params?.autoContinueOnWakeup === 'boolean') && !wantsNew) {
         supervisorChat.setThreadPrefs({
@@ -1260,9 +1261,54 @@ export function createWorkerRuntime(orca, options = {}) {
           worktreeSelector: input?.worktreeSelector || null,
           brainId: input?.brainId || null,
           targetHost: input?.targetHost || null,
-          newThread: Boolean(input?.newThread)
+          newThread: Boolean(input?.newThread),
+          entryConfirmed: Boolean(input?.entryConfirmed)
         })
       })
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.refinePrompt', async (input) =>
+        supervisorChat.refinePrompt({
+          threadId: input?.threadId || null,
+          rawText: typeof input?.rawText === 'string' ? input.rawText : '',
+          tweakInstruction: typeof input?.tweakInstruction === 'string' ? input.tweakInstruction : '',
+          currentDraft: input?.currentDraft || null,
+          worktreeSelector: input?.worktreeSelector || null,
+          worktreePath: typeof input?.worktreePath === 'string' ? input.worktreePath : ''
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.commitPromptRefinement', async (input) =>
+        supervisorChat.commitPromptRefinement({
+          selectedDimensions: Array.isArray(input?.selectedDimensions) ? input.selectedDimensions : [],
+          removedDimensions: Array.isArray(input?.removedDimensions) ? input.removedDimensions : [],
+          addedDimensions: Array.isArray(input?.addedDimensions) ? input.addedDimensions : [],
+          action: typeof input?.action === 'string' ? input.action : 'confirm',
+          tweakInstruction: typeof input?.tweakInstruction === 'string' ? input.tweakInstruction : ''
+        })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.getPersonalProfile', async () => supervisorChat.getPersonalProfile())
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.getBlackboard', async (input) =>
+        supervisorChat.getBlackboard({ threadId: input?.threadId || null })
+      )
+    )
+
+    trackDisposable(
+      orca.panels.handle('supervisor.getRepoCapabilities', async (input) =>
+        supervisorChat.getRepoCapabilities({
+          threadId: input?.threadId || null,
+          worktreePath: typeof input?.worktreePath === 'string' ? input.worktreePath : ''
+        })
+      )
     )
 
     trackDisposable(

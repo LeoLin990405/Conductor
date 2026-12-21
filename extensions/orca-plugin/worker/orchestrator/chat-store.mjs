@@ -10,8 +10,10 @@ import {
   extractReadableOutput,
   formatModelIdentity,
   getLocalHostId,
+  stripAnsi,
   validateFleetHostId
 } from '../runtime/index.mjs'
+import { extractStructuredTraceEvents } from './freehand-runtime.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -102,7 +104,7 @@ export function slimDelegationForTransport(d, { isRecentMsg = false } = {}) {
     elapsedMs: Number(d.elapsedMs || 0),
     traceCount,
     changedFileCount,
-    hasFullDetail: Boolean(rawCmd || rawOut || d.logPath || d.digestPath || traceCount > 0 || changedFileCount > 0)
+    hasFullDetail: Boolean(rawCmd || rawOut || d.logPath || d.metaLogPath || d.digestPath || traceCount > 0 || changedFileCount > 0)
   }
   if (d.agentLabel && d.agentLabel !== d.agentId) out.agentLabel = d.agentLabel
   if (d.vendor) out.vendor = d.vendor
@@ -127,6 +129,7 @@ export function slimDelegationForTransport(d, { isRecentMsg = false } = {}) {
   // Live working pills need streaming tail, watchdog timers & recent traces; settled pills load full details on-demand via `readStepDetail`
   if (isWorking) {
     if (d.progressTail) out.progressTail = String(d.progressTail).slice(-240)
+    if (d.metaLogPath) out.metaLogPath = d.metaLogPath
     if (Array.isArray(d.traceEvents) && d.traceEvents.length > 0) out.traceEvents = d.traceEvents.slice(-12)
     if (d.timeoutSec != null) out.timeoutSec = d.timeoutSec
     if (d.maxSec != null) out.maxSec = d.maxSec
@@ -892,6 +895,9 @@ export function readStepDetailFromThreads(threads, { threadId = null, msgId = nu
   if (!foundPill) return { ok: false, error: '未找到该步骤记录' }
 
   let fullOutput = String(foundPill.output || '')
+  let traceEvents = Array.isArray(foundPill.traceEvents) ? foundPill.traceEvents : []
+  let isLiveLog = false
+  const metaLogPath = foundPill.metaLogPath || null
   const MAX_LOG_READ = 120 * 1024
   if (foundPill.logPath && fs.existsSync(foundPill.logPath)) {
     try {
@@ -904,6 +910,49 @@ export function readStepDetailFromThreads(threads, { threadId = null, msgId = nu
       }
     } catch {
       // fallback to in-memory output
+    }
+  }
+  // BUG-02b: When worker is still running (or output is empty) and live metaLogPath exists on disk,
+  // read its latest 120KB, strip `[sa-worker:progress] ` prefixes, and recompute richer live traceEvents.
+  if ((foundPill.status === 'working' || !fullOutput.trim()) && metaLogPath && fs.existsSync(metaLogPath)) {
+    try {
+      const st = fs.statSync(metaLogPath)
+      let rawMetaTail = ''
+      let truncatedBytes = 0
+      if (st.size <= MAX_LOG_READ) {
+        rawMetaTail = fs.readFileSync(metaLogPath, 'utf8')
+      } else {
+        truncatedBytes = st.size - MAX_LOG_READ
+        const fd = fs.openSync(metaLogPath, 'r')
+        try {
+          const buf = Buffer.alloc(MAX_LOG_READ)
+          const bytesRead = fs.readSync(fd, buf, 0, MAX_LOG_READ, st.size - MAX_LOG_READ)
+          rawMetaTail = buf.subarray(0, bytesRead).toString('utf8')
+        } finally {
+          fs.closeSync(fd)
+        }
+      }
+      const cleanedLines = stripAnsi(rawMetaTail)
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\[sa-worker:progress\]\s*/i, ''))
+        .filter((line) => {
+          const t = line.trim()
+          return t.length >= 4 || t.startsWith('[sa-worker]')
+        })
+      const cleanedLive = cleanedLines.join('\n').trim()
+      if (cleanedLive) {
+        isLiveLog = true
+        fullOutput =
+          truncatedBytes > 0
+            ? `...[前部已截断 ${truncatedBytes} 字节，实时日志见 ${metaLogPath}]...\n\n${cleanedLive}`
+            : cleanedLive
+      }
+      const liveParsedTraces = extractStructuredTraceEvents(rawMetaTail, { maxEvents: 60 })
+      if (liveParsedTraces.length > traceEvents.length) {
+        traceEvents = liveParsedTraces
+      }
+    } catch {
+      // fail-open to in-memory output/traceEvents
     }
   }
   let digestContent = ''
@@ -929,9 +978,11 @@ export function readStepDetailFromThreads(threads, { threadId = null, msgId = nu
     status: foundPill.status,
     command: String(foundPill.command || ''),
     output: fullOutput,
+    isLiveLog,
+    metaLogPath,
     digestContent,
     progressTail: String(foundPill.progressTail || ''),
-    traceEvents: Array.isArray(foundPill.traceEvents) ? foundPill.traceEvents : [],
+    traceEvents,
     changedFiles: Array.isArray(foundPill.changedFiles) ? foundPill.changedFiles : [],
     logPath: foundPill.logPath || null,
     digestPath: foundPill.digestPath || null,

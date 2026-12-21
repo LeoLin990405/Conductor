@@ -6,16 +6,19 @@ import {
   ChevronDown,
   Cpu,
   FolderGit2,
+  Loader2,
   Lock,
   Server,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Square,
   X,
   Zap
 } from 'lucide-react'
 import { callWorker } from '../../../ui-shared/ipc'
-import { SupervisorSnapshot } from '../lib/types'
+import { PromptRefineResponse, PromptRefinementDraft, SupervisorSnapshot } from '../lib/types'
+import { PromptRefinerCard, PromptRefinerConfirmPayload } from './PromptRefinerCard'
 
 const CONFIRM_OPTIONS = [
   { id: 'off', label: '直跑', desc: '免确认直接派发' },
@@ -124,6 +127,22 @@ function extractLeadingSlashChain(draft: string, catalogByCmd: Map<string, Slash
   return { matched, rest: cursor }
 }
 
+const SHORT_CONTROL_WORDS_RE =
+  /^(?:好|好的|好吧|行|行吧|可以|没问题|继续|继续吧|继续推进|确认|确认执行|同意|批准|通过|跳过|不用了|算了|取消|停止|暂停|重试|全部按默认|按默认|默认即可|按这个做|就这样|谢谢|收到|明白|知道了|开始|执行|下一步|ok|okay|yes|yep|yeah|y|no|nope|n|go|go ahead|continue|proceed|confirm|confirmed|approve|approved|stop|cancel|abort|skip|done|thanks|thx|lgtm|ship it|default|all default|retry|sure)[。！!？?，,、~～.\s]*$/i
+
+const STRUCTURED_PROMPT_RE = /(?:^#{1,4}\s|^[-*•]\s|^\d+[.)]\s|```)/m
+
+export function shouldAutoRefineShortPrompt(rawText: string): boolean {
+  const clean = String(rawText || '').trim()
+  if (!clean) return false
+  if (clean.startsWith('/')) return false
+  if (clean.includes('\n') || clean.includes('\r')) return false
+  if (STRUCTURED_PROMPT_RE.test(clean)) return false
+  if (clean.length < 3 || clean.length > 64) return false
+  if (SHORT_CONTROL_WORDS_RE.test(clean)) return false
+  return true
+}
+
 interface ComposerDockProps {
   snap: SupervisorSnapshot
   draft: string
@@ -147,6 +166,15 @@ interface ComposerDockProps {
   onToggleAutoContinue: (next: boolean) => void
   onChangeMaxAutoWakeups: (nextLimit: number) => void
   onChangeDecisionHarness: (patch: Record<string, string>) => void
+  refinerResponse?: PromptRefineResponse | null
+  refiningPrompt?: boolean
+  autoRefineShort?: boolean
+  onToggleAutoRefineShort?: (next: boolean) => void
+  onRequestRefine?: (rawText?: string) => void
+  onReRefine?: (tweakInstruction: string, currentDraft: PromptRefinementDraft) => void
+  onConfirmRefine?: (payload: PromptRefinerConfirmPayload) => void
+  onSendOriginalFromRefine?: (draft: PromptRefinementDraft) => void
+  onCancelRefine?: () => void
 }
 
 export function ComposerDock({
@@ -171,7 +199,16 @@ export function ComposerDock({
   onToggleAsync,
   onToggleAutoContinue,
   onChangeMaxAutoWakeups,
-  onChangeDecisionHarness
+  onChangeDecisionHarness,
+  refinerResponse = null,
+  refiningPrompt = false,
+  autoRefineShort = false,
+  onToggleAutoRefineShort,
+  onRequestRefine,
+  onReRefine,
+  onConfirmRefine,
+  onSendOriginalFromRefine,
+  onCancelRefine
 }: ComposerDockProps) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const [strategyOpen, setStrategyOpen] = useState(false)
@@ -390,6 +427,18 @@ export function ComposerDock({
     return groups
   }, [slashMatches])
 
+  const handlePrimarySubmit = () => {
+    const clean = draft.trim()
+    if (!clean || sending || lockComposer) return
+    if (autoRefineShort && onRequestRefine && !refinerResponse && !refiningPrompt && shouldAutoRefineShortPrompt(clean)) {
+      onRequestRefine(clean)
+      return
+    }
+    onSend()
+  }
+
+  const canRefineDraft = Boolean(draft.trim()) && !draft.trim().startsWith('/') && !lockComposer && !sending
+
   return (
     <div className="fd-composer-wrap">
       {errorBanner && <div className="fd-err-banner">连接异常：{errorBanner}</div>}
@@ -414,6 +463,17 @@ export function ComposerDock({
             一键全停
           </button>
         </div>
+      )}
+
+      {refinerResponse?.draft && onReRefine && onConfirmRefine && onSendOriginalFromRefine && onCancelRefine && (
+        <PromptRefinerCard
+          response={refinerResponse}
+          refining={refiningPrompt}
+          onReRefine={onReRefine}
+          onConfirm={onConfirmRefine}
+          onSendOriginal={onSendOriginalFromRefine}
+          onCancel={onCancelRefine}
+        />
       )}
 
       <div className={`fd-composer-box${lockComposer ? ' is-locked' : ''}`}>
@@ -537,7 +597,7 @@ export function ComposerDock({
             }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
-              if (draft.trim() && !sending && !lockComposer) onSend()
+              handlePrimarySubmit()
             }
           }}
         />
@@ -777,6 +837,40 @@ export function ComposerDock({
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
+
+            {onRequestRefine && (
+              <button
+                type="button"
+                className={`fd-claude-ghost-btn fd-refine-trigger${refinerResponse || refiningPrompt ? ' is-active' : ''}`}
+                disabled={!canRefineDraft || refiningPrompt}
+                onClick={() => onRequestRefine(draft)}
+                title="智能补全并结构化当前提示词（确认一次后全程自动推进）"
+              >
+                {refiningPrompt ? (
+                  <Loader2 size={12} className="fd-spin" />
+                ) : (
+                  <Sparkles size={12} className="fd-ghost-ico" />
+                )}
+                <span>{refiningPrompt ? '优化中…' : '优化'}</span>
+              </button>
+            )}
+
+            {onToggleAutoRefineShort && (
+              <button
+                type="button"
+                className={`fd-claude-ghost-btn fd-auto-refine-pill${autoRefineShort ? ' is-active' : ''}`}
+                onClick={() => onToggleAutoRefineShort(!autoRefineShort)}
+                aria-pressed={autoRefineShort}
+                title={
+                  autoRefineShort
+                    ? '已开启：发送短口语需求时自动弹出提示词补全确认卡（自动跳过 /命令 与「继续/好的/可以」等短控制词）'
+                    : '点击开启：发送短口语需求时自动补全提示词，确认一次后全程自动推进'
+                }
+              >
+                <span className={`fd-auto-refine-dot${autoRefineShort ? ' is-on' : ''}`} />
+                <span>短句自动优化</span>
+              </button>
+            )}
           </div>
 
           <div className="fd-composer-actions">
@@ -824,8 +918,14 @@ export function ComposerDock({
                 type="button"
                 className="fd-claude-send-btn"
                 disabled={sending || !draft.trim()}
-                onClick={onSend}
-                title={sending ? '发送中…' : '发送消息 (Enter)'}
+                onClick={handlePrimarySubmit}
+                title={
+                  sending
+                    ? '发送中…'
+                    : autoRefineShort && shouldAutoRefineShortPrompt(draft) && !refinerResponse
+                      ? '先优化补全提示词再自动推进 (Enter)'
+                      : '发送消息 (Enter)'
+                }
                 aria-label={sending ? '发送中' : '发送消息'}
               >
                 <ArrowUp size={16} strokeWidth={2.25} />

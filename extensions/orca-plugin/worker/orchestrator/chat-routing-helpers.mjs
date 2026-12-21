@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 
 import {
   assembleFuguTeam,
+  evaluateSupervisionProgress,
   getAgentCostProfile,
   normalizeBudgetUtilityConfig,
   recordStickySessionRoute,
@@ -12,7 +13,21 @@ import {
   routeWithBudgetUtility
 } from '../decision/index.mjs'
 import {
+  compileBlackboardBrief,
+  detectRepoIntelligenceCapabilities,
+  formatRepoCapabilitiesBrief,
+  lookupAociEntries,
+  readPersonalProfile,
+  readSessionBlackboard,
+  recordProfileCommit,
+  refinePromptDraft,
+  shouldSuggestAutoRefine,
+  upsertBlackboardEntry,
+  writeBlackboardBriefFile
+} from '../knowledge/index.mjs'
+import {
   SLASH_COMMAND_CATALOG,
+  extractReadableOutput,
   getLocalHostId,
   parseSlashInput,
   resolveVendorSlashDispatch,
@@ -29,6 +44,8 @@ import {
 import {
   computeTicketStage,
   extractPartialReplyStream,
+  extractReviewVerdict,
+  extractStructuredTraceEvents,
   parseSaWorkerCommandSpec,
   rewriteSaWorkerCommand
 } from './freehand-runtime.mjs'
@@ -54,6 +71,7 @@ export {
   FREEHAND_ORCHESTRATE_COMMANDS,
   diffChangedFiles,
   discoverFreehandSlashCommands,
+  extractReviewVerdict,
   isWorkbenchArtifactPath,
   mergeChangedFileLists,
   resolveFreehandSlashPreflight
@@ -64,16 +82,70 @@ const execFileAsync = promisify(execFile)
 const SCRATCH_ONLY_READONLY_RE =
   /(?:只读|不改仓库|不修改仓库|禁止修改仓库|不得修改[^\n]{0,12}仓库|不改[^\n]{0,10}代码|不碰[^\n]{0,10}仓库|仅写[^\n]{0,16}scratch|只写[^\n]{0,16}scratch|落盘到[^\n]{0,20}(?:scratch|\$SA_SCRATCH_DIR))/i
 const REPO_WRITE_INTENT_RE = /(?:修改[^\n]{0,10}源码|改动[^\n]{0,10}代码|git\s+commit|提交代码|实现[^\n]{0,14}并跑测试)/i
-const SCRATCH_FILE_TARGET_RE =
-  /(?:\$SA_SCRATCH_DIR|\$\{SA_SCRATCH_DIR\}|\/\.conductor\/threads\/[^/\s"']+\/scratch|\bscratch)\/([a-zA-Z0-9._-]+\.(?:md|markdown|txt|json|ya?ml|patch|diff|py|js|mjs|ts|tsx|sh))/gi
+const SCRATCH_PATH_BASENAME_SRC =
+  '(?:\\$SA_SCRATCH_DIR|\\$\\{SA_SCRATCH_DIR\\}|\\/\\.conductor\\/threads\\/[^/\\s"\']+\\/scratch|\\bscratch)\\/([a-zA-Z0-9._-]+\\.(?:md|markdown|txt|json|ya?ml|patch|diff|py|js|mjs|ts|tsx|sh))'
+const SHELL_SCRATCH_WRITE_RE = new RegExp(
+  `(?:(?:^|[\\s;|&])(?:1?>|>>)\\s*|(?:\\|\\s*tee(?:\\s+-a)?\\s+))["']?${SCRATCH_PATH_BASENAME_SRC}["']?`,
+  'gi'
+)
+const PROMPT_EXPLICIT_WRITE_SCRATCH_RE = new RegExp(
+  `(?:写入|落盘到?|输出到?|保存到?|补写[^\\n]{0,12}到|只写|仅写|write\\s+to|save\\s+to|output\\s+to)\\s*["'\`]?${SCRATCH_PATH_BASENAME_SRC}`,
+  'gi'
+)
+
+/**
+ * Strip the quoted prompt payload of a `sa-worker` command so shell-level redirection
+ * detection (`>`, `>>`, `tee`) only sees actual outer shell redirections, not prompt prose.
+ */
+function stripSaWorkerPromptQuotesForShellRedirects(cmd) {
+  const s = String(cmd || '')
+  let out = ''
+  let i = 0
+  while (i < s.length) {
+    const ch = s[i]
+    if (ch === "'") {
+      // Preserve single-quoted scratch paths right after `>` / `>>` / `tee`
+      const before = out.slice(-16)
+      const isRedirectTarget = /(?:>|>>|\btee(?:\s+-a)?)\s*$/.test(before)
+      let j = i + 1
+      while (j < s.length && s[j] !== "'") j += 1
+      const inner = s.slice(i + 1, j)
+      out += isRedirectTarget ? `'${inner}'` : "''"
+      i = j < s.length ? j + 1 : s.length
+    } else if (ch === '"') {
+      const before = out.slice(-16)
+      const isRedirectTarget = /(?:>|>>|\btee(?:\s+-a)?)\s*$/.test(before)
+      let j = i + 1
+      let inner = ''
+      while (j < s.length && s[j] !== '"') {
+        if (s[j] === '\\' && j + 1 < s.length) {
+          inner += s[j] + s[j + 1]
+          j += 2
+          continue
+        }
+        inner += s[j]
+        j += 1
+      }
+      out += isRedirectTarget ? `"${inner}"` : '""'
+      i = j < s.length ? j + 1 : s.length
+    } else {
+      out += ch
+      i += 1
+    }
+  }
+  return out
+}
 
 /**
  * Analyze a parallel dispatch batch to:
  *   1. Identify true repo-modifying `build` workers (skipping wasteful git worktree clones for
  *      scratch-only writers that explicitly declare the repo read-only).
- *   2. Detect same-scratch-file write collisions across concurrent workers (e.g. two parallel
- *      workers targeting `$SA_SCRATCH_DIR/step4-plan.md`) so colliding writers are serialized in
- *      order while disjoint workers remain fully parallel.
+ *   2. Detect same-scratch-file WRITE collisions across concurrent workers using ONLY explicit
+ *      write targets (`--output-file`, shell `>`/`>>`/`tee` targets, or explicit write-verb targets
+ *      when `--output-file` is omitted) — NEVER scanning read-only prompt references like
+ *      `必读来源: .../scratch/exec_plan_v1.md`.
+ *   3. Enforce worktree isolation for ANY parallel `--mode build` worker (including
+ *      `--role research --mode build`) unless strictly scratch-only or using an external worktree.
  */
 export function analyzeParallelBatchPlan(batchEntries = []) {
   const repoBuildEntries = []
@@ -85,18 +157,34 @@ export function analyzeParallelBatchPlan(batchEntries = []) {
     const cmd = String(entry?.act?.command || '')
     const sp = parseSaWorkerCommandSpec(cmd)
     if (!sp) continue
-    const isReadOnlyRole = ['research', 'review'].includes(sp.role) || sp.mode === 'plan'
+    // BUG-03: ANY parallel `--mode build` worker (even `--role research --mode build`) requires
+    // worktree isolation unless explicitly scratch-only or targeting an external worktree.
+    const isReadOnlyRole = sp.mode === 'plan' || (['research', 'review'].includes(sp.role) && sp.mode !== 'build')
 
-    // Extract explicit scratch file targets (`--output-file` or scratch/<file> references in command)
+    // BUG-01: Extract ONLY explicit scratch WRITE targets (`--output-file`, shell `>`/`>>`/`tee`).
+    // Never treat read-only prompt references (`必读来源: .../scratch/exec_plan_v1.md`) as write targets.
     const targetFiles = new Set()
+    let hasShellScratchRedirect = false
     if (sp.outputFile) {
       const base = path.basename(String(sp.outputFile).trim())
       if (base && !base.startsWith('.')) targetFiles.add(base.toLowerCase())
     }
+    const shellSurface = stripSaWorkerPromptQuotesForShellRedirects(cmd)
+    SHELL_SCRATCH_WRITE_RE.lastIndex = 0
     let m
-    SCRATCH_FILE_TARGET_RE.lastIndex = 0
-    while ((m = SCRATCH_FILE_TARGET_RE.exec(cmd)) !== null) {
-      if (m[1]) targetFiles.add(m[1].toLowerCase())
+    while ((m = SHELL_SCRATCH_WRITE_RE.exec(shellSurface)) !== null) {
+      if (m[1]) {
+        targetFiles.add(m[1].toLowerCase())
+        hasShellScratchRedirect = true
+      }
+    }
+    // Fallback for legacy scratch-only prompts that omit `--output-file` and declare an explicit write verb
+    // (e.g. "把结论写入 $SA_SCRATCH_DIR/step4-plan.md"); skipped whenever `--output-file` is already specified.
+    if (!sp.outputFile && !hasShellScratchRedirect) {
+      PROMPT_EXPLICIT_WRITE_SCRATCH_RE.lastIndex = 0
+      while ((m = PROMPT_EXPLICIT_WRITE_SCRATCH_RE.exec(cmd)) !== null) {
+        if (m[1]) targetFiles.add(m[1].toLowerCase())
+      }
     }
 
     const isScratchOnlyWriter =
@@ -106,7 +194,7 @@ export function analyzeParallelBatchPlan(batchEntries = []) {
       !REPO_WRITE_INTENT_RE.test(cmd)
 
     const usesExternalWorktree =
-      /\/tmp\/[^\s"'`]+|git\s+(?:-C\s+\S+\s+)?worktree\s+add\b/i.test(cmd)
+      /\/tmp\/(?![^\s"'`]*\/\.conductor\/threads\/)[^\s"'`]+|git\s+(?:-C\s+\S+\s+)?worktree\s+add\b/i.test(cmd)
     if (!isReadOnlyRole) {
       if (isScratchOnlyWriter || usesExternalWorktree) {
         scratchOnlyEntries.push(entry)
@@ -115,8 +203,8 @@ export function analyzeParallelBatchPlan(batchEntries = []) {
       }
     }
 
-    // Track scratch writers (either build mode or explicit --output-file) for same-file collision detection
-    const isScratchWriter = (!isReadOnlyRole || Boolean(sp.outputFile)) && targetFiles.size > 0
+    // Track explicit scratch writers (`--output-file`, shell redirects, or explicit write-target build workers)
+    const isScratchWriter = targetFiles.size > 0 && (!isReadOnlyRole || Boolean(sp.outputFile) || hasShellScratchRedirect)
     if (isScratchWriter) {
       for (const fname of targetFiles) {
         if (!writersByScratchFile.has(fname)) writersByScratchFile.set(fname, [])
@@ -1264,6 +1352,103 @@ export function resolveInitialWorkerPillIdentity({ act, stepSpec, meta, roster =
   }
 }
 
+function readBestDiskEvidence(primaryText = '', { outputFilePath = '', digestPath = '' } = {}, maxChars = 8000) {
+  let best = String(primaryText || '')
+  const candidates = [outputFilePath, digestPath].filter((fp) => typeof fp === 'string' && fp.trim())
+  for (const fp of candidates) {
+    try {
+      if (!fs.existsSync(fp)) continue
+      const diskOut = fs.readFileSync(fp, 'utf8').trim()
+      if (diskOut.length > best.length) {
+        best = diskOut
+      }
+    } catch {
+      // ignore unreadable scratch file
+    }
+  }
+  return sliceReportExcerpt(best, maxChars)
+}
+
+/**
+ * Product Principle #2: Build a complete `[End-of-Run Full Manifest]` block when the last active
+ * background job of a thread finishes (`activeJobs.length === 0`), summarizing all batch workers
+ * (title, agent, model, elapsed, status, branch/merge, changed files, review verdict, errors)
+ * so the Brain outputs ONE complete structured delivery ledger.
+ */
+export function buildEndOfRunManifestBlock(thread, { completedJob = null } = {}) {
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : []
+  let startIdx = 0
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i]?.role === 'user') {
+      startIdx = i + 1
+      break
+    }
+  }
+  const seenKeys = new Set()
+  const workers = []
+  const pushPill = (d, msgId = '') => {
+    if (!d || (d.role !== 'worker' && d.role !== 'fleet')) return
+    const k = d.jobId || `${msgId}:${d.key}`
+    if (seenKeys.has(k)) return
+    seenKeys.add(k)
+    workers.push(d)
+  }
+  for (let i = startIdx; i < msgs.length; i += 1) {
+    const m = msgs[i]
+    if (m?.role !== 'assistant' || !Array.isArray(m.delegations)) continue
+    for (const d of m.delegations) pushPill(d, m.id || '')
+  }
+  if (completedJob?.pill) {
+    pushPill(completedJob.pill, completedJob.turnId || '')
+  }
+  if (workers.length === 0) return ''
+
+  let doneCount = 0
+  let failedCount = 0
+  let totalElapsedSec = 0
+  const allChangedFiles = new Map()
+  const rows = workers.map((d, idx) => {
+    const st = String(d.status || 'done').toLowerCase()
+    if (st === 'done') doneCount += 1
+    else if (st === 'failed' || st === 'error' || st === 'stalled') failedCount += 1
+    const sec = Math.max(0, Math.round(Number(d.elapsedMs || 0) / 1000))
+    totalElapsedSec += sec
+    const changed = Array.isArray(d.changedFiles) ? d.changedFiles : []
+    for (const f of changed) {
+      if (f?.path) allChangedFiles.set(f.path, f.status || 'M')
+    }
+    const branchInfo = d.mergeConflictBranch
+      ? `conflict:${d.mergeConflictBranch}`
+      : d.isolatedBranch
+        ? `merged:${d.isolatedBranch}`
+        : 'main'
+    const filesStr =
+      changed.length > 0
+        ? changed.slice(0, 8).map((f) => `${f.status || 'M'}:${f.path}`).join(', ') +
+          (changed.length > 8 ? ` (+${changed.length - 8} more)` : '')
+        : 'none'
+    const extras = [
+      d.reviewVerdict ? `verdict=${d.reviewVerdict}` : null,
+      d.outputFilePath ? `output=${path.basename(d.outputFilePath)}` : null,
+      d.failoverNote ? `failover="${d.failoverNote}"` : null,
+      d.error ? `error="${String(d.error).slice(0, 140)}"` : null
+    ]
+      .filter(Boolean)
+      .join(' | ')
+    const agent = d.agentLabel || d.agentId || 'worker'
+    const model = d.modelUsed || 'default'
+    return `${idx + 1}. [${st}] ${d.title || d.key} | agent=${agent} | model=${model} | elapsed=${sec}s | branch=${branchInfo} | files=${filesStr}${extras ? ` | ${extras}` : ''}`
+  })
+
+  const uniqueFiles = Array.from(allChangedFiles.entries()).map(([p, st]) => `${st}:${p}`)
+  return [
+    `[End-of-Run Full Manifest — ALL background jobs finished (${workers.length} total: ${doneCount} done, ${failedCount} failed, sumElapsed=${totalElapsedSec}s)]`,
+    ...rows,
+    `All Changed Files (${uniqueFiles.length}): ${uniqueFiles.length > 0 ? uniqueFiles.slice(0, 40).join(', ') : 'none'}`,
+    'End-of-Run Delivery Instruction: All background workers for this run have finished. Output ONE complete, structured Chinese Markdown delivery ledger via {"action":"reply","content":"..."} covering: (1) 子任务完成矩阵（切片/厂商模型/耗时/状态/分支与合入结果）, (2) 改动文件全清单与核心变更摘要, (3) 验证与门禁结果（命令/退出码/通过与未覆盖项）, (4) 遗留风险与待拍板高危项, (5) 如有高价值跨会话经验则附带统一 memoryProposals 供一次勾选沉淀。'
+  ].join('\n')
+}
+
 export function buildAsyncWakeupPromptAndFact({
   job,
   res,
@@ -1271,6 +1456,7 @@ export function buildAsyncWakeupPromptAndFact({
   isStallWakeup = false,
   liveThread = null,
   liveSiblingJobsBlock = '',
+  endOfRunManifestBlock = '',
   extractReadableFn = (s) => String(s || ''),
   formatModelIdentityFn = (s) => String(s || ''),
   formatCleanWakeupWorkerLabelFn = (l, id) => l || id || 'worker'
@@ -1281,15 +1467,12 @@ export function buildAsyncWakeupPromptAndFact({
     Array.isArray(p.changedFiles) && p.changedFiles.length > 0
       ? p.changedFiles.slice(0, 12).map((f) => `${f.status}:${f.path}`).join(', ')
       : 'none'
-  let readableExcerpt = extractReadableFn(String(p.output || '(no output)'))
-  if (p.outputFilePath) {
-    try {
-      const diskOut = fs.existsSync(p.outputFilePath) ? fs.readFileSync(p.outputFilePath, 'utf8').trim() : ''
-      if (diskOut.length > readableExcerpt.length) readableExcerpt = diskOut
-    } catch {
-      // ignore unreadable scratch file
-    }
-  }
+  const baseReadable = extractReadableFn(String(p.output || '(no output)'))
+  const readableExcerpt = readBestDiskEvidence(
+    baseReadable,
+    { outputFilePath: p.outputFilePath || '', digestPath: p.digestPath || '' },
+    8000
+  )
   const effectiveJobStatus = isStallWakeup ? 'stalled' : job?.status || 'done'
   const eventDirective =
     eventMeta?.kind === 'job.stalled' || eventMeta?.eventKind === 'job.empty_exit'
@@ -1311,9 +1494,12 @@ export function buildAsyncWakeupPromptAndFact({
     eventDirective,
     readOnlyGuardLine,
     liveSiblingJobsBlock || null,
-    `Output excerpt:\n${readableExcerpt.slice(0, 2600)}`,
+    endOfRunManifestBlock || null,
+    `Output excerpt:\n${sliceReportExcerpt(readableExcerpt, 3200)}`,
     '',
-    'Instruction: A background worker event just woke you up. Summarize concisely in Chinese and act on the event (auto-retry with another vendor if instructed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}).'
+    endOfRunManifestBlock
+      ? 'Instruction: The final background worker just finished and no active jobs remain. Follow the End-of-Run Delivery Instruction above to output ONE complete structured delivery ledger via {"action":"reply",...}.'
+      : 'Instruction: A background worker event just woke you up. Summarize concisely in Chinese and act on the event (auto-retry with another vendor if instructed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}).'
   ]
     .filter((x) => x !== null)
     .join('\n')
@@ -1325,14 +1511,15 @@ export function buildAsyncWakeupPromptAndFact({
     elapsedSec: sec,
     ...(p.isolatedBranch ? { mergeSummary: p.mergeConflictBranch ? `merge_conflict:${p.mergeConflictBranch}` : `merged:${p.isolatedBranch}` } : {}),
     ...(p.failoverNote ? { failoverNote: p.failoverNote } : {}),
-    ...(p.outputFilePath ? { outputFile: p.outputFilePath } : {}),
+    ...(p.outputFilePath ? { outputFile: p.outputFilePath, outputFilePath: p.outputFilePath } : {}),
+    ...(p.digestPath ? { digestPath: p.digestPath } : {}),
     status: effectiveJobStatus,
     exitCode: res?.exitCode ?? (effectiveJobStatus === 'done' ? 0 : 1),
     error: p.error || null,
     changedFiles: Array.isArray(p.changedFiles)
       ? p.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
       : [],
-    outputTail: sliceReportExcerpt(readableExcerpt, 5400)
+    outputTail: sliceReportExcerpt(readableExcerpt, 8000)
   }
 
   return { effectiveJobStatus, wakeupPrompt, wakeupFact }
@@ -1507,7 +1694,22 @@ export function buildGroundingExecutionFacts(
   { thread = null, maxPriorSiblings = 4, maxOutputTailChars = 2600, maxPriorSiblingChars = 1200 } = {}
 ) {
   const out = []
-  if (assistantMsg?._wakeupFact) out.push(assistantMsg._wakeupFact)
+  if (assistantMsg?._wakeupFact) {
+    const wf = { ...assistantMsg._wakeupFact }
+    // BUG-06: Enrich async_wakeup fact directly from on-disk outputFilePath / digestPath (up to 8,000 chars)
+    // so Nemotron verifies against actual saved report evidence instead of a truncated stdout stub.
+    const wfOutFile = wf.outputFilePath || wf.outputFile || ''
+    const wfDigest = wf.digestPath || ''
+    if (wfOutFile || wfDigest) {
+      const wakeupBudget = Math.max(8000, Number(maxOutputTailChars || 2600))
+      wf.outputTail = readBestDiskEvidence(
+        wf.outputTail || '',
+        { outputFilePath: wfOutFile, digestPath: wfDigest },
+        wakeupBudget
+      )
+    }
+    out.push(wf)
+  }
   for (const d of assistantMsg?.delegations || []) {
     if (!d) continue
     if (d.status === 'working') {
@@ -1524,7 +1726,11 @@ export function buildGroundingExecutionFacts(
       continue
     }
     const readable = extractReadableFn(String(d.output || ''))
-    const excerpt = sliceReportExcerpt(readable, maxOutputTailChars)
+    const excerpt = readBestDiskEvidence(
+      readable,
+      { outputFilePath: d.outputFilePath || '', digestPath: d.digestPath || '' },
+      maxOutputTailChars
+    )
     out.push({
       title: d.title || d.agentLabel || '步骤',
       role: d.role || 'shell',
@@ -1536,6 +1742,7 @@ export function buildGroundingExecutionFacts(
       error: d.error || null,
       ...(d.failoverNote ? { failoverNote: d.failoverNote } : {}),
       ...(d.outputFilePath ? { outputFile: d.outputFilePath } : {}),
+      ...(d.digestPath ? { digestPath: d.digestPath } : {}),
       changedFiles: Array.isArray(d.changedFiles)
         ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`)
         : [],
@@ -1555,6 +1762,11 @@ export function buildGroundingExecutionFacts(
         if (!d || d.status === 'working') continue
         if (currentJobId && d.jobId === currentJobId) continue
         const readable = extractReadableFn(String(d.output || '')).trim()
+        const siblingExcerpt = readBestDiskEvidence(
+          readable,
+          { outputFilePath: d.outputFilePath || '', digestPath: d.digestPath || '' },
+          maxPriorSiblingChars
+        )
         siblings.push({
           title: d.title || d.agentLabel || '前置任务',
           role: d.role || 'worker',
@@ -1566,10 +1778,11 @@ export function buildGroundingExecutionFacts(
           error: d.error || null,
           ...(d.failoverNote ? { failoverNote: d.failoverNote } : {}),
           ...(d.outputFilePath ? { outputFile: d.outputFilePath } : {}),
+          ...(d.digestPath ? { digestPath: d.digestPath } : {}),
           changedFiles: Array.isArray(d.changedFiles)
             ? d.changedFiles.slice(0, 6).map((f) => `${f.status || 'M'}:${f.path || ''}`)
             : [],
-          outputTail: sliceReportExcerpt(readable, maxPriorSiblingChars),
+          outputTail: siblingExcerpt,
           isPriorSibling: true
         })
       }
@@ -1578,6 +1791,8 @@ export function buildGroundingExecutionFacts(
   }
   return out
 }
+
+export const collectGroundingFacts = buildGroundingExecutionFacts
 
 /**
  * Sequential intra-batch worker evaluation with automatic multi-vendor spread (Conductor v10.0).
@@ -2015,4 +2230,556 @@ export function formatHiddenHandoffBlock(
     block,
     sourceCount: picked.length
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// v11.0 Autopilot, Supervision, Live Trace, Blackboard/AOCI & PromptRefiner Helpers
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const SHORT_CONTROL_FOLLOWUP_RE =
+  /^(?:继续|继续推进|接着做|接着推进|继续执行|调整思路继续推进|忽略提醒继续原计划|好的|好|可以|可以的|确认|没问题|按这个来|全部按默认|开始|开始吧|ok|okay|yes|go|continue|proceed|lgtm|approved?)[。！!.,，\s]*$/i
+
+const DESTRUCTIVE_AUTOPILOT_CMD_RE =
+  /(?:\bgit\s+push\b[^\n]*?(?:--force\b|--force-with-lease\b|-f\b|--delete\b|\s:[a-zA-Z0-9._/-]+)|\brm\s+-rf\s+(?:\/|~|\$HOME|\*)|\bgh\s+repo\s+delete\b|\baws\s+s3\s+(?:rm|rb)\b|\bkubectl\s+delete\b|\bdrop\s+(?:database|table)\b)/i
+
+export function isDestructiveOrBlockingCommand(cmd = '') {
+  return DESTRUCTIVE_AUTOPILOT_CMD_RE.test(String(cmd || ''))
+}
+
+export function resolveSubstantiveTaskGoal(thread) {
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : []
+  const userTexts = msgs
+    .filter((m) => m?.role === 'user' && String(m.content || '').trim())
+    .map((m) => String(m.content || '').trim())
+  const substantive = userTexts.filter((t) => t.length >= 16 && !SHORT_CONTROL_FOLLOWUP_RE.test(t))
+  const parts = []
+  const title = String(thread?.title || '').trim()
+  if (title && title !== '新协作对话') parts.push(`任务标题: ${title}`)
+  if (substantive.length > 0) {
+    parts.push(`原始目标: ${substantive[0].slice(0, 460)}`)
+    const latest = substantive.at(-1)
+    if (latest && latest !== substantive[0]) {
+      parts.push(`最新补充: ${latest.slice(0, 260)}`)
+    }
+  } else if (userTexts.length > 0) {
+    parts.push(userTexts[0].slice(0, 500))
+  }
+  return parts.join('\n').slice(0, 800)
+}
+
+export function extractCandidateRepoPaths(command = '', outputFilePath = '') {
+  const out = new Set()
+  if (outputFilePath) out.add(String(outputFilePath).trim())
+  const raw = String(command || '')
+  const pathRe = /\b((?:extensions|worker|editor|src|packages|apps|tests|bin|docs|scripts)\/[a-zA-Z0-9._/-]+\.[a-zA-Z0-9]{1,8})\b/g
+  let m
+  while ((m = pathRe.exec(raw)) !== null) {
+    if (m[1]) out.add(m[1])
+    if (out.size >= 12) break
+  }
+  return Array.from(out)
+}
+
+export function prepareWorkerBlackboardContext({
+  threadId,
+  threadsBaseDir,
+  scratchDir,
+  effectiveCwd,
+  pill,
+  stepRole,
+  stepCmdSpec,
+  command,
+  beforeHead
+}) {
+  const claimedPaths = extractCandidateRepoPaths(command, pill?.outputFilePath || '')
+  let blackboardBriefFile = ''
+  try {
+    const isWriteStep =
+      stepCmdSpec?.mode === 'build' ||
+      ['implement', 'architect', 'debug'].includes(stepRole) ||
+      Boolean(pill?.outputFilePath)
+    if (isWriteStep && claimedPaths.length > 0) {
+      upsertBlackboardEntry(
+        threadId,
+        {
+          kind: 'claim_lock',
+          key: pill.key,
+          summary: `${pill.title || pill.key} (${pill.agentId || 'worker'})`,
+          detail: `role=${stepRole} mode=${stepCmdSpec?.mode || 'auto'} paths=${claimedPaths.join(', ')}`,
+          author: pill.agentId || 'worker',
+          commitSha: beforeHead || '',
+          paths: claimedPaths,
+          status: 'active'
+        },
+        { baseDir: threadsBaseDir }
+      )
+    }
+    const bbCompiled = compileBlackboardBrief({
+      threadId,
+      baseDir: threadsBaseDir,
+      role: stepRole,
+      targetPaths: claimedPaths,
+      currentHead: beforeHead || '',
+      maxChars: 2200
+    })
+    let repoIntelBlock = ''
+    if (effectiveCwd) {
+      const caps = detectRepoIntelligenceCapabilities(effectiveCwd)
+      if (caps?.hasAoci || caps?.hasCodeGraph) {
+        const matched = caps.hasAoci ? lookupAociEntries(effectiveCwd, claimedPaths, { maxEntries: 10 }) : []
+        repoIntelBlock = formatRepoCapabilitiesBrief(caps, matched)
+      }
+    }
+    const combinedBrief = [bbCompiled?.text || '', repoIntelBlock].filter(Boolean).join('\n\n').trim()
+    if (combinedBrief) {
+      blackboardBriefFile = writeBlackboardBriefFile(threadId, combinedBrief, {
+        scratchDir,
+        baseDir: threadsBaseDir
+      })
+    }
+  } catch {
+    blackboardBriefFile = ''
+  }
+  return { blackboardBriefFile, claimedPaths }
+}
+
+export function publishWorkerBlackboardFailover({ threadId, threadsBaseDir, pill, beforeHead, claimedPaths }) {
+  try {
+    upsertBlackboardEntry(
+      threadId,
+      {
+        kind: 'env_fact',
+        key: `failover:${pill.key}`,
+        summary: `Failover on ${pill.title || pill.key}: ${pill.failoverNote}`,
+        detail: String(pill.failoverNote || '').slice(0, 260),
+        author: pill.agentId || 'worker',
+        commitSha: beforeHead || '',
+        paths: claimedPaths || [],
+        status: 'active'
+      },
+      { baseDir: threadsBaseDir }
+    )
+  } catch {
+    // fail-open
+  }
+}
+
+export async function publishWorkerBlackboardCompletion({
+  threadId,
+  threadsBaseDir,
+  effectiveCwd,
+  pill,
+  beforeHead,
+  claimedPaths
+}) {
+  try {
+    const afterHead = effectiveCwd ? await readGitHead(effectiveCwd).catch(() => null) : null
+    if (Array.isArray(claimedPaths) && claimedPaths.length > 0) {
+      upsertBlackboardEntry(
+        threadId,
+        {
+          kind: 'claim_lock',
+          key: pill.key,
+          summary: `${pill.title || pill.key} (${pill.status})`,
+          detail: `completed status=${pill.status}`,
+          author: pill.agentId || 'worker',
+          commitSha: afterHead || beforeHead || '',
+          paths: claimedPaths,
+          status: 'resolved'
+        },
+        { baseDir: threadsBaseDir }
+      )
+    }
+    const changedPaths = Array.isArray(pill.changedFiles)
+      ? pill.changedFiles.map((f) => f?.path).filter(Boolean).slice(0, 12)
+      : []
+    const findingSummary = `${pill.title || pill.key} [${pill.status}]${changedPaths.length > 0 ? ` (${changedPaths.length} files)` : ''}${pill.reviewVerdict ? ` verdict=${pill.reviewVerdict}` : ''}`
+    const findingDetail = [
+      changedPaths.length > 0 ? `files: ${changedPaths.join(', ')}` : '',
+      pill.outputFilePath ? `output: ${pill.outputFilePath}` : '',
+      pill.error ? `error: ${pill.error}` : '',
+      String(pill.output || pill.progressTail || '').replace(/\s+/g, ' ').trim().slice(0, 260)
+    ]
+      .filter(Boolean)
+      .join(' | ')
+    upsertBlackboardEntry(
+      threadId,
+      {
+        kind: 'finding',
+        key: pill.key,
+        summary: findingSummary,
+        detail: findingDetail,
+        author: pill.agentId || 'worker',
+        commitSha: afterHead || beforeHead || '',
+        paths: changedPaths.length > 0 ? changedPaths : claimedPaths || [],
+        status: 'active'
+      },
+      { baseDir: threadsBaseDir }
+    )
+  } catch {
+    // fail-open
+  }
+}
+
+export function mergeLivePillTraces(pill, textSource, maxEv = 24) {
+  const freshEvents = extractStructuredTraceEvents(textSource, { maxEvents: maxEv })
+  if (freshEvents.length === 0) return
+  if (!Array.isArray(pill.traceEvents)) pill.traceEvents = []
+  const existingKeys = new Set(pill.traceEvents.map((e) => `${e.kind}|${e.detail}`))
+  for (const fe of freshEvents) {
+    const k = `${fe.kind}|${fe.detail}`
+    if (!existingKeys.has(k)) {
+      existingKeys.add(k)
+      pill.traceEvents.push(fe)
+    }
+  }
+  if (pill.traceEvents.length > 60) pill.traceEvents = pill.traceEvents.slice(-60)
+}
+
+export function scanLiveMetaLogTraces(pill, lastScannedSize = 0) {
+  if (!pill?.metaLogPath || !fs.existsSync(pill.metaLogPath)) return lastScannedSize
+  try {
+    const st = fs.statSync(pill.metaLogPath)
+    if (st.size <= lastScannedSize) return lastScannedSize
+    const MAX_SCAN = 32 * 1024
+    const readFrom = Math.max(lastScannedSize, st.size - MAX_SCAN)
+    const readLen = Math.min(MAX_SCAN, st.size - readFrom)
+    if (readLen > 0) {
+      const fd = fs.openSync(pill.metaLogPath, 'r')
+      try {
+        const buf = Buffer.alloc(readLen)
+        const n = fs.readSync(fd, buf, 0, readLen, readFrom)
+        if (n > 0) mergeLivePillTraces(pill, buf.subarray(0, n).toString('utf8'), 24)
+      } finally {
+        fs.closeSync(fd)
+      }
+    }
+    return st.size
+  } catch {
+    return lastScannedSize
+  }
+}
+
+export function persistFailedStepLogFallback({ scratchDir, turnId, stepSuffix, pill, res }) {
+  if (!scratchDir || !pill || !res || res.ok || res.cancelled || pill.logPath) return null
+  try {
+    fs.mkdirSync(scratchDir, { recursive: true, mode: 0o700 })
+    const safeTag = String(turnId || '')
+      .replace(/^m_[au]_/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(-10)
+    const fallbackLogPath = path.join(
+      scratchDir,
+      safeTag ? `step-${safeTag}-${stepSuffix}.log` : `step-${stepSuffix}.log`
+    )
+    const logBody = [
+      `[step.failed] title=${pill.title || pill.key} agent=${pill.agentId || 'worker'} exitCode=${res.exitCode ?? -1}`,
+      res.error ? `[error] ${res.error}` : '',
+      res.output ? `[output]\n${res.output}` : pill.progressTail ? `[tail]\n${pill.progressTail}` : ''
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    fs.writeFileSync(fallbackLogPath, `${logBody || '(failed with empty output)'}\n`, {
+      encoding: 'utf8',
+      mode: 0o600
+    })
+    pill.logPath = fallbackLogPath
+    return fallbackLogPath
+  } catch {
+    return null
+  }
+}
+
+export function resolveReviewWorkerVerdict(pill) {
+  let reviewText = String(pill?.output || '')
+  if (pill?.outputFilePath && fs.existsSync(pill.outputFilePath)) {
+    try {
+      const diskReview = fs.readFileSync(pill.outputFilePath, 'utf8')
+      if (diskReview && diskReview.length > reviewText.length) {
+        reviewText =
+          diskReview.length > 65536
+            ? `${diskReview.slice(0, 32768)}\n...\n${diskReview.slice(-32768)}`
+            : diskReview
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return reviewText ? extractReviewVerdict(reviewText) : null
+}
+
+/**
+ * Gate 2 Supervision evaluator (BUG-12 hardened):
+ * - Anchors on substantive task goal (never short follow-ups like "调整思路继续推进").
+ * - In `shadow` mode, records telemetry only and NEVER returns `shouldBlock: true`.
+ * - Never blocks on a cleanly completed (`exitCode === 0`) worker with merged/file deliverables.
+ */
+export async function runWakeupSupervisionCheck({
+  liveThread,
+  job,
+  res,
+  supPolicy,
+  supHarnessCfg,
+  wakeCount,
+  fetchImpl,
+  recordThreadEvent
+}) {
+  const p = job?.pill || {}
+  const substantiveGoal = resolveSubstantiveTaskGoal(liveThread)
+  const recentRounds = []
+  for (const m of (liveThread.messages || []).slice(-10)) {
+    if (m?.role !== 'assistant') continue
+    for (const d of m.delegations || []) {
+      if (d?.role !== 'worker' && d?.role !== 'fleet') continue
+      recentRounds.push({
+        round: recentRounds.length + 1,
+        title: d.title || '后台任务',
+        status: d.status || 'done',
+        exitCode: d.exitCode ?? (d.status === 'done' ? 0 : 1),
+        worktreeMerged: Boolean(d.isolatedBranch && !d.mergeConflictBranch),
+        changedFiles: Array.isArray(d.changedFiles) ? d.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`) : [],
+        summary: d.error || extractReadableOutput(String(d.output || '')).slice(0, 220)
+      })
+    }
+  }
+  const latestWorktreeMerged = Boolean(p.isolatedBranch && !p.mergeConflictBranch)
+  const alreadyListed = recentRounds.some((r) => r.title === (p.title || '后台任务') && r.status === job.status)
+  if (!alreadyListed || recentRounds.length < 2) {
+    recentRounds.push({
+      round: recentRounds.length + 1,
+      title: p.title || '后台任务',
+      status: job.status,
+      exitCode: res?.exitCode ?? (job.status === 'done' ? 0 : 1),
+      worktreeMerged: latestWorktreeMerged,
+      changedFiles: Array.isArray(p.changedFiles) ? p.changedFiles.map((f) => `${f.status || 'M'}:${f.path || ''}`) : [],
+      summary: p.error || extractReadableOutput(String(p.output || '')).slice(0, 220)
+    })
+  } else if (recentRounds.length > 0) {
+    const lastRound = recentRounds[recentRounds.length - 1]
+    lastRound.exitCode = res?.exitCode ?? lastRound.exitCode ?? (job.status === 'done' ? 0 : 1)
+    lastRound.worktreeMerged = lastRound.worktreeMerged || latestWorktreeMerged
+  }
+  const supResult = await evaluateSupervisionProgress({
+    mode: supHarnessCfg.supervision,
+    policy: supPolicy,
+    goal: substantiveGoal,
+    recentRounds: recentRounds.slice(-5),
+    fetchImpl
+  }).catch((err) => ({
+    status: 'ERROR',
+    mode: supHarnessCfg.supervision,
+    progressState: null,
+    topProb: null,
+    shouldEarlyBreak: false,
+    advisory: '',
+    error: String(err?.message || err),
+    latencyMs: 0
+  }))
+  const isShadowSupervision = supHarnessCfg.supervision === 'shadow' || supResult?.mode === 'shadow'
+  if (supResult && supResult.status !== 'SKIPPED') {
+    recordThreadEvent(liveThread.id, {
+      turnId: job.turnId || null,
+      worktreePath: job.worktreeInfo?.path || liveThread.worktreePath || null,
+      worktreeName: job.worktreeInfo?.displayName || liveThread.worktreeName || '',
+      type: 'judge.supervision',
+      payload: {
+        status: supResult.status,
+        mode: supResult.mode,
+        progressState: supResult.progressState,
+        topProb: supResult.topProb,
+        shouldEarlyBreak: isShadowSupervision ? false : Boolean(supResult.shouldEarlyBreak),
+        ...(isShadowSupervision && supResult.shouldEarlyBreak ? { suppressedShadowBlock: true } : {}),
+        ...(supResult.suppressedDriftingBreaker ? { suppressedDriftingBreaker: true } : {}),
+        advisory: supResult.advisory || '',
+        latencyMs: supResult.latencyMs || 0,
+        wakeCount
+      }
+    })
+  }
+  const latestCleanDeliverable = Boolean(
+    job.status === 'done' &&
+      (res?.exitCode === undefined || res?.exitCode === null || Number(res.exitCode) === 0) &&
+      (latestWorktreeMerged || (Array.isArray(p.changedFiles) && p.changedFiles.length > 0))
+  )
+  const shouldBlock =
+    !isShadowSupervision &&
+    Boolean(supResult?.shouldEarlyBreak) &&
+    !(supResult?.progressState === 'drifting' && latestCleanDeliverable)
+  return { supResult, shouldBlock }
+}
+
+export function createPromptRefinerAndBoardHandlers({
+  getThreads,
+  ensureDefaultThread,
+  superAgent,
+  resolveWorktreeInfo,
+  threadsBaseDir
+}) {
+  return {
+    async refinePrompt({
+      threadId = null,
+      rawText = '',
+      tweakInstruction = '',
+      currentDraft = null,
+      worktreeSelector = null,
+      worktreePath = '',
+      profilePath = undefined
+    } = {}) {
+      const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [] }
+      const list = getThreads()
+      const th = threadId ? list.find((t) => t.id === threadId) : list[0] || null
+      const wtInfo = worktreePath
+        ? { path: worktreePath, displayName: path.basename(worktreePath) }
+        : resolveWorktreeInfo(worktreeSelector || th?.worktreeSelector || 'active', rawText, saSnap, {
+            fallbackPath: th?.worktreePath || null,
+            fallbackName: th?.worktreeName || ''
+          })
+      const repoPath = wtInfo?.path || ''
+      const repoCapabilities = repoPath ? detectRepoIntelligenceCapabilities(repoPath) : null
+      const personalProfile = readPersonalProfile(profilePath)
+      const res = await refinePromptDraft({
+        rawText,
+        tweakInstruction,
+        currentDraft,
+        worktreeInfo: wtInfo,
+        repoCapabilities,
+        personalProfile,
+        callLlm: null
+      })
+      return {
+        ...res,
+        shouldAutoRefine: shouldSuggestAutoRefine(rawText),
+        repoCapabilities
+      }
+    },
+    commitPromptRefinement({
+      selectedDimensions = [],
+      removedDimensions = [],
+      addedDimensions = [],
+      action = 'confirm',
+      tweakInstruction = '',
+      profilePath = undefined
+    } = {}) {
+      const saved = recordProfileCommit({
+        selectedDimensions,
+        removedDimensions,
+        addedDimensions,
+        action,
+        tweakInstruction,
+        profilePath
+      })
+      return {
+        ok: true,
+        path: saved?.path || null,
+        profile: saved?.profile || saved
+      }
+    },
+    getPersonalProfile({ profilePath = undefined } = {}) {
+      return { ok: true, profile: readPersonalProfile(profilePath) }
+    },
+    async getBlackboard({ threadId = null } = {}) {
+      const list = getThreads()
+      const th = (threadId ? list.find((t) => t.id === threadId) : null) || list[0] || ensureDefaultThread()
+      const currentHead = th?.worktreePath ? await readGitHead(th.worktreePath).catch(() => '') : ''
+      const board = readSessionBlackboard(th.id, { baseDir: threadsBaseDir, currentHead: currentHead || '' })
+      return { ok: true, threadId: th.id, ...board }
+    },
+    getRepoCapabilities({ threadId = null, worktreePath = '' } = {}) {
+      const list = getThreads()
+      const th = threadId ? list.find((t) => t.id === threadId) : list[0] || null
+      const targetPath = String(worktreePath || th?.worktreePath || '').trim()
+      return { ok: true, repoPath: targetPath, capabilities: detectRepoIntelligenceCapabilities(targetPath) }
+    }
+  }
+}
+
+export function buildAutoWakeupBreakerMessage({
+  now = Date.now(),
+  job,
+  sec,
+  hitFailureCap,
+  failCount,
+  configuredLimit,
+  defaultLimit = 5,
+  workerLabel,
+  excerpt,
+  worktreePath,
+  worktreeName
+}) {
+  const p = job?.pill || {}
+  const statusZh = job?.status === 'done' ? '已完成' : '执行失败'
+  const nextBatch = configuredLimit > 0 ? configuredLimit : defaultLimit
+  const breakerQuestion = hitFailureCap
+    ? `后台任务已连续失败 ${failCount} 轮，是否继续自动推进下一阶段？`
+    : `连续自动推进已达 ${configuredLimit} 轮上限，是否继续自动推进下一阶段？`
+  const contextLines = [
+    `最新任务：${p.title || job?.id}（${workerLabel}，${sec}s，${statusZh}）`,
+    p.outputFilePath ? `产物文件：${path.basename(p.outputFilePath)}` : null,
+    excerpt ? `输出摘要：\n${excerpt}` : null
+  ].filter(Boolean)
+  const bodyLines = [
+    hitFailureCap
+      ? `后台任务已连续失败 ${failCount} 轮（最新：**${p.title || job?.id}**，${sec}s，${statusZh}）。为防止连环空转，已自动熔断暂停。`
+      : `已连续自动唤醒推进 ${configuredLimit} 轮（最新完成：**${p.title || job?.id}**，${sec}s，${statusZh}）。为防止连环空转，已自动熔断暂停，请确认是否继续推进。`,
+    p.outputFilePath ? `- 产物落盘：\`${p.outputFilePath}\`` : null,
+    excerpt ? `\n> ${excerpt.replace(/\n/g, '\n> ')}` : null
+  ].filter(Boolean)
+  return {
+    id: `m_a_${now.toString(36)}_${Math.random().toString(16).slice(2, 6)}`,
+    role: 'assistant',
+    status: 'awaiting_answer',
+    engine: 'freehand',
+    isAsyncWakeup: true,
+    wakeupJobId: job?.id || null,
+    wakeupJobTitle: p.title || '后台任务',
+    wakeupJobStatus: job?.status || 'done',
+    wakeupWorkerLabel: workerLabel,
+    wakeupElapsedSec: sec,
+    worktreePath: worktreePath || null,
+    worktreeName: worktreeName || '',
+    intro: '',
+    content: bodyLines.join('\n'),
+    attention: {
+      question: breakerQuestion,
+      options: [
+        `继续推进（再放行 ${nextBatch} 轮）`,
+        '本次任务改为不限轮次自动推进',
+        '先停下来，我先复核当前产物'
+      ],
+      context: contextLines.join('\n'),
+      askedAt: now,
+      answeredAt: null,
+      answer: null
+    },
+    delegations: [],
+    meter: null,
+    diffStat: '',
+    error: null,
+    createdAt: now,
+    finishedAt: now
+  }
+}
+
+export function markThreadInProgressMessagesCancelled(th, { reason = 'user_cancelled', cancelledJobIds = [], recordThreadEvent } = {}) {
+  let patched = false
+  if (!th || !Array.isArray(th.messages)) return false
+  for (const msg of th.messages) {
+    if (msg.role === 'assistant' && ['thinking', 'delegating', 'synthesizing'].includes(msg.status)) {
+      msg.status = 'cancelled'
+      msg.finishedAt = msg.finishedAt || Date.now()
+      if (!msg.content && reason === 'user_cancelled') msg.content = '已停止本轮后台执行。'
+      if (!msg._turnCancelledEmitted) {
+        msg._turnCancelledEmitted = true
+        recordThreadEvent?.(th.id, {
+          turnId: msg.id,
+          worktreePath: msg.worktreePath || th.worktreePath || null,
+          worktreeName: msg.worktreeName || th.worktreeName || '',
+          type: 'turn.cancelled',
+          payload: { status: 'cancelled', reason, cancelledJobIds }
+        })
+      }
+      patched = true
+    }
+  }
+  return patched
 }

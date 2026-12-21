@@ -1711,6 +1711,71 @@ function detectStreamJsonCancelError(obj) {
   return ''
 }
 
+function parseToolInputObject(...candidates) {
+  for (const cand of candidates) {
+    if (!cand) continue
+    if (typeof cand === 'object' && !Array.isArray(cand)) return cand
+    if (typeof cand === 'string') {
+      const trimmed = cand.trim()
+      if (!trimmed) continue
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+        } catch {
+          const m = trimmed.match(
+            /"(?:command|cmd|file_path|filePath|path|target_file|pattern|glob|query|url)"\s*:\s*"([^"\\]{1,120})/i
+          )
+          if (m) return { _fallbackTarget: m[1] }
+        }
+      }
+    }
+  }
+  return {}
+}
+
+function formatZcodeToolProgressLine(rawName, inp = {}) {
+  const name = String(rawName || '').trim()
+  const target =
+    inp.command ||
+    inp.cmd ||
+    inp.file_path ||
+    inp.filePath ||
+    inp.path ||
+    inp.target_file ||
+    inp.pattern ||
+    inp.glob ||
+    inp.query ||
+    inp.url ||
+    inp._fallbackTarget ||
+    ''
+  const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
+  if (!name || name.toLowerCase() === 'tool') {
+    return shortTarget ? `🔧 tool: ${shortTarget}` : ''
+  }
+  if (/^(?:bash|shell|exec|command|run_command|command_execution|terminal)$/i.test(name)) {
+    return shortTarget ? `⚡ Bash: ${shortTarget}` : '⚡ Bash'
+  }
+  if (/^(?:read|read_file|view_file|view|file_read)$/i.test(name)) {
+    return shortTarget ? `📖 Read: ${shortTarget}` : '📖 Read'
+  }
+  if (/^(?:edit|edit_file|replace|str_replace|multi_edit|patch|notebook_edit)$/i.test(name)) {
+    return shortTarget ? `✏️ Edit: ${shortTarget}` : '✏️ Edit'
+  }
+  if (/^(?:write|write_file|create_file)$/i.test(name)) {
+    return shortTarget ? `✏️ Write: ${shortTarget}` : '✏️ Write'
+  }
+  if (/^(?:mcp__|mcp[:_-])/i.test(name)) {
+    const cleanMcp = name.replace(/^mcp(?:__|[:_-])/i, '').replace(/__/g, '/')
+    return shortTarget ? `🔌 MCP ${cleanMcp}: ${shortTarget}` : `🔌 MCP ${cleanMcp}`
+  }
+  if (/^(?:grep|glob|find|search|ripgrep|list_dir|ls)$/i.test(name)) {
+    const capName = name.charAt(0).toUpperCase() + name.slice(1)
+    return shortTarget ? `🔍 ${capName}: ${shortTarget}` : `🔍 ${capName}`
+  }
+  return shortTarget ? `🔧 ${name}: ${shortTarget}` : `🔧 ${name}`
+}
+
 /**
  * Parse one NDJSON event line from `claude/grok --output-format stream-json`,
  * `codex exec --json`, `mcode exec --output-format stream-json`, `dsh headless --json`,
@@ -1837,12 +1902,24 @@ export function parseStructuredCliEvent(line, protocol = '') {
     if (obj.type === 'message_update') {
       const ev = obj.assistantMessageEvent
       if (!ev || typeof ev !== 'object') return { ignored: true }
-      if (ev.type === 'thinking_delta' && typeof ev.delta === 'string' && ev.delta.trim()) {
-        return { progressLine: `思考中: ${ev.delta.trim().slice(0, 90)}` }
+      if (ev.type === 'thinking_delta' && typeof ev.delta === 'string' && ev.delta.length > 0) {
+        const trimmed = ev.delta.trim()
+        return {
+          ...(trimmed ? { progressLine: `思考中: ${trimmed.slice(0, 90)}` } : {}),
+          deltaText: ev.delta,
+          deltaKind: 'thinking',
+          silentDelta: true
+        }
       }
-      if (ev.type === 'text_delta' && typeof ev.delta === 'string' && ev.delta.trim()) {
-        const lastLn = ev.delta.trim().split(/\r?\n/).filter(Boolean).at(-1) || ''
-        return lastLn ? { progressLine: lastLn.slice(0, 120) } : { ignored: true }
+      if (ev.type === 'text_delta' && typeof ev.delta === 'string' && ev.delta.length > 0) {
+        const trimmed = ev.delta.trim()
+        const lastLn = trimmed ? trimmed.split(/\r?\n/).filter(Boolean).at(-1) || '' : ''
+        return {
+          ...(lastLn ? { progressLine: lastLn.slice(0, 120) } : {}),
+          deltaText: ev.delta,
+          deltaKind: 'text',
+          silentDelta: true
+        }
       }
       if (ev.type === 'text_end' && typeof ev.content === 'string' && ev.content.trim()) {
         const txt = ev.content.trim()
@@ -2011,8 +2088,14 @@ export function parseStructuredCliEvent(line, protocol = '') {
       }
       return { ignored: true }
     }
-    if (obj.type === 'thinking' && obj.subtype === 'delta' && typeof obj.text === 'string' && obj.text.trim()) {
-      return { progressLine: `思考中: ${obj.text.trim().slice(0, 90)}` }
+    if (obj.type === 'thinking' && obj.subtype === 'delta' && typeof obj.text === 'string' && obj.text.length > 0) {
+      const trimmed = obj.text.trim()
+      return {
+        ...(trimmed ? { progressLine: `思考中: ${trimmed.slice(0, 90)}` } : {}),
+        deltaText: obj.text,
+        deltaKind: 'thinking',
+        silentDelta: true
+      }
     }
     if (obj.type === 'assistant' || obj.type === 'message') {
       const blocks = Array.isArray(obj.message?.content)
@@ -2125,19 +2208,61 @@ export function parseStructuredCliEvent(line, protocol = '') {
       return { progressLine: 'ZCode 流恢复重试中…' }
     }
     if (obj.type === 'model.streaming') {
-      const delta = String(p.text || p.delta || p.content || p.reasoning || '').trim()
-      if (delta) {
-        const lastLn = delta.split(/\r?\n/).filter(Boolean).at(-1) || ''
-        return { progressLine: lastLn.slice(0, 120) }
+      const isThinking =
+        (typeof p.reasoning === 'string' && p.reasoning.length > 0) ||
+        (typeof p.thinking === 'string' && p.thinking.length > 0) ||
+        /^(?:reasoning|thinking)$/i.test(String(p.kind || p.channel || p.partType || ''))
+      const rawDelta =
+        typeof p.reasoning === 'string' && p.reasoning.length > 0
+          ? p.reasoning
+          : typeof p.thinking === 'string' && p.thinking.length > 0
+            ? p.thinking
+            : typeof p.text === 'string'
+              ? p.text
+              : typeof p.delta === 'string'
+                ? p.delta
+                : typeof p.content === 'string'
+                  ? p.content
+                  : ''
+      if (rawDelta.length > 0) {
+        const trimmed = rawDelta.trim()
+        const lastLn = trimmed ? trimmed.split(/\r?\n/).filter(Boolean).at(-1) || '' : ''
+        return {
+          ...(lastLn ? { progressLine: isThinking ? `思考中: ${lastLn.slice(0, 90)}` : lastLn.slice(0, 120) } : {}),
+          deltaText: rawDelta,
+          deltaKind: isThinking ? 'thinking' : 'text',
+          silentDelta: true
+        }
       }
-      return { progressLine: '模型生成中…' }
+      return { ignored: true, silentDelta: true }
     }
     if (obj.type === 'tool.updated') {
-      const name = String(p.toolName || p.name || p.tool || 'tool')
-      const inp = p.input || p.arguments || {}
-      const target = inp.file_path || inp.path || inp.command || inp.query || inp.pattern || ''
-      const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
-      return { progressLine: shortTarget ? `调用 ${name}: ${shortTarget}` : `调用工具 ${name}` }
+      const rawName =
+        p.toolName ||
+        p.name ||
+        (typeof p.tool === 'string' ? p.tool : p.tool?.name || p.tool?.toolName) ||
+        p.toolCall?.name ||
+        p.toolCall?.toolName ||
+        p.call?.name ||
+        p.call?.toolName ||
+        obj.toolName ||
+        obj.name ||
+        ''
+      const mcpServer = String(p.mcpServer || p.serverName || p.tool?.serverName || '').trim()
+      const effectiveName = mcpServer && rawName && !/^mcp/i.test(String(rawName)) ? `mcp__${mcpServer}__${rawName}` : rawName
+      const inp = parseToolInputObject(
+        p.input,
+        p.arguments,
+        p.args,
+        p.tool?.input,
+        p.tool?.arguments,
+        p.toolCall?.input,
+        p.toolCall?.arguments,
+        p.call?.input,
+        p.call?.arguments
+      )
+      const lineText = formatZcodeToolProgressLine(effectiveName, inp)
+      return lineText ? { progressLine: lineText } : { ignored: true }
     }
     if (obj.type === 'turn.failed' || obj.type === 'permission.denied' || obj.type === 'error') {
       const errText = String(p.error?.message || p.message || p.error || obj.error?.message || obj.message || obj.error || 'ZCode 执行失败').trim()
@@ -2226,15 +2351,17 @@ export function extractReadableOutput(rawText, protocol = 'claude-stream-json') 
 }
 
 const CLI_STDERR_NOISE_RE =
-  /^(?:Processing request of type\b|\[CodeGraph|memfw MCP server ready\b|ZCode Built-in (?:stale|skipped)\b|See log:\s|kimi version\s+\d)/i
+  /^(?:Processing request of type\b|\[CodeGraph|memfw MCP server ready\b|ZCode Built-in (?:stale|skipped)\b|See log:\s|kimi version\s+\d|\[sa-worker(?:\]|:))/i
 
 const CLI_PRIORITY_ERROR_RE =
-  /(?:MISSING_CREDENTIAL|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|error:|fatal:|Prompt turn ended with reason:\s*failed|unauthorized|invalid[_\s-]*api[_\s-]*key|you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,80}?usage\s+limit|usage\s+limit|quota|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|cyber_policy|PermissionCancelled|stop_reason["':\s=]+cancelled)/i
+  /(?:MISSING_CREDENTIAL|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|error:|fatal:|Prompt turn ended with reason:\s*failed|unauthorized|invalid[_\s-]*api[_\s-]*key|you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,80}?usage\s+limit|usage\s+limit|quota|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|cyber_policy|PermissionCancelled|stop_reason["':\s=]+cancelled|已达到[^\n]{0,24}(?:使用|调用)?上限|使用上限|限额将在[^\n]{0,40}重置|超出[^\n]{0,20}限额|\[1308\]|配额(?:已)?耗尽|额度(?:已)?(?:耗尽|用完|触红线))/i
 
 const QUOTA_EXHAUSTION_ERROR_RE =
-  /(?:you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,80}?usage\s+limit|usage\s+limit(?:\s+(?:reached|exceeded|for\s+now))?|quota\s*(?:exceeded|exhausted|depleted|limit)|insufficient[_\s-]*quota|credit(?:s)?\s+(?:exhausted|depleted|limit)|(?:exceeded|reached|hit)\s+(?:your\s+)?(?:rate|usage|quota)\s+limit|rate[_\s-]*limit(?:ed|\s+exceeded|\s+reached)?|too\s+many\s+requests|HTTP\s*429\b|配额(?:已)?耗尽|额度(?:已)?(?:耗尽|用完|触红线))/i
+  /(?:you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,80}?usage\s+limit|usage\s+limit(?:\s+(?:reached|exceeded|for\s+now))?|quota\s*(?:exceeded|exhausted|depleted|limit)|insufficient[_\s-]*quota|credit(?:s)?\s+(?:exhausted|depleted|limit)|(?:exceeded|reached|hit)\s+(?:your\s+)?(?:rate|usage|quota)\s+limit|rate[_\s-]*limit(?:ed|\s+exceeded|\s+reached)?|too\s+many\s+requests|HTTP\s*429\b|配额(?:已)?耗尽|额度(?:已)?(?:耗尽|用完|触红线)|已达到[^\n]{0,24}(?:使用|调用)?上限|使用上限|限额将在[^\n]{0,40}重置|超出[^\n]{0,20}限额|\[1308\])/i
 
 export const DEFAULT_QUOTA_COOLDOWN_MS = 30 * 60 * 1000
+const MIN_QUOTA_COOLDOWN_MS = 15 * 60 * 1000
+const MAX_QUOTA_COOLDOWN_MS = 6 * 60 * 60 * 1000
 
 /**
  * Split and normalize vendor/agent exclude tokens (supports comma/semicolon/whitespace-separated lists)
@@ -2282,12 +2409,81 @@ export function isAgentExcluded(agent, excludedTokens) {
 }
 
 /**
- * Detect vendor quota / usage-limit exhaustion errors (including Grok's curly apostrophe `You’ve`).
+ * Detect vendor quota / usage-limit exhaustion errors (including Grok's curly apostrophe `You’ve`
+ * and Chinese vendor limits such as `[1308][已达到 5 小时的使用上限…]`).
  */
 export function isQuotaExhaustionError(errorText) {
   const clean = stripAnsi(String(errorText || '')).trim()
   if (!clean) return false
   return QUOTA_EXHAUSTION_ERROR_RE.test(clean)
+}
+
+function parseSingleResetTimestampMs(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const normalized = s.replace(' ', 'T').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
+    const ms = Date.parse(normalized)
+    return Number.isFinite(ms) ? ms : null
+  }
+  const m = s.match(/^(\d{4})[-/](\d{2})[-/](\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/)
+  if (!m) return null
+  const year = Number(m[1])
+  const month = Number(m[2])
+  const day = Number(m[3])
+  const hour = Number(m[4])
+  const minute = Number(m[5])
+  const second = Number(m[6] || 0)
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null
+  }
+  const d = new Date(year, month - 1, day, hour, minute, second, 0)
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day
+  ) {
+    return null
+  }
+  return d.getTime()
+}
+
+function extractResetTimestampMs(errorText, nowMs = Date.now()) {
+  const clean = stripAnsi(String(errorText || '')).trim()
+  if (!clean) return null
+  const contextualPatterns = [
+    /(?:将在|将于|reset(?:s)?(?:\s+(?:at|on|after))?|until|available\s+(?:at|after)|retry[\s-]*after)[^\n\d]{0,16}(\d{4}[-/]\d{2}[-/]\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/gi,
+    /(\d{4}[-/]\d{2}[-/]\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)[^\n]{0,16}(?:重置|恢复|解封)/gi
+  ]
+  for (const re of contextualPatterns) {
+    for (const match of clean.matchAll(re)) {
+      const ts = parseSingleResetTimestampMs(match[1])
+      if (ts !== null && ts > nowMs) return ts
+    }
+  }
+  const tsPattern = /\d{4}[-/]\d{2}[-/]\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/gi
+  let bestFutureTs = null
+  for (const match of clean.matchAll(tsPattern)) {
+    const ts = parseSingleResetTimestampMs(match[0])
+    if (ts !== null && ts > nowMs) {
+      bestFutureTs = ts
+    }
+  }
+  return bestFutureTs
+}
+
+/**
+ * Parse an upstream quota reset timestamp (ISO-8601 or `YYYY-MM-DD HH:MM:SS`) into a bounded
+ * cooldown duration in ms (`15m..6h`), falling back to `DEFAULT_QUOTA_COOLDOWN_MS`.
+ */
+export function parseQuotaResetMs(errorText, nowMs = Date.now()) {
+  const refNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()
+  const resetTs = extractResetTimestampMs(errorText, refNow)
+  if (resetTs === null) return DEFAULT_QUOTA_COOLDOWN_MS
+  const delta = resetTs - refNow
+  if (!Number.isFinite(delta) || delta <= 0) return DEFAULT_QUOTA_COOLDOWN_MS
+  return Math.max(MIN_QUOTA_COOLDOWN_MS, Math.min(MAX_QUOTA_COOLDOWN_MS, delta))
 }
 
 export function getVendorCooldownPath() {
@@ -2336,12 +2532,15 @@ export function recordVendorCooldown({
   const normAgentId = String(agentId || profile?.id || '').trim().toLowerCase()
   if (!normVendor) return null
   const envTtl = Number(process.env.SA_QUOTA_COOLDOWN_MS)
+  const hasExplicitResetTs = extractResetTimestampMs(reason, nowMs) !== null
   const effectiveTtl =
     Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
       ? Number(ttlMs)
-      : Number.isFinite(envTtl) && envTtl > 0
-        ? envTtl
-        : DEFAULT_QUOTA_COOLDOWN_MS
+      : hasExplicitResetTs
+        ? parseQuotaResetMs(reason, nowMs)
+        : Number.isFinite(envTtl) && envTtl > 0
+          ? envTtl
+          : DEFAULT_QUOTA_COOLDOWN_MS
   const existing = readActiveVendorCooldowns({ cooldownPath, nowMs })
   const entry = {
     vendor: normVendor,
@@ -2525,6 +2724,22 @@ export function probeChildProcessTreeCpu(rootPid) {
   }
 }
 
+const DELTA_PUNCT_OR_DIGITS_ONLY_RE = /^[\s\p{P}\p{S}\d]+$/u
+
+function normalizeDeltaProgressLine(raw) {
+  return String(raw || '').replace(/\s+/g, ' ').trim()
+}
+
+function isCoherentDeltaLine(cleaned) {
+  if (!cleaned || cleaned.length < 4) return false
+  if (DELTA_PUNCT_OR_DIGITS_ONLY_RE.test(cleaned)) return false
+  return true
+}
+
+function formatDeltaProgressLine(cleaned, kind = 'text') {
+  return kind === 'thinking' ? `思考中: ${cleaned.slice(0, 90)}` : cleaned.slice(0, 120)
+}
+
 export function runHeadlessWorker({
   agent,
   prompt,
@@ -2542,6 +2757,8 @@ export function runHeadlessWorker({
   maxIdleCpuExtensions = 6,
   minIdleCpuDeltaSec = 0.5,
   watchdogIntervalMs = 20_000,
+  deltaFlushIntervalMs = 4000,
+  deltaMinChars = 48,
   probeProcessTree = null,
   signal = null,
   onProgress = null,
@@ -2598,7 +2815,7 @@ export function runHeadlessWorker({
       slidingTimeout && timeoutMs > 0
         ? Math.max(
             timeoutMs,
-            maxTimeoutMs > 0 ? Number(maxTimeoutMs) : Math.min(7200_000, Math.max(timeoutMs * 2, 3600_000))
+            maxTimeoutMs > 0 ? Number(maxTimeoutMs) : Math.min(7200_000, Math.max(timeoutMs * 2, 4800_000))
           )
         : timeoutMs
     let deadlineAt = timeoutMs > 0 ? startedAt + timeoutMs : 0
@@ -2810,9 +3027,99 @@ export function runHeadlessWorker({
       }
     }
 
+    const effectiveDeltaFlushMs =
+      deltaFlushIntervalMs === null || deltaFlushIntervalMs === undefined
+        ? 4000
+        : Math.max(0, Number(deltaFlushIntervalMs) || 0)
+    const effectiveDeltaMinChars = Math.max(8, Number(deltaMinChars) || 48)
+    let deltaBuf = ''
+    let deltaBufKind = ''
+    let deltaBufStartedAt = 0
+    let lastDeltaFlushAt = 0
+    let pendingDeltaLine = ''
+
+    function resetDeltaCoalescer() {
+      deltaBuf = ''
+      deltaBufKind = ''
+      deltaBufStartedAt = 0
+      pendingDeltaLine = ''
+    }
+
+    function pushDeltaProgressLine(formattedLine, now) {
+      if (!formattedLine) return false
+      structuredProgressLines.push(formattedLine)
+      if (structuredProgressLines.length > 24) structuredProgressLines = structuredProgressLines.slice(-24)
+      lastDeltaFlushAt = now
+      pendingDeltaLine = ''
+      return true
+    }
+
+    function ingestSilentDelta(ev, now) {
+      const rawDelta = typeof ev.deltaText === 'string' ? ev.deltaText : ''
+      if (!rawDelta) return false
+      const kind = ev.deltaKind === 'thinking' ? 'thinking' : 'text'
+      let emitted = false
+
+      if (deltaBufKind && deltaBufKind !== kind) {
+        const prevClean = normalizeDeltaProgressLine(deltaBuf)
+        if (isCoherentDeltaLine(prevClean)) {
+          pendingDeltaLine = formatDeltaProgressLine(prevClean, deltaBufKind)
+        }
+        deltaBuf = ''
+        deltaBufStartedAt = 0
+      }
+
+      if (!deltaBuf) deltaBufStartedAt = now
+      deltaBufKind = kind
+      deltaBuf += rawDelta
+      if (deltaBuf.length > 2048) deltaBuf = deltaBuf.slice(-2048)
+
+      const canEmitNow = lastDeltaFlushAt === 0 || now - lastDeltaFlushAt >= effectiveDeltaFlushMs
+
+      if (/[\r\n]/.test(deltaBuf)) {
+        const parts = deltaBuf.split(/\r?\n/)
+        const completed = parts.slice(0, -1)
+        deltaBuf = parts.at(-1) || ''
+        deltaBufStartedAt = deltaBuf ? now : 0
+        const coherent = [...completed].reverse().map(normalizeDeltaProgressLine).find(isCoherentDeltaLine)
+        if (coherent) {
+          const formatted = formatDeltaProgressLine(coherent, kind)
+          if (canEmitNow) {
+            emitted = pushDeltaProgressLine(formatted, now)
+          } else {
+            pendingDeltaLine = formatted
+          }
+        }
+        return emitted
+      }
+
+      const curClean = normalizeDeltaProgressLine(deltaBuf)
+      const longEnough = curClean.length >= effectiveDeltaMinChars
+      const staleEnough =
+        deltaBufStartedAt > 0 &&
+        effectiveDeltaFlushMs > 0 &&
+        now - deltaBufStartedAt >= effectiveDeltaFlushMs &&
+        isCoherentDeltaLine(curClean)
+
+      if ((longEnough || staleEnough) && canEmitNow && isCoherentDeltaLine(curClean)) {
+        emitted = pushDeltaProgressLine(formatDeltaProgressLine(curClean, kind), now)
+        deltaBuf = ''
+        deltaBufStartedAt = 0
+        return emitted
+      }
+
+      if (pendingDeltaLine && canEmitNow) {
+        emitted = pushDeltaProgressLine(pendingDeltaLine, now)
+        return emitted
+      }
+
+      return false
+    }
+
     const MAX_BUF = 512 * 1024
     child.stdout?.on('data', (chunk) => {
-      lastActivityAt = Date.now()
+      const now = Date.now()
+      lastActivityAt = now
       const str = String(chunk || '')
       stdoutBuf += str
       if (stdoutBuf.length > MAX_BUF) stdoutBuf = stdoutBuf.slice(-MAX_BUF)
@@ -2834,7 +3141,10 @@ export function runHeadlessWorker({
           sawStreamEvents = true
           if (ev.sessionId) dshSessionId = ev.sessionId
           if (ev.initModel) initModel = ev.initModel
-          if (ev.progressLine) {
+          if (ev.silentDelta) {
+            if (ingestSilentDelta(ev, now)) gotStructured = true
+          } else if (ev.progressLine) {
+            resetDeltaCoalescer()
             structuredProgressLines.push(ev.progressLine)
             if (structuredProgressLines.length > 24) structuredProgressLines = structuredProgressLines.slice(-24)
             gotStructured = true
@@ -2855,7 +3165,11 @@ export function runHeadlessWorker({
           }
           if (ev.errorMessage) structuredErrorMessage = ev.errorMessage
         }
-        emitProgress(gotStructured)
+        if (gotStructured) {
+          emitProgress(true)
+        } else if (!sawStreamEvents && stderrBuf.trim()) {
+          emitProgress(false)
+        }
         return
       }
       emitProgress(false)
