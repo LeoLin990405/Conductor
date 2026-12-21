@@ -17,6 +17,19 @@ const TARGETS = [
 
 const sharedCssBundle = `${fs.readFileSync(sharedTokensPath, 'utf8')}\n\n${fs.readFileSync(sharedPrimitivesPath, 'utf8')}`
 
+function readCssWithImports(entryPath, seen = new Set()) {
+  const absPath = path.resolve(entryPath)
+  if (seen.has(absPath)) return ''
+  seen.add(absPath)
+  const raw = fs.readFileSync(absPath, 'utf8')
+  const baseDir = path.dirname(absPath)
+  return raw.replace(/^\s*@import\s+(?:url\(\s*)?['"]([^'"]+)['"]\s*\)?\s*;\s*$/gm, (_, rel) => {
+    if (/^(?:https?:)?\/\//i.test(rel)) return `@import '${rel}';`
+    const target = path.resolve(baseDir, rel)
+    return `/* @import ${rel} */\n${readCssWithImports(target, seen)}`
+  })
+}
+
 await Promise.all(
   TARGETS.map(async ({ name, dir, sharedDesignSystem }) => {
     const distDir = path.join(dir, 'dist')
@@ -33,7 +46,7 @@ await Promise.all(
       outfile: path.join(distDir, 'app.js'),
       define: { 'process.env.NODE_ENV': '"production"' }
     })
-    const ownCss = fs.readFileSync(path.join(dir, 'src', 'styles.css'), 'utf8')
+    const ownCss = readCssWithImports(path.join(dir, 'src', 'styles.css'))
     const combinedCss = sharedDesignSystem ? `${sharedCssBundle}\n\n${ownCss}` : ownCss
     fs.writeFileSync(path.join(distDir, 'styles.css'), combinedCss, 'utf8')
     const jsKB = (fs.statSync(path.join(distDir, 'app.js')).size / 1024).toFixed(1)

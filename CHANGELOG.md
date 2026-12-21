@@ -2,6 +2,34 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.0.0] — 2026-12-21
+
+### Added — Freehand Pure Dispatcher v2
+- **6-Primitive Pure Dispatcher Protocol (`reply` / `dispatch_worker` / `dispatch_fleet` / `board` / `memory` / `ask`)** (`worker/orchestrator/freehand-protocol.mjs`, `worker/orchestrator/dispatcher-ops.mjs`, `worker/orchestrator/turn-executor.mjs`):
+  - Replaced raw shell string assembly with structured, zero-injection dispatch primitives compiled via `compileStructuredDispatchToBash` (`sa-worker` / `sa-fleet`) and routed straight into the existing Jev budget router, Strategy B worktree isolator, and async job plane.
+  - Added zero-shell in-process executor `executeInProcessDispatcherOp` for `board` (`brief|list|put|list_artifacts|read_artifact`) and `memory` (`read|append|replace|search_memfw`) with strict symlink and path-traversal rejection.
+  - Added `isBlockedRawShellFallback` strict-mode guard to reject unsanctioned raw `bash` fallbacks and steer the Supervisor Brain to structured primitives while preserving backward compatibility.
+- **L4 Trajectory Audit Defect Fixes (`DET-06` & `DET-07`)**:
+  - **DET-06 (`duplicate_lifecycle_event`)** (`worker/orchestrator/chat-store.mjs`): Deduplicated `turn.started` per `turnId` and `worker.runtime` per `(turnId, pillKey, agentId, modelUsed)` in `appendThreadEvent`, and guarded `backfillThreadEventsIfNeeded` against duplicating existing `events.jsonl` entries.
+  - **DET-07 (`off_domain_skill_recall`)** (`worker/knowledge/skill-hub.mjs`): Tightened `buildSkillHubDispatchContext` against false-positive UI/frontend skill recalls on non-UI backend/CLI/infra turns and stale UI thread titles while preserving explicit UI and `/skill` recall.
+- **Cross-Plugin Shared Module Parity Guard** (`scripts/check-shared-modules.mjs`):
+  - Added automated byte-identical regular-file parity verification (`--sync` recovery) for `workbench-opener.mjs` across `extensions/orca-toolkit` and `extensions/orca-workspace-views`.
+
+### Refactored — Full Backend & Frontend Modular Architecture
+- **Orchestrator & Core Backend Decomposition** (100% legacy named exports + referential identity preserved; strict 5-domain Acyclic DAG enforced):
+  - `worker/orchestrator/supervisor-chat.mjs`: `4,744 → 1,207` lines + `turn-executor.mjs`, `async-job-plane.mjs`, `thread-lifecycle.mjs`, `memfw-bridge.mjs`.
+  - `worker/orchestrator/chat-routing-helpers.mjs`: `2,857 → 154` lines + `git-evidence.mjs`, `brain-transport.mjs`, `dispatch-planner.mjs`, `wakeup-supervision.mjs`.
+  - `worker/orchestrator/freehand-runtime.mjs`: `2,485 → 56` lines + `freehand-protocol.mjs`, `dispatcher-ops.mjs`, `process-watchdog.mjs`.
+  - `worker/orchestrator/super-agent.mjs`: `3,214 → 1,461` lines + `roster-quota.mjs`, `worktree-briefs.mjs`.
+  - `worker/runtime/cli-runner.mjs`: `3,331 → 982` lines + `cli-event-parsers.mjs`, `cli-command-builders.mjs`.
+  - `worker/main.mjs`: `2,463 → 573` lines + `rpc-registry.mjs` (86 grouped panel RPC handlers), `control-handlers.mjs`, `workspace-sync.mjs`.
+- **Frontend Typed RPC Layer, Component/CSS Split & Unified Error Boundary**:
+  - Introduced `editor/src/lib/supervisorApi.ts` (86 typed RPC methods matching `worker/orchestrator/rpc-registry.mjs` 100%, zero raw `callWorker(` in `editor/src/`) and extracted `useSupervisorSession`, `useDispatchActions`, and `useWorkbenchShortcuts` hooks.
+  - Decomposed monolith UI files: `App.tsx` (`1,219 → 427`), `RightRail.tsx` (`1,844 → 102` + `rail/*`), `SkillHubSheet.tsx` (`1,563 → 412` + `skills/*`, migrated from 31 `useState` to `useReducer`), `ChatPane.tsx` (`1,137 → 442` + `chat/*`), and `styles.css` (`4,454 → 14` barrel `@import`s + `styles/{tokens,layout,chat,composer,rail,sheets}.css`, inlined cleanly by `scripts/build-panels.mjs`).
+  - Added shared `ui-shared/PluginErrorBoundary.tsx` wired across all 4 plugin webview entrypoints (`orca-plugin/editor`, `orca-plugin/panel`, `orca-toolkit/panel`, `orca-workspace-views/panel`).
+- **Regression & Architecture Suites**:
+  - Added `v120-pure-dispatcher.test.mjs`, `v120-orchestrator-modular.test.mjs`, `v120-core-modular.test.mjs`, and `v120-frontend-decoupling.test.mjs` (**379/379** isolated `orca-plugin` tests passing).
+
 ## [11.1.1] — 2026-12-21
 
 ### Fixed

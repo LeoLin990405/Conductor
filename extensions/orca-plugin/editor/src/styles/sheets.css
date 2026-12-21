@@ -1,0 +1,699 @@
+/* ---------- Slide-Over Memory Sheet (Radix Dialog) ---------- */
+.fd-sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--overlay-scrim);
+  animation: qi-scrim-in 150ms ease-out;
+}
+
+.fd-sheet {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 65;
+  width: min(560px, 92vw);
+  background: var(--bg-surface);
+  border-left: 1px solid var(--line-2);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  outline: none;
+  animation: qi-sheet-in var(--dur-panel) var(--ease-out);
+}
+
+.fd-sheet-head {
+  height: var(--bar-h);
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line-1);
+}
+.fd-sheet-title { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+.fd-sheet-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.fd-sheet-tabs .fd-rail-tablist {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  height: var(--tab-h);
+  border-bottom: 1px solid var(--line-1);
+  flex: 0 0 auto;
+}
+.fd-sheet-tabs .fd-sheet-tablist-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.fd-sheet-body {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+.fd-sheet-body > .fd-seg { align-self: flex-start; }
+.fd-sheet-body[hidden] { display: none; }
+.fd-mem-editor {
+  flex: 1;
+  min-height: 260px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-2);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  line-height: 1.56;
+  resize: none;
+  outline: none;
+}
+.fd-mem-editor:focus { border-color: var(--line-focus); }
+.fd-sheet-foot { display: flex; align-items: center; justify-content: space-between; }
+
+.fd-events-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+.fd-event-row {
+  display: grid;
+  grid-template-columns: 44px 132px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+}
+.fd-event-row + .fd-event-row { border-top: 1px solid var(--line-1); }
+.fd-event-seq { color: var(--ink-3); }
+.fd-event-type { color: var(--accent); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.fd-event-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-1); }
+
+/* memfw health, reader & cards */
+.fd-memfw-health {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+}
+.fd-memfw-rh-note {
+  font-size: 11px;
+  color: var(--warn);
+  padding: 6px 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+}
+.fd-memfw-clickable {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.fd-memfw-clickable:hover { border-color: var(--accent-border); background: var(--bg-surface); }
+.fd-memfw-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.fd-memfw-item-foot { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--ink-3); }
+.fd-memfw-detail { display: flex; flex-direction: column; gap: 8px; }
+.fd-memfw-detail-title { font-size: 14px; font-weight: 600; color: var(--ink-1); line-height: 1.4; }
+.fd-memfw-detail-body {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+  font-size: 12.5px;
+}
+.fd-memfw-related { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+
+.fd-scratch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+  transition: border-color 120ms ease;
+}
+.fd-scratch-row:hover { border-color: var(--line-2); }
+.fd-scratch-main {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.fd-scratch-main:disabled { cursor: default; }
+.fd-scratch-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fd-skill-profile-guards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+
+/* ---------- Slide-Over Skill Hub Sheet (v9.6 · Claude.app Warm Tokens) ---------- */
+.fd-skill-sheet {
+  width: min(560px, 92vw);
+}
+
+.fd-skill-head {
+  gap: 8px;
+  min-width: 0;
+}
+
+.fd-skill-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fd-skill-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fd-skill-stat {
+  flex-shrink: 0;
+}
+
+.fd-skill-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.fd-skill-body {
+  gap: 10px;
+}
+
+.fd-skill-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.fd-skill-search-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--line-2);
+  background: var(--bg-canvas);
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.fd-skill-search-wrap:focus-within {
+  border-color: var(--line-focus);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 2.5px var(--accent-ring);
+}
+
+.fd-skill-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--ink-1);
+  outline: none;
+}
+
+.fd-skill-search-input::placeholder {
+  color: var(--ink-3);
+}
+
+.fd-skill-search-clear {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.fd-skill-search-clear:hover {
+  color: var(--ink-1);
+}
+
+.fd-skill-addpack-box {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+  flex-shrink: 0;
+}
+
+.fd-skill-addpack-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fd-skill-ref-input {
+  flex: 0 1 124px;
+}
+
+.fd-skill-filter-bar {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.fd-skill-err-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fd-skill-empty {
+  padding: 28px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--line-2);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.fd-skill-empty-text {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+  max-width: 340px;
+}
+
+.fd-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.fd-skill-card {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+
+.fd-skill-card:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-surface);
+}
+
+.fd-skill-card.is-disabled {
+  opacity: 0.62;
+  background: var(--bg-recessed);
+}
+
+.fd-skill-card.is-disabled:hover {
+  opacity: 0.86;
+}
+
+.fd-skill-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fd-skill-card-trigger {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fd-skill-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-1);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fd-skill-card-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fd-skill-card-body {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.fd-skill-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fd-skill-id {
+  font-size: 11px;
+  color: var(--ink-3);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fd-skill-desc {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.46;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fd-skill-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 1px;
+}
+
+.fd-skill-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.fd-skill-tag {
+  font-size: 10.5px;
+  color: var(--ink-2);
+  background: var(--bg-recessed);
+  border: 1px solid var(--line-1);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 18px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fd-skill-open-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: color 120ms ease;
+}
+
+.fd-skill-card:hover .fd-skill-open-hint {
+  color: var(--accent);
+}
+
+/* Radix Switch (Claude.app Terracotta Accent) */
+.fd-skill-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.fd-skill-switch {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-recessed);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 120ms ease;
+}
+
+.fd-skill-switch[data-state="checked"] {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+}
+
+.fd-skill-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px var(--accent-ring);
+}
+
+.fd-skill-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fd-skill-switch-thumb {
+  display: block;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  transform: translateX(1px);
+  transition: transform 140ms var(--ease-out);
+}
+
+.fd-skill-switch[data-state="checked"] .fd-skill-switch-thumb {
+  transform: translateX(14px);
+  background: var(--accent-on);
+}
+
+/* Detail & Form Views */
+.fd-skill-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.fd-skill-detail-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-1);
+  min-width: 0;
+}
+
+.fd-skill-detail-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-1);
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+
+.fd-skill-detail-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.fd-skill-detail-desc {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fd-skill-readonly-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--ink-1);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.fd-skill-readonly-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1;
+  min-width: 180px;
+}
+
+.fd-skill-readonly-icon {
+  color: var(--warn);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.fd-skill-local-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fd-skill-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.fd-skill-md-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-1);
+  background: var(--bg-canvas);
+  font-size: 12.5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fd-skill-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+
+.fd-skill-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fd-skill-field--grow {
+  flex: 1;
+  min-height: 180px;
+}
+
+.fd-skill-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fd-skill-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.fd-skill-textarea {
+  flex: 1;
+  min-height: 200px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-2);
+  background: var(--bg-canvas);
+  color: var(--ink-1);
+  font-size: 12px;
+  line-height: 1.56;
+  resize: vertical;
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.fd-skill-textarea--sm {
+  min-height: 130px;
+}
+
+.fd-skill-textarea:focus {
+  border-color: var(--line-focus);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 2.5px var(--accent-ring);
+}
+
+.fd-skill-learn-hint {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.48;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.fd-skill-learn-hint code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+}
+

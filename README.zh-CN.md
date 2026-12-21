@@ -4,12 +4,12 @@
 
 **面向 [Orca Desktop](https://github.com/stablyai/orca) 的事件驱动、验证工程化 Super-Agent 插件套件**
 
-零运行时 npm 依赖 · 纯 Node.js ESM · 4 个原生 Orca 插件 · AlphaCN 风格发送前提示词补全与确认后全程自动推进 · 实时运行日志与轨迹流 · 跨 Worktree 共享会话黑板与 AOCI/CodeGraph 适配 · Jev 成本-效果前沿 `model@effort` 预算路由 · 四层独立验证工程（`sa-verify` + `DET-01..12`） · Sigma 延迟记忆门控 · `memfw` 实时记忆闭环。
+零运行时 npm 依赖 · 纯 Node.js ESM · 4 个原生 Orca 插件 · **Pure Dispatcher v2**（6 原语零 Shell `board`/`memory` 与结构化 `dispatch_worker`/`dispatch_fleet`） · 前后端全模块化架构（86 个强类型 RPC） · AlphaCN 风格发送前提示词补全与确认后全程自动推进 · 实时运行日志与轨迹流 · 跨 Worktree 共享会话黑板与 AOCI/CodeGraph 适配 · Jev 成本-效果前沿 `model@effort` 预算路由 · 四层独立验证工程（`sa-verify` + `DET-01..12`） · Sigma 延迟记忆门控 · `memfw` 实时记忆闭环。
 
 [**English**](README.md) · **简体中文**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v11.1.1"><img src="https://img.shields.io/badge/release-v11.1.1-2563EB?style=flat-square" alt="v11.1.1"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.0.0"><img src="https://img.shields.io/badge/release-v12.0.0-2563EB?style=flat-square" alt="v12.0.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -70,7 +70,7 @@
 
 ---
 
-## 核心能力（`v10.3` → `v11.0`）
+## 核心能力（`v10.3` → `v12.0`）
 
 ### 1. 四层独立验证工程（`v10.3` → `v11.0`）
 通过 [`worker/verification/`](extensions/orca-plugin/worker/verification) 与可执行 CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify) 彻底解耦“实现者”与“验证者”，输出带 `receiptSha256` 的防篡改回执：
@@ -122,6 +122,11 @@ extensions/orca-plugin/bin/sa-verify \
 - **零耦合只读 AOCI-CODE + CodeGraph 适配器**（[`aoci-adapter.mjs`](extensions/orca-plugin/worker/knowledge/aoci-adapter.mjs)）：只读探测仓库内可选 `aoci.txt` / `aoci.code.txt` 与 `.codegraph/`，按目标路径注入相关 FRAS 摘要并严禁在并行 worktree 中修改 `aoci.*.txt`。
 - **AlphaCN 风格发送前提示词补全、全程自动推进与收官完整清单**（[`prompt-refiner.mjs`](extensions/orca-plugin/worker/knowledge/prompt-refiner.mjs)、[`PromptRefinerCard.tsx`](extensions/orca-plugin/editor/src/components/PromptRefinerCard.tsx)）：零预设个人工程画像（`~/.conductor/personal-profile.json`），支持前端零延迟勾选/增删维度与一句话微调重写；入口点击「确认并自动推进」（`entryConfirmed: true`）后跳过中途逐个 Worker 弹窗（仅拦截破坏性操作与 enforce 防护），并在本轮最后一个后台任务收官时注入 `[End-of-Run Full Manifest]` 输出一份完整的结构化交付账本。
 - **12+ 项实跑故障彻底修复**：消除 `same_scratch_file` 误串行与排队等锁误杀 `job.stalled`、隔离并行 `--role research --mode build` worktree、支持中文限额报错与重置时间冷却（`[1308]` / `parseQuotaResetMs`）、修复 `async_wakeup` 汇报核实误判（读取 8KB 落盘产物）、升级中英文 `reviewVerdict` 解析、修复双键重启恢复重复标记、放行 `$SA_SCRATCH_DIR` 只读检索，并根治 `shadow` 语义监督误熔断。
+
+### 5. Freehand Pure Dispatcher v2 与全栈模块化架构（`v12.0`）
+- **6 原语 Pure Dispatcher v2**（[`freehand-protocol.mjs`](extensions/orca-plugin/worker/orchestrator/freehand-protocol.mjs)、[`dispatcher-ops.mjs`](extensions/orca-plugin/worker/orchestrator/dispatcher-ops.mjs)、[`turn-executor.mjs`](extensions/orca-plugin/worker/orchestrator/turn-executor.mjs)）：结构化 `dispatch_worker` / `dispatch_fleet` 经 `compileStructuredDispatchToBash` 确定性编译为零注入风险命令并接入 Jev 路由与隔离 worktree；`board` / `memory` 经 `executeInProcessDispatcherOp` 在进程内零 `/bin/sh` 执行（严格阻断符号链接与路径穿越）；严格模式 `isBlockedRawShellFallback` 拦截非授权 raw bash 并引导回结构化原语。
+- **五域后端与强类型前端全模块化**：彻底拆解 6 个后端巨石文件（`supervisor-chat.mjs`、`chat-routing-helpers.mjs`、`freehand-runtime.mjs`、`super-agent.mjs`、`cli-runner.mjs`、`worker/main.mjs`）与 5 个前端巨石文件（`App.tsx`、`RightRail.tsx`、`SkillHubSheet.tsx`、`ChatPane.tsx`、`styles.css`），永久固化行数/无环 DAG/导出恒等守卫；新增 [`supervisorApi.ts`](extensions/orca-plugin/editor/src/lib/supervisorApi.ts) 与 [`rpc-registry.mjs`](extensions/orca-plugin/worker/orchestrator/rpc-registry.mjs) 86 个 RPC 1:1 强类型对齐，4 个插件前端统一接入 [`PluginErrorBoundary.tsx`](extensions/orca-plugin/ui-shared/PluginErrorBoundary.tsx)，并新增 [`scripts/check-shared-modules.mjs`](scripts/check-shared-modules.mjs) 跨插件共享模块一致守卫。
+- **L4 轨迹审计治理（`DET-06` 与 `DET-07`）**：在 [`chat-store.mjs`](extensions/orca-plugin/worker/orchestrator/chat-store.mjs) 对 `turn.started` 与 `worker.runtime` 做幂等去重，并在 [`skill-hub.mjs`](extensions/orca-plugin/worker/knowledge/skill-hub.mjs) 根治后端/CLI/运维轮次跨域误召回前端 UI 技能的问题。
 
 ---
 

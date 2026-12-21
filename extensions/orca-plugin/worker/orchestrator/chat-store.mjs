@@ -1197,8 +1197,53 @@ function readAllEventsRaw(eventsPath) {
 
 // Per-file sequence cache so appendThreadEvent stays O(1) instead of re-reading the entire JSONL on every event.
 const lastSeqCache = new Map()
+// Per-file lifecycle dedup cache (v12.0 DET-06 fix: never emit duplicate `turn.started` per turnId
+// or duplicate `worker.runtime` per (turnId, pillKey, agentId, modelUsed)).
+const lifecycleDedupCache = new Map()
 // Per-file (mtimeMs, size) read cache so getSnapshot's frequent readThreadEvents calls avoid re-parsing events.jsonl.
 const eventsReadCache = new Map()
+
+function makeWorkerRuntimeDedupKey(turnId, payload = {}) {
+  const p = payload && typeof payload === 'object' ? payload : {}
+  return `${String(turnId || '')}|${String(p.pillKey || '')}|${String(p.agentId || '')}|${String(p.modelUsed || '')}`
+}
+
+function getOrLoadLifecycleDedupState(eventsPath) {
+  let stat = null
+  try {
+    if (eventsPath && fs.existsSync(eventsPath)) stat = fs.statSync(eventsPath)
+  } catch {
+    stat = null
+  }
+  const hit = lifecycleDedupCache.get(eventsPath)
+  if (hit && (!stat ? hit.size === 0 : hit.size === stat.size && hit.mtimeMs === stat.mtimeMs)) {
+    return hit
+  }
+  const turnStartedIds = new Set()
+  const workerRuntimeKeys = new Set()
+  if (stat && stat.size > 0) {
+    for (const ev of readAllEventsRaw(eventsPath)) {
+      if (!ev || typeof ev !== 'object') continue
+      if (ev.type === 'turn.started' && ev.turnId) {
+        turnStartedIds.add(String(ev.turnId))
+      } else if (ev.type === 'worker.runtime') {
+        workerRuntimeKeys.add(makeWorkerRuntimeDedupKey(ev.turnId, ev.payload))
+      }
+    }
+  }
+  const state = {
+    size: stat ? stat.size : 0,
+    mtimeMs: stat ? stat.mtimeMs : 0,
+    turnStartedIds,
+    workerRuntimeKeys
+  }
+  lifecycleDedupCache.set(eventsPath, state)
+  if (lifecycleDedupCache.size > 256) {
+    const oldest = lifecycleDedupCache.keys().next().value
+    lifecycleDedupCache.delete(oldest)
+  }
+  return state
+}
 
 function readAllEventsCached(eventsPath) {
   if (!eventsPath || !fs.existsSync(eventsPath)) {
@@ -1269,6 +1314,17 @@ export function appendThreadEvent(threadId, event = {}, baseDir = DEFAULT_THREAD
   const eventsPath = getThreadEventsPath(threadId, baseDir)
   try {
     fs.mkdirSync(path.dirname(eventsPath), { recursive: true, mode: 0o700 })
+    const evType = String(event.type)
+    const evTurnId = event.turnId ? String(event.turnId) : null
+    const evPayload = event.payload && typeof event.payload === 'object' ? event.payload : {}
+    const dedup = getOrLoadLifecycleDedupState(eventsPath)
+    if (evType === 'turn.started' && evTurnId && dedup.turnStartedIds.has(evTurnId)) {
+      return null
+    }
+    if (evType === 'worker.runtime') {
+      const rtKey = makeWorkerRuntimeDedupKey(evTurnId, evPayload)
+      if (dedup.workerRuntimeKeys.has(rtKey)) return null
+    }
     let lastSeq = lastSeqCache.get(eventsPath)
     if (lastSeq === undefined) {
       lastSeq = readTailLastSeq(eventsPath)
@@ -1278,17 +1334,26 @@ export function appendThreadEvent(threadId, event = {}, baseDir = DEFAULT_THREAD
       seq: nextSeq,
       ts: Number(event.ts || Date.now()),
       threadId: String(threadId),
-      turnId: event.turnId ? String(event.turnId) : null,
+      turnId: evTurnId,
       worktreePath: normalizeFsPath(event.worktreePath) || null,
       worktreeName: event.worktreeName ? String(event.worktreeName).slice(0, 120) : '',
-      type: String(event.type),
-      payload: event.payload && typeof event.payload === 'object' ? event.payload : {}
+      type: evType,
+      payload: evPayload
     }
     fs.appendFileSync(eventsPath, `${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: 0o600 })
     lastSeqCache.set(eventsPath, nextSeq)
     if (lastSeqCache.size > 256) {
       const oldest = lastSeqCache.keys().next().value
       lastSeqCache.delete(oldest)
+    }
+    if (evType === 'turn.started' && evTurnId) dedup.turnStartedIds.add(evTurnId)
+    if (evType === 'worker.runtime') dedup.workerRuntimeKeys.add(makeWorkerRuntimeDedupKey(evTurnId, evPayload))
+    try {
+      const st = fs.statSync(eventsPath)
+      dedup.size = st.size
+      dedup.mtimeMs = st.mtimeMs
+    } catch {
+      // ignore stat refresh error
     }
     chmodPrivateBestEffort(eventsPath)
     return record
@@ -1300,8 +1365,14 @@ export function appendThreadEvent(threadId, event = {}, baseDir = DEFAULT_THREAD
 export function backfillThreadEventsIfNeeded(thread, baseDir = DEFAULT_THREADS_BASE_DIR) {
   if (!thread?.id || !Array.isArray(thread.messages) || thread.messages.length === 0) return false
   const eventsPath = getThreadEventsPath(thread.id, baseDir)
-  if (fs.existsSync(eventsPath)) return false
+  const existingEvents = fs.existsSync(eventsPath) ? readAllEventsRaw(eventsPath) : []
+  if (existingEvents.length > 0) return false
 
+  const existingTurnIds = new Set(
+    existingEvents
+      .filter((e) => e && e.type === 'turn.started' && e.turnId)
+      .map((e) => String(e.turnId))
+  )
   const records = []
   let seq = 0
   const push = (ev) => {
@@ -1335,6 +1406,11 @@ export function backfillThreadEventsIfNeeded(thread, baseDir = DEFAULT_THREADS_B
     const wtPath = normalizeFsPath(m.worktreePath) || null
     const wtName = String(m.worktreeName || '')
     const turnId = m.id || `turn_${seq + 1}`
+    if (existingTurnIds.has(String(turnId))) {
+      pendingUser = null
+      continue
+    }
+    existingTurnIds.add(String(turnId))
     push({
       ts: pendingUser?.createdAt || m.createdAt || Date.now(),
       turnId,
@@ -1452,6 +1528,7 @@ export function backfillThreadEventsIfNeeded(thread, baseDir = DEFAULT_THREADS_B
   try {
     writeFileAtomicPrivate(eventsPath, `${records.map((r) => JSON.stringify(r)).join('\n')}\n`, { dirMode: 0o700 })
     lastSeqCache.set(eventsPath, seq)
+    lifecycleDedupCache.delete(eventsPath)
     return true
   } catch {
     return false

@@ -16,7 +16,7 @@ import {
   X,
   Zap
 } from 'lucide-react'
-import { callWorker } from '../../../ui-shared/ipc'
+import { supervisorApi } from '../lib/supervisorApi'
 import { PromptRefineResponse, PromptRefinementDraft, SupervisorSnapshot } from '../lib/types'
 import { PromptRefinerCard, PromptRefinerConfirmPayload } from './PromptRefinerCard'
 
@@ -223,11 +223,8 @@ export function ComposerDock({
   // Load live Freehand + 15-CLI + local templates + Skill Hub slash catalog
   useEffect(() => {
     let cancelled = false
-    callWorker(
-      'supervisor.slashCommands',
-      { threadId: activeThread?.id || null, worktreePath: activeThread?.worktreePath || '' },
-      6000
-    )
+    supervisorApi
+      .getSlashCommands({ threadId: activeThread?.id || null, worktreePath: activeThread?.worktreePath || '' })
       .then((res) => {
         if (!cancelled && res?.ok && Array.isArray(res.commands) && res.commands.length > 0) {
           setSlashCatalog(res.commands)

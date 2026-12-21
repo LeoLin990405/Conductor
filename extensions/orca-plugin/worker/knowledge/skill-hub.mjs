@@ -880,8 +880,41 @@ export function getSkillHubStatus({ hubDir = DEFAULT_SKILL_HUB_DIR, memfwBin = u
   }
 }
 
-const DOMAIN_SIGNAL_RE =
-  /(?:前端|界面|动画|动效|组件|弹窗|抽屉|按钮|手感|排版|抖动|手势|拖拽|截断|溢出|破坏测试|审美|视觉|样式|面板|工作台)|\b(?:ui|ux|css|tailwind|react|vue|svelte|cls|layout|hover|popover|modal|drawer|toast|sonner|spring|gesture|break[- ]?ui|apple|linear|vercel|design|topbar|sidebar)\b/i
+const EXPLICIT_SKILL_SLASH_RE = /(?:^|\s)\/skill(?:-[a-z0-9-]+)?(?:\s|$)/i
+
+const STRONG_UI_DOMAIN_SIGNAL_RE =
+  /(?:前端|界面|动画|动效|弹窗|抽屉|按钮|手感|排版|布局|抖动|手势|拖拽|截断|溢出|破坏测试|审美|视觉|样式|配色|微交互|响应式|骨架屏|暗黑模式|深色模式|ui设计|界面设计|视觉设计|交互设计|设计系统)|\b(?:ui|ux|css|scss|less|html|dom|jsx|tsx|tailwind|react|vue|svelte|cls|layout|flexbox|hover|popover|modal|drawer|toast|sonner|gesture|break[- ]?ui|frontend|front[- ]?end|stylekit|stylesheet|styling|style|animation|animations|animate|keyframes|transition|micro[- ]?interaction|design[- ]?system|ui[- ]?design|visual[- ]?design|web[- ]?design|figma|topbar|sidebar|navbar|typography|responsive|dark[- ]?mode)\b/i
+
+const AMBIGUOUS_DESIGN_OR_COMPONENT_RE = /\b(?:component|components|design|designed|designing)\b|(?:组件|设计)/i
+
+const BACKEND_CLI_INFRA_SIGNAL_RE =
+  /(?:后端|命令行|终端|守护进程|数据库|迁移|脚本|单测|单元测试|集成测试|进程|看门狗|调度器|协议|路由|索引|归档|部署|容器|集群|机队|温控|内核|系统架构|模块化|重构后端|纯调度)|\b(?:backend|back[- ]?end|cli|daemon|server|api|rpc|grpc|sql|sqlite|postgres|postgresql|mysql|redis|docker|kubernetes|k8s|systemd|launchd|cron|ssh|tailscale|pytest|unittest|worktree|watchdog|dispatcher|orchestrator|protocol|schema|migration|wal|stdout|stderr|syscall|applesmc|kernel|infra|infrastructure|devops|ci\/cd|bash|shell)\b/i
+
+const FRONTEND_UI_SKILL_RE =
+  /(?:emilkowalski|stylekit|frontend|animation|ui[-_ ]?polish|apple[-_ ]?design|design[-_ ]?eng|break[-_ ]?ui|layout[-_ ]?shift|gestures|motion|css|tailwind|popover|modal)/i
+
+function hasExplicitUiDomainSignal(text) {
+  const s = String(text || '').trim()
+  if (!s) return false
+  if (STRONG_UI_DOMAIN_SIGNAL_RE.test(s)) return true
+  if (AMBIGUOUS_DESIGN_OR_COMPONENT_RE.test(s) && !BACKEND_CLI_INFRA_SIGNAL_RE.test(s)) return true
+  return false
+}
+
+function isFrontendUiSkill(skill) {
+  if (!skill || typeof skill !== 'object') return false
+  const blob = [
+    skill.skillId,
+    skill.name,
+    skill.packId,
+    skill.repo,
+    ...(Array.isArray(skill.tags) ? skill.tags : []),
+    skill.description
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return FRONTEND_UI_SKILL_RE.test(blob)
+}
 
 /**
  * Build a compact, high-precision on-demand skill injection block for Conductor Super-Agent
@@ -899,9 +932,9 @@ export async function buildSkillHubDispatchContext({
   execFileFn = execFileAsync
 } = {}) {
   const explicitQuery = String(query || '').trim()
-  const queryText = (
-    explicitQuery || [String(title || '').trim(), String(goal || '').trim()].filter(Boolean).join(' ')
-  ).slice(0, 320)
+  const cleanTitle = String(title || '').trim()
+  const cleanGoal = String(goal || '').trim()
+  const queryText = (explicitQuery || [cleanTitle, cleanGoal].filter(Boolean).join(' ')).slice(0, 320)
   if (!queryText) {
     return { ok: true, matched: [], promptBlock: '', engine: 'skipped', latencyMs: 0 }
   }
@@ -909,8 +942,12 @@ export async function buildSkillHubDispatchContext({
   if (Object.keys(registry.skills || {}).length === 0) {
     return { ok: true, matched: [], promptBlock: '', engine: 'empty', latencyMs: 0 }
   }
-  const enforceDomain = requireDomainSignal && !explicitQuery
-  if (enforceDomain && !DOMAIN_SIGNAL_RE.test(queryText)) {
+  const hasSlashSkill = EXPLICIT_SKILL_SLASH_RE.test(cleanGoal) || EXPLICIT_SKILL_SLASH_RE.test(queryText)
+  const enforceDomain = requireDomainSignal && !explicitQuery && !hasSlashSkill
+  // Gate on the turn's active goal first so a stale UI thread title never causes off-domain recall on a backend turn.
+  const domainProbeText = cleanGoal || cleanTitle
+  const uiDomainMatched = hasExplicitUiDomainSignal(domainProbeText)
+  if (enforceDomain && !uiDomainMatched) {
     return { ok: true, matched: [], promptBlock: '', engine: 'skipped_off_domain', latencyMs: 0 }
   }
 
@@ -921,7 +958,8 @@ export async function buildSkillHubDispatchContext({
     memfwBin,
     execFileFn
   })
-  const picked = (recalled.skills || []).slice(0, limit)
+  const rawPicked = (recalled.skills || []).slice(0, limit)
+  const picked = enforceDomain && !uiDomainMatched ? rawPicked.filter((s) => !isFrontendUiSkill(s)) : rawPicked
   if (picked.length === 0) {
     return {
       ok: true,

@@ -17,7 +17,8 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import { callWorker, copyTextToClipboard, formatRelativeTime } from '../../../ui-shared/ipc'
+import { copyTextToClipboard, formatRelativeTime } from '../../../ui-shared/ipc'
+import { supervisorApi } from '../lib/supervisorApi'
 import { SupervisorSnapshot } from '../lib/types'
 import { MarkdownBody } from './MarkdownBody'
 
@@ -84,7 +85,7 @@ export function MemorySheet({
   const loadMemory = async () => {
     setMemLoading(true)
     try {
-      const res = await callWorker('supervisor.readMemory', { threadId }, 10000)
+      const res = await supervisorApi.readMemory(threadId)
       setMemContent(String(res?.content || ''))
       setMemPath(String(res?.path || ''))
     } catch (err: any) {
@@ -97,7 +98,7 @@ export function MemorySheet({
   const loadEvents = async (onlyWt = worktreeOnly) => {
     setEventsLoading(true)
     try {
-      const res = await callWorker('supervisor.events', { threadId, limit: 150, worktreeOnly: onlyWt }, 10000)
+      const res = await supervisorApi.getEvents({ threadId, limit: 150, worktreeOnly: onlyWt })
       setEventsData(res)
     } catch (err: any) {
       onToast(`读取事件库失败：${err?.message || err}`)
@@ -110,8 +111,8 @@ export function MemorySheet({
     setMemfwLoading(true)
     try {
       const [hRes, cRes] = await Promise.all([
-        callWorker('supervisor.memfwHealth', { force: forceHealth }, 8000).catch(() => null),
-        callWorker('supervisor.memfwConversations', { projectHint: snap.activeThread?.worktreeName || '', limit: 6 }, 15000).catch(() => ({ sessions: [] }))
+        supervisorApi.memfwHealth(forceHealth).catch(() => null),
+        supervisorApi.memfwConversations({ projectHint: snap.activeThread?.worktreeName || '', limit: 6 }).catch(() => ({ sessions: [] }))
       ])
       if (hRes) setMemfwHealth(hRes)
       if (Array.isArray(cRes?.sessions)) setHandoffList(cRes.sessions)
@@ -132,7 +133,7 @@ export function MemorySheet({
     }
     setMemfwLoading(true)
     try {
-      const sRes = await callWorker('supervisor.memfwSearch', { query: clean, limit: 8 }, 12000)
+      const sRes = await supervisorApi.memfwSearch({ query: clean, limit: 8 })
       setMemfwSearchedQuery(clean)
       setMemfwResults(sRes?.items || [])
       setMemfwRetrievalHealth(sRes?.retrievalHealth || null)
@@ -148,7 +149,7 @@ export function MemorySheet({
     if (!id) return
     setSelectedMemLoading(true)
     try {
-      const res = await callWorker('supervisor.memfwShow', { id, includeRelated: true }, 10000)
+      const res = await supervisorApi.memfwShow({ id, includeRelated: true })
       if (res?.ok) {
         setSelectedMem(res)
       } else {
@@ -164,7 +165,7 @@ export function MemorySheet({
   const loadScratch = async () => {
     setScratchLoading(true)
     try {
-      const res = await callWorker('supervisor.listScratch', { threadId }, 12000)
+      const res = await supervisorApi.listScratch(threadId)
       setScratchData(res)
     } catch (err: any) {
       onToast(`读取产物目录失败：${err?.message || err}`)
@@ -176,7 +177,7 @@ export function MemorySheet({
   const openScratchDoc = async (name: string) => {
     setScratchReading(true)
     try {
-      const res = await callWorker('supervisor.readScratch', { threadId, name }, 10000)
+      const res = await supervisorApi.readScratch(threadId, name)
       if (res?.ok) {
         setSelectedScratch(res)
       } else {
@@ -198,7 +199,7 @@ export function MemorySheet({
     setConfirmScratchDel(null)
     setDeletingScratch(name)
     try {
-      const res = await callWorker('supervisor.deleteScratch', { threadId, name }, 20000)
+      const res = await supervisorApi.deleteScratch(threadId, name)
       if (res?.ok) {
         setScratchData(res)
         if (selectedScratch?.name === name) setSelectedScratch(null)
@@ -241,7 +242,7 @@ export function MemorySheet({
   const saveMemory = async () => {
     setMemSaving(true)
     try {
-      const res = await callWorker('supervisor.writeMemory', { threadId, content: memContent }, 10000)
+      const res = await supervisorApi.writeMemory(threadId, memContent)
       if (res?.snapshot) onSnapshotUpdated(res.snapshot)
       onToast('已保存 memory.md')
     } catch (err: any) {
@@ -269,7 +270,7 @@ export function MemorySheet({
     setConfirmClearMem(false)
     setMemClearing(true)
     try {
-      const res = await callWorker('supervisor.clearMemory', { threadId }, 10000)
+      const res = await supervisorApi.clearMemory(threadId)
       setMemContent('')
       if (res?.snapshot) onSnapshotUpdated(res.snapshot)
       onToast('已清空 memory.md')
@@ -285,11 +286,12 @@ export function MemorySheet({
     if (!sid || pullingHandoffId) return
     setPullingHandoffId(sid)
     try {
-      const res = await callWorker(
-        'supervisor.memfwHandoff',
-        { sessionId: sid, app: s.app || '', project: s.project || '', title: s.title || '' },
-        15000
-      )
+      const res = await supervisorApi.memfwHandoff({
+        sessionId: sid,
+        app: s.app || '',
+        project: s.project || '',
+        title: s.title || ''
+      })
       if (res?.snapshot) onSnapshotUpdated(res.snapshot)
       onToast('已导入跨 App 会话交接包')
       onOpenChange(false)

@@ -4,12 +4,12 @@
 
 **Event-Driven, Verification-Engineered Super-Agent Plugin Suite for [Orca Desktop](https://github.com/stablyai/orca)**
 
-Zero runtime npm dependencies · Pure Node.js ESM · 4 native Orca plugins · AlphaCN-aligned pre-send Prompt Refiner & Autopilot · Realtime live log/trace streaming · Cross-worktree Session Blackboard + AOCI/CodeGraph adapter · Jev Cost-to-Outcome `model@effort` routing · 4-layer Verification Engineering (`sa-verify` + `DET-01..12`) · Sigma delayed memory gate · Real-time `memfw` memory loop.
+Zero runtime npm dependencies · Pure Node.js ESM · 4 native Orca plugins · **Pure Dispatcher v2** (6-primitive zero-shell `board`/`memory` + structured `dispatch_worker`/`dispatch_fleet`) · Full modular backend & frontend architecture (typed 86-RPC layer) · AlphaCN-aligned pre-send Prompt Refiner & Autopilot · Realtime live log/trace streaming · Cross-worktree Session Blackboard + AOCI/CodeGraph adapter · Jev Cost-to-Outcome `model@effort` routing · 4-layer Verification Engineering (`sa-verify` + `DET-01..12`) · Sigma delayed memory gate · Real-time `memfw` memory loop.
 
 **English** · [**简体中文**](README.zh-CN.md)
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v11.1.1"><img src="https://img.shields.io/badge/release-v11.1.1-2563EB?style=flat-square" alt="v11.1.1"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.0.0"><img src="https://img.shields.io/badge/release-v12.0.0-2563EB?style=flat-square" alt="v12.0.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#included-orca-plugins"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#verification-engineering-v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -70,7 +70,7 @@ User / Slash Command (/plan /review /security /probe)
 
 ---
 
-## Key Capabilities (`v10.3` → `v11.0`)
+## Key Capabilities (`v10.3` → `v12.0`)
 
 ### 1. Verification Engineering (`v10.3` → `v11.0`)
 Conductor strictly separates **Implementer** from **Verifier** via [`worker/verification/`](extensions/orca-plugin/worker/verification) and CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify), producing a tamper-evident `VerificationReceipt` with `receiptSha256`:
@@ -122,6 +122,11 @@ Implemented in [`worker/decision/budget-router.mjs`](extensions/orca-plugin/work
 - **Optional Read-Only AOCI-CODE + CodeGraph Adapter** ([`aoci-adapter.mjs`](extensions/orca-plugin/worker/knowledge/aoci-adapter.mjs)): Detects `aoci.txt`/`aoci.code.txt` and `.codegraph/` without external coupling, injects relevant FRAS entries before blind scans, and forbids editing `aoci.*.txt` inside parallel worktrees.
 - **AlphaCN-Aligned Pre-Send Prompt Refiner, Autopilot & End-of-Run Manifest** ([`prompt-refiner.mjs`](extensions/orca-plugin/worker/knowledge/prompt-refiner.mjs), [`PromptRefinerCard.tsx`](extensions/orca-plugin/editor/src/components/PromptRefinerCard.tsx)): Zero-preset emergent personal engineering profile (`~/.conductor/personal-profile.json`), instant client-side dimension toggles + 1-line tweak re-refine; confirming once at entry (`entryConfirmed: true`) enables mid-run Autopilot (gating only genuinely destructive actions/enforce guards) and produces ONE complete `[End-of-Run Full Manifest]` delivery ledger when the final background worker settles.
 - **12+ Live-Run Reliability Fixes**: Eliminated false `same_scratch_file` serialization and queued `job.stalled` kills, isolated parallel `--role research --mode build` worktrees, added Chinese quota reset-time cooldown parsing (`[1308]` / `parseQuotaResetMs`), fixed `async_wakeup` grounding with 8KB on-disk artifact facts, upgraded EN/ZH `reviewVerdict` parsing, fixed dual-key restart recovery, and prevented `shadow` supervision false breakers.
+
+### 5. Freehand Pure Dispatcher v2 & Modular Architecture (`v12.0`)
+- **6-Primitive Pure Dispatcher v2** ([`freehand-protocol.mjs`](extensions/orca-plugin/worker/orchestrator/freehand-protocol.mjs), [`dispatcher-ops.mjs`](extensions/orca-plugin/worker/orchestrator/dispatcher-ops.mjs), [`turn-executor.mjs`](extensions/orca-plugin/worker/orchestrator/turn-executor.mjs)): Structured `dispatch_worker` / `dispatch_fleet` actions compile deterministically via `compileStructuredDispatchToBash` with zero shell-injection surface, while `board` and `memory` primitives run natively in-process (`executeInProcessDispatcherOp`) with zero `/bin/sh` spawns and strict symlink/path-traversal guards; strict mode (`isBlockedRawShellFallback`) blocks unsanctioned raw bash fallbacks.
+- **Modular 5-Domain Backend & Typed Frontend RPC Architecture**: Decomposed all 6 legacy backend monoliths (`supervisor-chat.mjs`, `chat-routing-helpers.mjs`, `freehand-runtime.mjs`, `super-agent.mjs`, `cli-runner.mjs`, `worker/main.mjs`) and 5 frontend monoliths (`App.tsx`, `RightRail.tsx`, `SkillHubSheet.tsx`, `ChatPane.tsx`, `styles.css`) under permanent line-count, acyclic DAG, and export-identity guards; introduced [`supervisorApi.ts`](extensions/orca-plugin/editor/src/lib/supervisorApi.ts) matching all 86 handlers in [`rpc-registry.mjs`](extensions/orca-plugin/worker/orchestrator/rpc-registry.mjs) 1:1, unified [`PluginErrorBoundary.tsx`](extensions/orca-plugin/ui-shared/PluginErrorBoundary.tsx) across all 4 plugin UIs, and added [`scripts/check-shared-modules.mjs`](scripts/check-shared-modules.mjs) parity checks.
+- **L4 Trajectory Audit Hardening (`DET-06` & `DET-07`)**: Deduplicated `turn.started` and `worker.runtime` events in [`chat-store.mjs`](extensions/orca-plugin/worker/orchestrator/chat-store.mjs) and eliminated off-domain UI skill recalls on backend/CLI/infra turns in [`skill-hub.mjs`](extensions/orca-plugin/worker/knowledge/skill-hub.mjs).
 
 ---
 

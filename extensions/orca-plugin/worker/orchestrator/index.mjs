@@ -8,8 +8,13 @@
  *   - `./chat-routing-helpers.mjs`: Batch dispatch evaluation, overrides & Hidden Cross-Worker Handoff Summary
  *   - `./freehand-slash.mjs`: Freehand `/slash` command discovery & preflight
  *   - `./freehand-runtime.mjs`: Freehand loop runtime, compaction, process-group liveness & bash classifier
- *   - `./super-agent.mjs`: Quota-aware multi-vendor roster, routing policy & Super-Agent manager
+ *   - `./roster-quota.mjs`: Multi-vendor roster, CodexBar quota clamping & routing policy load/save
+ *   - `./worktree-briefs.mjs`: Worktree discovery, project matching & async project brief generation/caching
+ *   - `./super-agent.mjs`: Mission planning & Super-Agent DAG manager
  *   - `./supervisor-chat.mjs`: Supervisor chat orchestration & unified worker dispatch
+ *   - `./workspace-sync.mjs`: Workbench opener, status bar payload, Orca context sync & Skill Hub sync
+ *   - `./control-handlers.mjs`: Control socket handlers, handoff inbox drainer & attention notifications
+ *   - `./rpc-registry.mjs`: Grouped Orca panel RPC handlers (`super.*`, `supervisor.*`, `skillHub.*`, `harness.*`, `okf.*`, `sched.*`)
  */
 
 export * from './scheduler.mjs'
@@ -18,5 +23,10 @@ export * from './chat-store.mjs'
 export * from './chat-routing-helpers.mjs'
 export * from './freehand-slash.mjs'
 export * from './freehand-runtime.mjs'
+export * from './roster-quota.mjs'
+export * from './worktree-briefs.mjs'
 export * from './super-agent.mjs'
 export * from './supervisor-chat.mjs'
+export * from './workspace-sync.mjs'
+export * from './control-handlers.mjs'
+export * from './rpc-registry.mjs'

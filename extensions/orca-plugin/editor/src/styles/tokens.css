@@ -1,0 +1,186 @@
+/* ============================================================================
+   Conductor Super-Agent Workbench — Claude.app Editorial Alignment (v9.4)
+   Warm Alabaster & Charcoal · Terracotta Accent · Floating Borderless Composer
+   ============================================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* Claude.app Warm Alabaster Surfaces */
+  --bg-canvas: #FAF9F5;
+  --bg-surface: #FFFFFF;
+  --bg-recessed: #F0EEE6;
+  --bg-rail: #F5F4EE;
+  --bg-elevated: #FFFFFF;
+  --bg-code: #F5F4EE;
+  --bg-hover: rgba(20, 20, 19, 0.048);
+  --bg-active: rgba(20, 20, 19, 0.085);
+
+  /* Warm Charcoal Ink */
+  --ink-1: #141413;
+  --ink-2: #5E5D59;
+  --ink-3: #87867F;
+
+  /* Warm Structural Hairlines */
+  --line-1: rgba(31, 30, 29, 0.09);
+  --line-2: rgba(31, 30, 29, 0.16);
+  --line-focus: rgba(217, 119, 87, 0.54);
+
+  /* Claude Terracotta Brand Accent */
+  --accent: #C6613F;
+  --accent-solid: #D97757;
+  --accent-solid-hover: #C96442;
+  --accent-on: #FFFFFF;
+  --accent-soft: rgba(217, 119, 87, 0.11);
+  --accent-border: rgba(217, 119, 87, 0.28);
+  --accent-ring: rgba(217, 119, 87, 0.16);
+
+  /* Harmonized Semantic Signals */
+  --ok: #2B6E47;
+  --ok-soft: rgba(43, 110, 71, 0.09);
+  --ok-border: rgba(43, 110, 71, 0.24);
+
+  --warn: #A95D14;
+  --warn-soft: rgba(169, 93, 20, 0.10);
+  --warn-border: rgba(169, 93, 20, 0.26);
+
+  --danger: #B9382C;
+  --danger-soft: rgba(185, 56, 44, 0.09);
+  --danger-border: rgba(185, 56, 44, 0.26);
+
+  /* Editorial Geometry & Warm Elevation */
+  --bar-h: 42px;
+  --radius-sm: 10px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", "STSong", serif;
+
+  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
+  --shadow-card: 0 2px 10px rgba(20, 20, 19, 0.045), 0 1px 2px rgba(20, 20, 19, 0.03);
+  --shadow-composer: 0 4px 20px rgba(20, 20, 19, 0.055), 0 1px 2px rgba(20, 20, 19, 0.035);
+  --shadow-composer-focus: 0 6px 24px rgba(20, 20, 19, 0.075), 0 0 0 1px rgba(217, 119, 87, 0.34);
+  --shadow-pop: 0 12px 32px -4px rgba(20, 20, 19, 0.14), 0 2px 8px rgba(20, 20, 19, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --overlay-scrim: rgba(20, 20, 19, 0.28);
+}
+
+:root[data-theme="dark"],
+html.dark {
+  color-scheme: dark;
+
+  --bg-canvas: #262624;
+  --bg-surface: #30302E;
+  --bg-recessed: #1F1F1D;
+  --bg-rail: #1F1F1D;
+  --bg-elevated: #343431;
+  --bg-code: #1B1B19;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.10);
+
+  --ink-1: #ECEBE6;
+  --ink-2: #B4B3AC;
+  --ink-3: #85847D;
+
+  --line-1: rgba(255, 255, 255, 0.085);
+  --line-2: rgba(255, 255, 255, 0.15);
+  --line-focus: rgba(217, 119, 87, 0.62);
+
+  --accent: #E2886A;
+  --accent-solid: #D97757;
+  --accent-solid-hover: #E2886A;
+  --accent-on: #FFFFFF;
+  --accent-soft: rgba(217, 119, 87, 0.16);
+  --accent-border: rgba(217, 119, 87, 0.36);
+  --accent-ring: rgba(217, 119, 87, 0.24);
+
+  --ok: #52C488;
+  --ok-soft: rgba(82, 196, 136, 0.14);
+  --ok-border: rgba(82, 196, 136, 0.30);
+
+  --warn: #F0B44C;
+  --warn-soft: rgba(240, 180, 76, 0.14);
+  --warn-border: rgba(240, 180, 76, 0.32);
+
+  --danger: #F0796D;
+  --danger-soft: rgba(240, 121, 109, 0.14);
+  --danger-border: rgba(240, 121, 109, 0.34);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
+  --shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-composer-focus: 0 6px 26px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(217, 119, 87, 0.42);
+  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --overlay-scrim: rgba(0, 0, 0, 0.54);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(.light) {
+    color-scheme: dark;
+
+    --bg-canvas: #262624;
+    --bg-surface: #30302E;
+    --bg-recessed: #1F1F1D;
+    --bg-rail: #1F1F1D;
+    --bg-elevated: #343431;
+    --bg-code: #1B1B19;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(255, 255, 255, 0.10);
+
+    --ink-1: #ECEBE6;
+    --ink-2: #B4B3AC;
+    --ink-3: #85847D;
+
+    --line-1: rgba(255, 255, 255, 0.085);
+    --line-2: rgba(255, 255, 255, 0.15);
+    --line-focus: rgba(217, 119, 87, 0.62);
+
+    --accent: #E2886A;
+    --accent-solid: #D97757;
+    --accent-solid-hover: #E2886A;
+    --accent-on: #FFFFFF;
+    --accent-soft: rgba(217, 119, 87, 0.16);
+    --accent-border: rgba(217, 119, 87, 0.36);
+    --accent-ring: rgba(217, 119, 87, 0.24);
+
+    --ok: #52C488;
+    --ok-soft: rgba(82, 196, 136, 0.14);
+    --ok-border: rgba(82, 196, 136, 0.30);
+
+    --warn: #F0B44C;
+    --warn-soft: rgba(240, 180, 76, 0.14);
+    --warn-border: rgba(240, 180, 76, 0.32);
+
+    --danger: #F0796D;
+    --danger-soft: rgba(240, 121, 109, 0.14);
+    --danger-border: rgba(240, 121, 109, 0.34);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
+    --shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-composer-focus: 0 6px 26px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(217, 119, 87, 0.42);
+    --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --overlay-scrim: rgba(0, 0, 0, 0.54);
+  }
+}
+
+.fd-boot {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.fd-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  background: var(--bg-canvas);
+  color: var(--ink-1);
+  overflow: hidden;
+}
+

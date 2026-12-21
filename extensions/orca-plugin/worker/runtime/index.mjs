@@ -2,9 +2,13 @@
  * Runtime Domain Barrel (`worker/runtime/index.mjs`).
  *
  * Re-exports all public symbols from:
- * - `./cli-runner.mjs` (model identity, 15-vendor `/slash` adapter, headless CLI runner)
+ * - `./cli-event-parsers.mjs` (12 CLI JSONL / stream-json / zcode / pi / claude / codex / gemini / grok event parsers)
+ * - `./cli-command-builders.mjs` (CLI argv builders, model identity, 15-vendor `/slash` adapter, credential probing)
+ * - `./cli-runner.mjs` (vendor cooldowns, CPU watchdog, headless CLI runner)
  * - `./fleet-worktree.mjs` (local/SSH fleet registry, Strategy B git-worktree isolator)
  */
 
+export * from './cli-event-parsers.mjs'
+export * from './cli-command-builders.mjs'
 export * from './cli-runner.mjs'
 export * from './fleet-worktree.mjs'
