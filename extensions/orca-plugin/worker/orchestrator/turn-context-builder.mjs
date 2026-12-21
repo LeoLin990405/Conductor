@@ -17,6 +17,8 @@ import path from 'node:path'
 import {
   buildHarnessProfilePromptBlock,
   decideMemoryRecallPlan,
+  entryMatchesBlackboardWorktreeScope,
+  readSessionBlackboard,
   recordCompactionEvent,
   sanitizeSecurityAuditEvent
 } from '../knowledge/index.mjs'
@@ -34,6 +36,109 @@ import {
   createPrefixLedgerState,
   summarizePrefixLedgerTelemetry
 } from './prefix-ledger.mjs'
+
+const BLACKBOARD_L1_KIND_RANK = Object.freeze({
+  env_fact: 0,
+  claim_lock: 1,
+  plan_node: 2,
+  repo_fact: 3,
+  finding: 4
+})
+
+function normalizeBoardFsPath(p) {
+  const trimmed = String(p || '').trim()
+  if (!trimmed) return ''
+  const isAbs = trimmed.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(trimmed)
+  const normalized = isAbs ? path.resolve(trimmed).replace(/\\/g, '/') : trimmed.replace(/\\/g, '/')
+  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized
+}
+
+function normalizeWorktreeScopePath(p) {
+  const trimmed = String(p || '').trim()
+  if (!trimmed) return ''
+  const resolved = path.resolve(trimmed).replace(/\\/g, '/')
+  return resolved.length > 1 ? resolved.replace(/\/+$/, '') : resolved
+}
+
+function isAbsoluteBoardPath(p) {
+  return p.startsWith('/') || /^[a-zA-Z]:\//.test(p)
+}
+
+function formatBlackboardL1Line(entry, targetWt) {
+  const paths = Array.isArray(entry?.paths) ? entry.paths : []
+  const displayPaths = []
+  for (const rawP of paths) {
+    const p = normalizeBoardFsPath(rawP)
+    if (!p) continue
+    if (targetWt && isAbsoluteBoardPath(p)) {
+      if (p === targetWt) displayPaths.push('.')
+      else if (p.startsWith(`${targetWt}/`)) displayPaths.push(p.slice(targetWt.length + 1))
+      continue
+    }
+    displayPaths.push(p)
+    if (displayPaths.length >= 2) break
+  }
+  const pathHint = displayPaths.length > 0 ? ` [${displayPaths.slice(0, 2).join(', ')}]` : ''
+  const statusTag = entry.status === 'stale' ? '[stale]' : ''
+  const summary = String(entry.summary || entry.key || '').replace(/\s+/g, ' ').trim().slice(0, 180)
+  return `- ${statusTag}[${entry.kind}] ${entry.key}${pathHint}: ${summary}`
+}
+
+/**
+ * Compile a repo-scoped, prompt-cache-stable L1 brief from the thread's session blackboard.
+ * Strictly fail-open: returns '' if blackboard is missing, corrupt, or has no in-scope entries.
+ */
+export function buildScopedBlackboardL1Brief({
+  threadId,
+  baseDir,
+  worktreePath = '',
+  level = 'L1',
+  maxChars = 900
+} = {}) {
+  try {
+    void level
+    if (!threadId) return ''
+    const board = readSessionBlackboard(threadId, { baseDir })
+    const rawEntries = Array.isArray(board?.entries) ? board.entries : []
+    if (rawEntries.length === 0) return ''
+
+    const targetWt = normalizeWorktreeScopePath(worktreePath)
+    const scoped = rawEntries.filter(
+      (e) => e && e.status !== 'resolved' && entryMatchesBlackboardWorktreeScope(e, targetWt)
+    )
+    if (scoped.length === 0) return ''
+
+    // Canonical deterministic ordering: active before stale, kind rank asc, key asc
+    scoped.sort((a, b) => {
+      const sa = a.status === 'active' ? 0 : 1
+      const sb = b.status === 'active' ? 0 : 1
+      if (sa !== sb) return sa - sb
+      const ka = BLACKBOARD_L1_KIND_RANK[a.kind] ?? 9
+      const kb = BLACKBOARD_L1_KIND_RANK[b.kind] ?? 9
+      if (ka !== kb) return ka - kb
+      return String(a.key || '').localeCompare(String(b.key || ''))
+    })
+
+    const budget = Math.max(80, Number.isFinite(Number(maxChars)) ? Math.floor(Number(maxChars)) : 900)
+    const outLines = []
+    let len = 0
+    for (const entry of scoped) {
+      const line = formatBlackboardL1Line(entry, targetWt)
+      const cost = (outLines.length > 0 ? 1 : 0) + line.length
+      if (len + cost > budget) {
+        if (outLines.length === 0 && budget >= 24) {
+          outLines.push(`${line.slice(0, budget - 1).trimEnd()}…`)
+        }
+        break
+      }
+      outLines.push(line)
+      len += cost
+    }
+    return outLines.join('\n').slice(0, budget)
+  } catch {
+    return ''
+  }
+}
 
 export function forwardSecurityAuditEvents({
   events,
@@ -427,12 +532,25 @@ export async function assembleTurnContext({
       groundingParts.push(`[Editable Memory File: ${ws.memoryFile}]\n${initialMem.content.trim()}`)
     }
     backfillThreadEventsIfNeeded(thread, threadsBaseDir)
+    let blackboardBrief = ''
+    try {
+      blackboardBrief = buildScopedBlackboardL1Brief({
+        threadId: thread.id,
+        baseDir: threadsBaseDir,
+        worktreePath: worktreeInfo.path,
+        level: 'L1',
+        maxChars: 900
+      })
+    } catch {
+      blackboardBrief = ''
+    }
     const checkpoint = buildEventCheckpointContext({
       threadId: thread.id,
       worktreePath: worktreeInfo.path,
       scratchDir: ws.scratchDir,
       baseDir: threadsBaseDir,
-      resumeTurnId: resumeFromBreakpoint ? assistantMsg.id : null
+      resumeTurnId: resumeFromBreakpoint ? assistantMsg.id : null,
+      blackboardBrief
     })
     if (checkpoint.block) {
       groundingParts.push(checkpoint.block)

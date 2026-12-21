@@ -25,12 +25,14 @@ export const BLACKBOARD_ENTRY_KINDS = Object.freeze([
 ])
 
 export const BLACKBOARD_ENTRY_STATUSES = Object.freeze(['active', 'stale', 'resolved'])
+export const BLACKBOARD_ENTRY_SCOPES = Object.freeze(['repo', 'thread_global'])
 
 export const MAX_BLACKBOARD_ENTRIES = 120
 export const BLACKBOARD_BRIEF_FILENAME = '.sa-blackboard-brief.md'
 
 const KIND_SET = new Set(BLACKBOARD_ENTRY_KINDS)
 const STATUS_SET = new Set(BLACKBOARD_ENTRY_STATUSES)
+const SCOPE_SET = new Set(BLACKBOARD_ENTRY_SCOPES)
 const COMMIT_SENSITIVE_KINDS = new Set(['repo_fact', 'finding'])
 
 function resolveDefaultBaseDir() {
@@ -107,6 +109,30 @@ function atomicWritePrivateFile(filePath, content) {
   }
 }
 
+function normalizeWorktreePath(rawPath) {
+  if (rawPath === null || rawPath === undefined) return null
+  const trimmed = String(rawPath).trim()
+  if (!trimmed) return null
+  const resolved = path.resolve(trimmed).replace(/\\/g, '/')
+  return resolved.length > 1 ? resolved.replace(/\/+$/, '') : resolved
+}
+
+function normalizeScope(rawScope, worktreePath, existingScope = null) {
+  if (rawScope !== undefined) {
+    if (rawScope === null || rawScope === '') {
+      return worktreePath ? 'repo' : null
+    }
+    const clean = String(rawScope).trim().toLowerCase()
+    if (SCOPE_SET.has(clean)) return clean
+    return worktreePath ? 'repo' : null
+  }
+  if (existingScope !== undefined && existingScope !== null && existingScope !== '') {
+    const clean = String(existingScope).trim().toLowerCase()
+    if (SCOPE_SET.has(clean)) return clean
+  }
+  return worktreePath ? 'repo' : null
+}
+
 function normalizeEntry(raw, existing = null) {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Blackboard entry must be an object')
@@ -124,6 +150,9 @@ function normalizeEntry(raw, existing = null) {
   const author = String(raw.author ?? existing?.author ?? 'supervisor').trim().slice(0, 80)
   const commitSha = String(raw.commitSha ?? existing?.commitSha ?? '').trim().slice(0, 64)
   const paths = raw.paths !== undefined ? normalizePaths(raw.paths) : normalizePaths(existing?.paths || [])
+  const worktreePath =
+    raw.worktreePath !== undefined ? normalizeWorktreePath(raw.worktreePath) : normalizeWorktreePath(existing?.worktreePath)
+  const scope = normalizeScope(raw.scope, worktreePath, existing?.scope)
 
   const rawStatus = String(raw.status ?? existing?.status ?? 'active').trim().toLowerCase()
   const status = STATUS_SET.has(rawStatus) ? rawStatus : 'active'
@@ -140,6 +169,8 @@ function normalizeEntry(raw, existing = null) {
     author,
     commitSha,
     paths,
+    worktreePath,
+    scope,
     status,
     updatedAt
   }
@@ -392,6 +423,59 @@ function formatL0Item(entry) {
   return `- [${entry.status}][${entry.kind}] ${entry.key}: ${entry.summary.slice(0, 120)}`
 }
 
+function normalizeScopeFsPath(p) {
+  const trimmed = String(p || '').trim()
+  if (!trimmed) return ''
+  const isAbs = trimmed.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(trimmed)
+  const normalized = isAbs ? path.resolve(trimmed).replace(/\\/g, '/') : trimmed.replace(/\\/g, '/')
+  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized
+}
+
+function isAbsoluteScopePath(p) {
+  return p.startsWith('/') || /^[a-zA-Z]:\//.test(p)
+}
+
+function isPathWithinScopeWorktree(absPath, targetWt) {
+  if (!absPath || !targetWt) return false
+  if (targetWt === '/') return absPath.startsWith('/')
+  return absPath === targetWt || absPath.startsWith(`${targetWt}/`)
+}
+
+/**
+ * Shared fail-closed repository-scope predicate for all Blackboard projections
+ * (both Brain L1 checkpoint projection and Worker L2/L1/L0 brief compilation).
+ */
+export function entryMatchesBlackboardWorktreeScope(entry, targetWorktreePath) {
+  const rawTarget = String(targetWorktreePath || '').trim()
+  if (!rawTarget) return true
+  if (!entry || typeof entry !== 'object') return false
+  const targetWt = normalizeScopeFsPath(path.resolve(rawTarget))
+  if (!targetWt) return true
+
+  // 1. Explicitly thread-global entries apply across repositories
+  if (String(entry.scope || '').trim().toLowerCase() === 'thread_global') {
+    return true
+  }
+
+  const paths = Array.isArray(entry.paths) ? entry.paths.map(normalizeScopeFsPath).filter(Boolean) : []
+  const absPaths = paths.filter(isAbsoluteScopePath)
+
+  // 2. Explicit worktreePath provenance: exact normalized match AND no absolute path escaping targetWt
+  const rawEntryWt = String(entry.worktreePath || '').trim()
+  if (rawEntryWt) {
+    const entryWt = normalizeScopeFsPath(path.resolve(rawEntryWt))
+    if (entryWt !== targetWt) return false
+    if (absPaths.some((p) => !isPathWithinScopeWorktree(p, targetWt))) return false
+    return true
+  }
+
+  // 3. Conservative legacy fallback (missing worktreePath):
+  // INCLUDE ONLY if >= 1 absolute path is strictly inside targetWt AND 0 absolute paths escape targetWt.
+  // EXCLUDE unattributed entries with empty or relative-only paths (prevents cross-repo disclosure).
+  if (absPaths.length === 0) return false
+  return absPaths.every((p) => isPathWithinScopeWorktree(p, targetWt))
+}
+
 /**
  * Compile a graded-detail (L2 / L1 / L0) markdown brief for worker injection.
  * Uses fixed canonical section ordering for prompt-cache stability.
@@ -401,11 +485,14 @@ export function compileBlackboardBrief({
   baseDir,
   role = '',
   targetPaths = [],
+  worktreePath = null,
   currentHead = '',
   maxChars = 2800
 } = {}) {
   const board = readSessionBlackboard(threadId, { baseDir, currentHead })
-  const entries = board.entries
+  const entries = worktreePath
+    ? board.entries.filter((e) => entryMatchesBlackboardWorktreeScope(e, worktreePath))
+    : board.entries
   const staleCount = entries.filter((e) => e.status === 'stale').length
 
   if (entries.length === 0) {

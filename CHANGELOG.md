@@ -2,6 +2,19 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.3.0] — 2026-12-21
+
+### Added & Fixed
+- **Headless Claude Worker MCP Isolation (`--strict-mcp-config` by Default)** (`worker/runtime/cli-command-builders.mjs`, `worker/runtime/cli-runner.mjs`, `bin/sa-worker`):
+  - Isolated headless `claude -p` worker invocations with `--strict-mcp-config` by default so each worker no longer spawns 10–14 idle user-global MCP servers, cutting startup overhead and eliminating false subprocess-count inflation.
+  - Added opt-in `--allow-mcp` / `SA_WORKER_ALLOW_MCP=1` and validated `--mcp-config <file>` (rejecting NUL/newline/leading-`-` flag injection, missing files, directories, invalid JSON, and conflicting `--allow-mcp` + `--mcp-config` with exit code `2`), surfacing `mcpIsolation` in `--dry-run` output.
+- **Smart Process-Classifying Watchdog & Idle-Polling Auto-Extension Guard** (`worker/orchestrator/process-watchdog.mjs`, `worker/orchestrator/scheduler.mjs`, `worker/orchestrator/turn-step-dispatcher.mjs`):
+  - Upgraded `probeProcessGroupActivity` with O(N) `parsePsProcessEntries`, `classifyProcessCommand` (`sleep` / `resident_mcp` / `active_work` while explicitly protecting test runners like `pytest`/`node --test` and worker CLIs), and `analyzeProcessGroupEntries` so `procCount` reflects real active work rather than idle MCP servers and `sleep` wrappers.
+  - Added sustained `idlePollingStreak` detection in `runFreehandBash` and `evaluateJobLiveness`: suppresses blind `maxSec` auto-extension (`3600s → 9000s`) during `sleep`/resident-MCP idle polling, labels the UI pill `空等轮询（已停顺延）`, and emits one-shot `job.idle_polling_detected` events into `events.jsonl` while resuming full auto-extension immediately when genuine active work resumes.
+- **Unified Event Checkpoint + Blackboard L1 Projection & Event-Driven Memory Lesson Distillation** (`worker/knowledge/event-lesson-distiller.mjs`, `worker/orchestrator/event-log-store.mjs`, `worker/orchestrator/turn-context-builder.mjs`, `worker/orchestrator/turn-executor.mjs`):
+  - Unified repo-scoped Blackboard L1 findings cleanly inside `buildEventCheckpointContext` (`[Shared Blackboard L1 Findings]`, strict `maxChars` budget) so `loopMessages[0]` remains a single frozen Prompt-Cache-friendly grounding prefix.
+  - Added pure deterministic `extractEventDrivenMemoryCandidates` & `mergeEventDrivenMemoryProposals` distilling repo-scoped `failure_recovery` pairs (`step.failed → step.completed`) and `recurring_friction` signals (`security.*_blocked`, `job.stalled`, `job.idle_polling_detected`) into secret-redacted, `taintCheckMemoryProposal`-checked, user-confirmable `MemoryProposalCard` drafts (`requiresUserConfirm: true`, never auto-committed, deduplicated across turns).
+
 ## [12.2.0] — 2026-12-21
 
 ### Added

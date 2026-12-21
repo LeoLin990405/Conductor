@@ -17,12 +17,19 @@ import {
   sanitizeDecisionHarnessConfig
 } from '../decision/index.mjs'
 import {
+  EVENT_DISTILL_ORIGIN,
+  extractEventDrivenMemoryCandidates,
+  extractMarkdownSuggestedMemoryProposals,
+  makeEventLessonSignature,
+  mergeEventDrivenMemoryProposals
+} from '../knowledge/index.mjs'
+import {
   extractReadableOutput,
   getBlockedFleetHosts,
   getLocalHostId,
   isLocalFleetHost
 } from '../runtime/index.mjs'
-import { appendBrainTrace } from './chat-store.mjs'
+import { appendBrainTrace, readThreadEvents } from './chat-store.mjs'
 import { shellQuote } from './dispatch-planner.mjs'
 import {
   DEFAULT_FREEHAND_MAX_STEPS,
@@ -839,19 +846,137 @@ export function createTurnExecutor({
             // strict fail-open
           }
 
-          // v9.8/v9.9/v11.1 Real-Time In-Chat Unified Confirmation Card (memfw | skill | harness; fail-closed)
-          await getMemProposalHandlers().attachTurnMemoryProposals({
+          // v9.8/v9.9/v11.1/v12.3 Real-Time In-Chat Unified Confirmation Card (memfw | skill | harness; fail-closed)
+          let effectiveBrainProposals = parsed?.memoryProposals
+          let distilledCandidates = []
+          let distilledSeenSet = null
+          try {
+            const recentEvents = readThreadEvents(thread.id, {
+              baseDir: threadsBaseDir,
+              worktreePath: worktreeInfo?.path || null,
+              limit: 120
+            })
+            const rawDistilled = extractEventDrivenMemoryCandidates({
+              events: recentEvents?.events || [],
+              worktreePath: worktreeInfo?.path || null,
+              repoName: worktreeInfo?.displayName || ''
+            })
+            if (rawDistilled.length > 0) {
+              distilledSeenSet = new Set(
+                Array.isArray(thread.distilledEventLessons) ? thread.distilledEventLessons : []
+              )
+              for (const m of thread.messages || []) {
+                for (const it of m?.memoryProposal?.items || []) {
+                  const sig =
+                    it?.eventLessonSignature || it?._eventLessonSignature || makeEventLessonSignature(it)
+                  if (sig) distilledSeenSet.add(sig)
+                }
+              }
+              distilledCandidates = rawDistilled.filter((cand) => {
+                const sig =
+                  cand?.eventLessonSignature || cand?._eventLessonSignature || makeEventLessonSignature(cand)
+                return Boolean(sig && !distilledSeenSet.has(sig))
+              })
+              if (distilledCandidates.length > 0) {
+                const explicitBrain = Array.isArray(parsed?.memoryProposals) ? parsed.memoryProposals : []
+                const markdownSuggested =
+                  explicitBrain.length === 0 && finalContent
+                    ? extractMarkdownSuggestedMemoryProposals(finalContent, {
+                        worktreeName: worktreeInfo?.displayName || thread?.worktreeName || ''
+                      })
+                    : []
+                const baseRawProposals = explicitBrain.length > 0 ? explicitBrain : markdownSuggested
+                effectiveBrainProposals = mergeEventDrivenMemoryProposals(baseRawProposals, distilledCandidates, {
+                  maxTotal: 6
+                })
+              }
+            }
+          } catch {
+            // strict fail-open on event-driven lesson distillation
+          }
+
+          const attachedBundle = await getMemProposalHandlers().attachTurnMemoryProposals({
             thread,
             assistantMsg,
             worktreeInfo,
             scratchDir: ws.scratchDir,
-            brainProposals: parsed?.memoryProposals,
+            brainProposals: effectiveBrainProposals,
             replyContent: finalContent,
             userText,
             probeComparison,
             harnessCfg: replyHarnessCfg,
             policy: replyPolicy
           })
+
+          if (
+            distilledCandidates.length > 0 &&
+            attachedBundle &&
+            Array.isArray(attachedBundle.items) &&
+            attachedBundle.items.length > 0
+          ) {
+            try {
+              const normField = (rawVal, maxLen) => String(rawVal || '').replace(/\s+/g, ' ').trim().slice(0, maxLen).toLowerCase()
+              const remainingCands = distilledCandidates.map((c) => ({
+                cand: c,
+                sig: c?.eventLessonSignature || c?._eventLessonSignature || makeEventLessonSignature(c),
+                titleKey: normField(c.title, 120),
+                bodyKey: normField(c.body || c.content, 6000),
+                evidenceKey: normField(c.evidence, 500),
+                matched: false
+              }))
+              const attachedSigs = new Set()
+
+              for (const item of attachedBundle.items) {
+                if (!item || typeof item !== 'object') continue
+                const itemSig = String(item.eventLessonSignature || item._eventLessonSignature || '').trim()
+                if (item.source !== EVENT_DISTILL_ORIGIN && !itemSig) continue
+
+                let matchedEntry = null
+                if (itemSig) {
+                  matchedEntry = remainingCands.find((e) => !e.matched && e.sig === itemSig) || null
+                }
+                if (!matchedEntry) {
+                  const iTitle = normField(item.title, 120)
+                  const iBody = normField(item.body || item.content, 6000)
+                  const iEvidence = normField(item.evidence, 500)
+                  matchedEntry =
+                    remainingCands.find(
+                      (e) => !e.matched && e.titleKey === iTitle && e.bodyKey === iBody && e.evidenceKey === iEvidence
+                    ) ||
+                    remainingCands.find((e) => !e.matched && e.titleKey === iTitle && e.evidenceKey === iEvidence) ||
+                    remainingCands.find((e) => !e.matched && e.titleKey === iTitle) ||
+                    null
+                }
+
+                item.requiresUserConfirm = true
+                item.origin = EVENT_DISTILL_ORIGIN
+                if (matchedEntry) {
+                  matchedEntry.matched = true
+                  item.pattern = matchedEntry.cand.pattern
+                  item.evidenceSeqs = matchedEntry.cand.evidenceSeqs
+                  if (matchedEntry.sig) {
+                    item.eventLessonSignature = matchedEntry.sig
+                    item._eventLessonSignature = matchedEntry.sig
+                    attachedSigs.add(matchedEntry.sig)
+                  }
+                } else if (itemSig) {
+                  item.eventLessonSignature = itemSig
+                  item._eventLessonSignature = itemSig
+                  attachedSigs.add(itemSig)
+                }
+              }
+
+              if (attachedSigs.size > 0) {
+                const nextSeen = distilledSeenSet || new Set()
+                for (const sig of attachedSigs) {
+                  nextSeen.add(sig)
+                }
+                thread.distilledEventLessons = Array.from(nextSeen).slice(-64)
+              }
+            } catch {
+              // non-fatal watermark bookkeeping
+            }
+          }
 
           assistantMsg.status = 'done'
           assistantMsg.content = finalContent

@@ -496,6 +496,7 @@ export function buildEventCheckpointContext({
   scratchDir = null,
   baseDir = DEFAULT_THREADS_BASE_DIR,
   resumeTurnId = null,
+  blackboardBrief = '',
   maxCompleted = 10,
   maxFailed = 4,
   maxChars = 2800
@@ -503,6 +504,7 @@ export function buildEventCheckpointContext({
   const eventsPath = getThreadEventsPath(threadId, baseDir)
   const rawEvents = readAllEventsRaw(eventsPath)
   const targetWt = normalizeFsPath(worktreePath)
+  const trimmedBlackboard = String(blackboardBrief || '').trim()
 
   // Strictly scope to current repository when known, preventing drifted-repo contamination
   const scopedEvents = targetWt
@@ -527,13 +529,14 @@ export function buildEventCheckpointContext({
     .slice(-maxFailed)
   const artifacts = listScratchArtifacts(scratchDir, { maxFiles: 12 })
 
-  if (completed.length === 0 && interrupted.length === 0 && artifacts.length === 0) {
+  if (completed.length === 0 && interrupted.length === 0 && artifacts.length === 0 && !trimmedBlackboard) {
     return {
       block: '',
       completedCount: 0,
       interruptedCount: 0,
       artifactCount: 0,
-      ignoredOtherRepoSteps
+      ignoredOtherRepoSteps,
+      blackboardIncluded: false
     }
   }
 
@@ -591,12 +594,30 @@ export function buildEventCheckpointContext({
     lines.push(`(Note: ${ignoredOtherRepoSteps} step(s) from another repository were isolated and excluded.)`)
   }
 
+  const budget = Math.max(0, Number.isFinite(Number(maxChars)) ? Math.floor(Number(maxChars)) : 2800)
+  let block = lines.join('\n').slice(0, budget)
+  let blackboardIncluded = false
+  if (trimmedBlackboard) {
+    const bbHeader = '\n\n[Shared Blackboard L1 Findings]\n'
+    const remaining = budget - block.length - bbHeader.length
+    const bbBudget = Math.min(900, remaining)
+    if (bbBudget >= 16) {
+      const bbSlice =
+        trimmedBlackboard.length > bbBudget
+          ? `${trimmedBlackboard.slice(0, bbBudget - 1).trimEnd()}…`
+          : trimmedBlackboard
+      block = `${block}${bbHeader}${bbSlice}`.slice(0, budget)
+      blackboardIncluded = true
+    }
+  }
+
   return {
-    block: lines.join('\n').slice(0, maxChars),
+    block,
     completedCount: completed.length,
     interruptedCount: interrupted.length,
     artifactCount: artifacts.length,
-    ignoredOtherRepoSteps
+    ignoredOtherRepoSteps,
+    blackboardIncluded
   }
 }
 

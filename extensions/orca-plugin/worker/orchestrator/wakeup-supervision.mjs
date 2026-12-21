@@ -597,6 +597,7 @@ export function prepareWorkerBlackboardContext({
   threadsBaseDir,
   scratchDir,
   effectiveCwd,
+  worktreePath = '',
   pill,
   stepRole,
   stepCmdSpec,
@@ -604,6 +605,7 @@ export function prepareWorkerBlackboardContext({
   beforeHead
 }) {
   const claimedPaths = extractCandidateRepoPaths(command, pill?.outputFilePath || '')
+  const entryWorktreePath = String(worktreePath || effectiveCwd || '').trim()
   let blackboardBriefFile = ''
   try {
     const isWriteStep =
@@ -621,6 +623,7 @@ export function prepareWorkerBlackboardContext({
           author: pill.agentId || 'worker',
           commitSha: beforeHead || '',
           paths: claimedPaths,
+          ...(entryWorktreePath ? { worktreePath: entryWorktreePath, scope: 'repo' } : {}),
           status: 'active'
         },
         { baseDir: threadsBaseDir }
@@ -631,6 +634,7 @@ export function prepareWorkerBlackboardContext({
       baseDir: threadsBaseDir,
       role: stepRole,
       targetPaths: claimedPaths,
+      worktreePath: entryWorktreePath || effectiveCwd || null,
       currentHead: beforeHead || '',
       maxChars: 2200
     })
@@ -655,8 +659,16 @@ export function prepareWorkerBlackboardContext({
   return { blackboardBriefFile, claimedPaths }
 }
 
-export function publishWorkerBlackboardFailover({ threadId, threadsBaseDir, pill, beforeHead, claimedPaths }) {
+export function publishWorkerBlackboardFailover({
+  threadId,
+  threadsBaseDir,
+  worktreePath = '',
+  pill,
+  beforeHead,
+  claimedPaths
+}) {
   try {
+    const entryWorktreePath = String(worktreePath || '').trim()
     upsertBlackboardEntry(
       threadId,
       {
@@ -667,6 +679,7 @@ export function publishWorkerBlackboardFailover({ threadId, threadsBaseDir, pill
         author: pill.agentId || 'worker',
         commitSha: beforeHead || '',
         paths: claimedPaths || [],
+        ...(entryWorktreePath ? { worktreePath: entryWorktreePath, scope: 'repo' } : {}),
         status: 'active'
       },
       { baseDir: threadsBaseDir }
@@ -680,11 +693,13 @@ export async function publishWorkerBlackboardCompletion({
   threadId,
   threadsBaseDir,
   effectiveCwd,
+  worktreePath = '',
   pill,
   beforeHead,
   claimedPaths
 }) {
   try {
+    const entryWorktreePath = String(worktreePath || effectiveCwd || '').trim()
     const afterHead = effectiveCwd ? await readGitHead(effectiveCwd).catch(() => null) : null
     if (Array.isArray(claimedPaths) && claimedPaths.length > 0) {
       upsertBlackboardEntry(
@@ -697,6 +712,7 @@ export async function publishWorkerBlackboardCompletion({
           author: pill.agentId || 'worker',
           commitSha: afterHead || beforeHead || '',
           paths: claimedPaths,
+          ...(entryWorktreePath ? { worktreePath: entryWorktreePath, scope: 'repo' } : {}),
           status: 'resolved'
         },
         { baseDir: threadsBaseDir }
@@ -724,6 +740,7 @@ export async function publishWorkerBlackboardCompletion({
         author: pill.agentId || 'worker',
         commitSha: afterHead || beforeHead || '',
         paths: changedPaths.length > 0 ? changedPaths : claimedPaths || [],
+        ...(entryWorktreePath ? { worktreePath: entryWorktreePath, scope: 'repo' } : {}),
         status: 'active'
       },
       { baseDir: threadsBaseDir }

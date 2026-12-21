@@ -1306,6 +1306,105 @@ export function resolveWorkerExecutionProfile({
   }
 }
 
+const MAX_MCP_CONFIG_BYTES = 4 * 1024 * 1024
+
+function isGlobalMcpEnvEnabled(env = process.env) {
+  const raw = String(env?.SA_WORKER_ALLOW_MCP || '').trim().toLowerCase()
+  return raw === '1' || raw === 'true'
+}
+
+/**
+ * Resolve the effective Claude MCP isolation policy label for audit logs and `--dry-run`.
+ * Returns `'custom_config' | 'global_opt_in' | 'strict'`.
+ */
+export function resolveClaudeMcpIsolationMode({ allowGlobalMcp = false, mcpConfigPath = null, env = process.env } = {}) {
+  if (mcpConfigPath !== undefined && mcpConfigPath !== null && String(mcpConfigPath).trim() !== '') {
+    return 'custom_config'
+  }
+  if (allowGlobalMcp === true || isGlobalMcpEnvEnabled(env)) {
+    return 'global_opt_in'
+  }
+  return 'strict'
+}
+
+/**
+ * Build Claude CLI MCP isolation flags for headless workers.
+ *
+ * Precedence:
+ *   1. Explicit `mcpConfigPath` -> `['--strict-mcp-config', '--mcp-config', effectivePath]`
+ *      (uses canonical `fs.realpathSync` target when `validateExists: true`)
+ *   2. `allowGlobalMcp === true` or `SA_WORKER_ALLOW_MCP=1|true` -> `[]` (legacy opt-in)
+ *   3. Default headless isolation -> `['--strict-mcp-config']` (zero global MCP servers)
+ */
+export function resolveClaudeMcpArgs({
+  allowGlobalMcp = false,
+  mcpConfigPath = null,
+  validateExists = false,
+  env = process.env
+} = {}) {
+  if (mcpConfigPath !== undefined && mcpConfigPath !== null) {
+    if (typeof mcpConfigPath !== 'string') {
+      throw new Error('invalid mcpConfigPath: must be a non-empty file path string')
+    }
+    if (mcpConfigPath.includes('\0') || /[\r\n]/.test(mcpConfigPath)) {
+      throw new Error('invalid mcpConfigPath: path must not contain NUL bytes or newlines')
+    }
+    const trimmed = mcpConfigPath.trim()
+    if (!trimmed) {
+      throw new Error('invalid mcpConfigPath: must be a non-empty file path')
+    }
+    if (trimmed.startsWith('-')) {
+      throw new Error('invalid mcpConfigPath: path must not start with "-"')
+    }
+    const resolvedPath = path.resolve(trimmed)
+    let effectivePath = resolvedPath
+    if (validateExists) {
+      let realPath
+      try {
+        realPath = fs.realpathSync(resolvedPath)
+      } catch (err) {
+        throw new Error(`invalid mcpConfigPath: file not found or inaccessible (${resolvedPath}): ${err?.code || err?.message || err}`)
+      }
+      let stat
+      try {
+        stat = fs.statSync(realPath)
+      } catch (err) {
+        throw new Error(`invalid mcpConfigPath: cannot stat file (${resolvedPath}): ${err?.code || err?.message || err}`)
+      }
+      if (!stat.isFile()) {
+        throw new Error(`invalid mcpConfigPath: must be a regular JSON file, not a directory or special file (${resolvedPath})`)
+      }
+      if (stat.size > MAX_MCP_CONFIG_BYTES) {
+        throw new Error(`invalid mcpConfigPath: file exceeds max size (${MAX_MCP_CONFIG_BYTES} bytes): ${resolvedPath}`)
+      }
+      let raw
+      try {
+        fs.accessSync(realPath, fs.constants.R_OK)
+        raw = fs.readFileSync(realPath, 'utf8')
+      } catch (err) {
+        throw new Error(`invalid mcpConfigPath: unreadable file (${resolvedPath}): ${err?.code || err?.message || err}`)
+      }
+      let parsed
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        throw new Error(
+          `invalid mcpConfigPath: invalid JSON in --mcp-config (${resolvedPath}): file must contain a valid JSON object`
+        )
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`invalid mcpConfigPath: JSON root must be an object (${resolvedPath})`)
+      }
+      effectivePath = realPath
+    }
+    return ['--strict-mcp-config', '--mcp-config', effectivePath]
+  }
+  if (allowGlobalMcp === true || isGlobalMcpEnvEnabled(env)) {
+    return []
+  }
+  return ['--strict-mcp-config']
+}
+
 /**
  * Resolve exact headless CLI invocation for any Super-Agent roster entry,
  * translating unified `mode`, `effort`, `model`, and `context` overrides
@@ -1313,7 +1412,18 @@ export function resolveWorkerExecutionProfile({
  */
 export function buildHeadlessCommandSpec(
   agent,
-  { prompt, cwd, outputFile = null, mode = null, effort = null, model: modelOverride = null, context = null } = {}
+  {
+    prompt,
+    cwd,
+    outputFile = null,
+    mode = null,
+    effort = null,
+    model: modelOverride = null,
+    context = null,
+    allowGlobalMcp = false,
+    mcpConfigPath = null,
+    env = process.env
+  } = {}
 ) {
   const workDir = cwd && fs.existsSync(cwd) ? cwd : os.homedir()
   const orcaAgent = String(agent?.orcaAgent || agent?.id || '').trim()
@@ -1360,6 +1470,7 @@ export function buildHeadlessCommandSpec(
         args.push('--autocompact', String(ctxPreset.nativeTokens))
       }
       if (model) args.push('--model', model)
+      args.push(...resolveClaudeMcpArgs({ allowGlobalMcp, mcpConfigPath, env }))
       return {
         cmd: 'claude',
         args,

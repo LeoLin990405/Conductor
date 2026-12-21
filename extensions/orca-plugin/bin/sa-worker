@@ -35,6 +35,8 @@ import {
   normalizeExcludeVendorTokens,
   readActiveVendorCooldowns,
   recordVendorCooldown,
+  resolveClaudeMcpArgs,
+  resolveClaudeMcpIsolationMode,
   resolveEffectiveModelLabel,
   resolveProfile,
   resolveWorkerExecutionProfile,
@@ -77,6 +79,8 @@ function parseArgs(argv) {
     context: null,
     subagents: 'auto',
     parallelCount: null,
+    allowGlobalMcp: false,
+    mcpConfigPath: null,
     dryRun: false,
     excludeVendors: [],
     cwd: process.env.SA_WORKTREE_PATH || process.cwd(),
@@ -87,6 +91,8 @@ function parseArgs(argv) {
     withMemory: false,
     promptParts: []
   }
+  let hasMcpConfigFlag = false
+  let rawMcpConfigFlag = undefined
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]
     if (a === '--') {
@@ -117,6 +123,11 @@ function parseArgs(argv) {
     }
     else if (a === '--parallel-count') opts.parallelCount = normalizeParallelCountFlag(argv[++i])
     else if (a.startsWith('--parallel-count=')) opts.parallelCount = normalizeParallelCountFlag(a.slice('--parallel-count='.length))
+    else if (a === '--allow-mcp') opts.allowGlobalMcp = true
+    else if (a === '--mcp-config' || a.startsWith('--mcp-config=')) {
+      hasMcpConfigFlag = true
+      rawMcpConfigFlag = a === '--mcp-config' ? argv[++i] : a.slice('--mcp-config='.length)
+    }
     else if (a === '--dry-run') opts.dryRun = true
     else if (a === '--exclude-vendor' || a === '-x') {
       const v = argv[++i]
@@ -145,10 +156,32 @@ function parseArgs(argv) {
     else if (a === '--output-file' || a === '-o') opts.outputFile = argv[++i] || null
     else if (a === '--with-memory') opts.withMemory = true
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: sa-worker --list | sa-worker [--agent <id|auto>] [--role <role>] [--mode <plan|build>] [--effort <low|medium|high|max>] [--tier <fast|balanced|deep>] [--model <id>] [--subagents <auto|max|0..6>] [--parallel-count <M>] [--exclude-vendor <v>] [--cwd <dir>] [--timeout <sec|auto|0>] [--idle-timeout <sec>] [--prompt-file <file>] [--output-file <scratch-file>] [--dry-run] "<prompt>"')
+      console.log('Usage: sa-worker --list | sa-worker [--agent <id|auto>] [--role <role>] [--mode <plan|build>] [--effort <low|medium|high|max>] [--tier <fast|balanced|deep>] [--model <id>] [--subagents <auto|max|0..6>] [--parallel-count <M>] [--allow-mcp | --mcp-config <file>] [--exclude-vendor <v>] [--cwd <dir>] [--timeout <sec|auto|0>] [--idle-timeout <sec>] [--prompt-file <file>] [--output-file <scratch-file>] [--dry-run] "<prompt>"')
       process.exit(0)
     } else {
       opts.promptParts.push(a)
+    }
+  }
+  if (opts.allowGlobalMcp && hasMcpConfigFlag) {
+    console.error('[sa-worker] error: conflicting flags --allow-mcp and --mcp-config cannot be used together')
+    process.exit(2)
+  }
+  if (hasMcpConfigFlag) {
+    if (rawMcpConfigFlag === undefined) {
+      console.error('[sa-worker] error: missing value for --mcp-config')
+      process.exit(2)
+    }
+    try {
+      const mcpArgs = resolveClaudeMcpArgs({ mcpConfigPath: rawMcpConfigFlag, validateExists: true })
+      const cfgIdx = mcpArgs.indexOf('--mcp-config')
+      const canonicalMcpConfigPath = cfgIdx >= 0 ? mcpArgs[cfgIdx + 1] : null
+      if (!canonicalMcpConfigPath) {
+        throw new Error('invalid mcpConfigPath: failed to resolve canonical config path')
+      }
+      opts.mcpConfigPath = canonicalMcpConfigPath
+    } catch (err) {
+      console.error(`[sa-worker] error: ${err?.message || err}`)
+      process.exit(2)
     }
   }
   return opts
@@ -542,6 +575,10 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
   const maxSec = timeoutPolicy.maxSec
   const idleSec = opts.idleTimeoutSec !== null ? opts.idleTimeoutSec : timeoutPolicy.idleSec
   const timeoutMs = maxSec * 1000
+  const mcpIsolation = resolveClaudeMcpIsolationMode({
+    allowGlobalMcp: opts.allowGlobalMcp,
+    mcpConfigPath: opts.mcpConfigPath
+  })
 
   if (opts.dryRun) {
     const profile = resolveWorkerExecutionProfile({
@@ -558,8 +595,9 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     const modelTag = effModel.model ? `, model=${effModel.model}${effModel.isDefault ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
     const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
+    const mcpTag = `, mcp=${mcpIsolation}`
     emitWorkerMeta(
-      `[sa-worker] agent=${chosen.id} (${chosen.label}, vendor=${chosen.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}, idle=${idleSec}s, max=${maxSec}s)`
+      `[sa-worker] agent=${chosen.id} (${chosen.label}, vendor=${chosen.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}${mcpTag}, idle=${idleSec}s, max=${maxSec}s)`
     )
     process.stdout.write(
       `${JSON.stringify({
@@ -569,6 +607,8 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         role: opts.role,
         mode: profile.mode,
         effort: profile.effort,
+        mcpIsolation,
+        ...(opts.mcpConfigPath ? { mcpConfigPath: opts.mcpConfigPath } : {}),
         parallelL1Count,
         subagentBudget,
         env: subagentBudget.maxSubagents > 0 ? { SA_MAX_SUBAGENTS: String(subagentBudget.maxSubagents) } : {},
@@ -595,8 +635,9 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     const modelTag = effModel.model ? `, model=${effModel.model}${effModel.isDefault ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
     const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
+    const mcpTag = mcpIsolation !== 'strict' ? `, mcp=${mcpIsolation}` : ''
     emitWorkerMeta(
-      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}, idle=${idleSec}s, max=${maxSec}s)`
+      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}${mcpTag}, idle=${idleSec}s, max=${maxSec}s)`
     )
     let result
     if (agent.kind === 'direct-bridge' && agent.bridgeUrl) {
@@ -620,6 +661,8 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         effort: profile.effort,
         model: profile.model,
         context: profile.context,
+        allowGlobalMcp: opts.allowGlobalMcp,
+        mcpConfigPath: opts.mcpConfigPath,
         timeoutMs,
         slidingTimeout: true,
         maxTimeoutMs: Math.min(7200_000, Math.max(timeoutMs * 2, 4800_000)),

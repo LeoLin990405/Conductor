@@ -9,7 +9,7 @@
 [**English**](README.md) · **简体中文**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.2.0"><img src="https://img.shields.io/badge/release-v12.2.0-2563EB?style=flat-square" alt="v12.2.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.3.0"><img src="https://img.shields.io/badge/release-v12.3.0-2563EB?style=flat-square" alt="v12.3.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>

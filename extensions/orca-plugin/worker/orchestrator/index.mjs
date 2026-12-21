@@ -25,6 +25,11 @@ export * from './chat-store.mjs'
 export * from './chat-routing-helpers.mjs'
 export * from './freehand-slash.mjs'
 export * from './freehand-runtime.mjs'
+export {
+  analyzeProcessGroupEntries,
+  classifyProcessCommand,
+  parsePsProcessEntries
+} from './process-watchdog.mjs'
 export * from './prefix-ledger.mjs'
 export * from './roster-quota.mjs'
 export * from './worktree-briefs.mjs'

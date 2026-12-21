@@ -51,6 +51,8 @@ export {
   parseModelIdentity,
   parseSlashInput,
   readDshRuntimeModel,
+  resolveClaudeMcpArgs,
+  resolveClaudeMcpIsolationMode,
   resolveEffectiveModelLabel,
   resolveVendorSlashDispatch,
   resolveWorkerExecutionProfile,
@@ -399,6 +401,8 @@ export function runHeadlessWorker({
   effort = null,
   model = null,
   context = null,
+  allowGlobalMcp = false,
+  mcpConfigPath = null,
   timeoutMs = 30 * 60 * 1000,
   slidingTimeout = false,
   maxTimeoutMs = 0,
@@ -420,7 +424,28 @@ export function runHeadlessWorker({
       ? path.join(os.tmpdir(), `sa-${agent.orcaAgent}-out-${process.pid}-${crypto.randomBytes(4).toString('hex')}.txt`)
       : null
 
-  const spec = buildHeadlessCommandSpec(agent, { prompt, cwd, outputFile: tmpOutFile, mode, effort, model, context })
+  let spec
+  try {
+    spec = buildHeadlessCommandSpec(agent, {
+      prompt,
+      cwd,
+      outputFile: tmpOutFile,
+      mode,
+      effort,
+      model,
+      context,
+      allowGlobalMcp,
+      mcpConfigPath
+    })
+  } catch (err) {
+    return Promise.resolve({
+      ok: false,
+      exitCode: -1,
+      output: '',
+      error: String(err?.message || err),
+      elapsedMs: 0
+    })
+  }
   if (!spec) {
     return Promise.resolve({
       ok: false,

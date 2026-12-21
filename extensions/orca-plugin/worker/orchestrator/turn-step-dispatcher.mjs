@@ -777,6 +777,7 @@ export function createTurnStepDispatcher({
                 threadsBaseDir,
                 scratchDir: ws.scratchDir,
                 effectiveCwd,
+                worktreePath: worktreeInfo.path || effectiveCwd || '',
                 pill,
                 stepRole,
                 stepCmdSpec,
@@ -819,7 +820,23 @@ export function createTurnStepDispatcher({
                 if (typeof onExtender === 'function') onExtender(ext)
               }
             },
-            onProgress: ({ tail, elapsedMs, idleMs, activityState, maxSec, idleSec, procCount, cpuSec, workerMeta, metaLogPath }) => {
+            onProgress: ({
+              tail,
+              elapsedMs,
+              idleMs,
+              activityState,
+              maxSec,
+              idleSec,
+              procCount,
+              rawProcCount,
+              activeWorkCount,
+              residentMcpCount,
+              idleSleepCount,
+              idlePollingDetected,
+              cpuSec,
+              workerMeta,
+              metaLogPath
+            }) => {
               if (metaLogPath && pill.metaLogPath !== metaLogPath) {
                 pill.metaLogPath = metaLogPath
               }
@@ -855,7 +872,7 @@ export function createTurnStepDispatcher({
                   recordInfraCooldown,
                   isFailover: true
                 })
-                publishWorkerBlackboardFailover({ threadId: thread.id, threadsBaseDir, pill, beforeHead, claimedPaths })
+                publishWorkerBlackboardFailover({ threadId: thread.id, threadsBaseDir, worktreePath: worktreeInfo.path || effectiveCwd || '', pill, beforeHead, claimedPaths })
               }
               if (metaChanged && pill.jobId) getEventScheduler().refreshCursor?.(thread.id)
               if (tail) {
@@ -872,6 +889,33 @@ export function createTurnStepDispatcher({
               if (typeof maxSec === 'number' && maxSec > 0) pill.maxSec = maxSec
               if (typeof idleSec === 'number' && idleSec > 0) pill.idleSec = idleSec
               if (typeof procCount === 'number' && procCount > 0) pill.procCount = procCount
+              if (typeof rawProcCount === 'number' && rawProcCount > 0) pill.rawProcCount = rawProcCount
+              if (typeof activeWorkCount === 'number' && activeWorkCount >= 0) pill.activeWorkCount = activeWorkCount
+              if (typeof residentMcpCount === 'number' && residentMcpCount >= 0) pill.residentMcpCount = residentMcpCount
+              if (typeof idleSleepCount === 'number' && idleSleepCount >= 0) pill.idleSleepCount = idleSleepCount
+              if (typeof idlePollingDetected === 'boolean') {
+                const becameIdlePolling = idlePollingDetected && !pill._idlePollingEventRecorded
+                pill.idlePollingDetected = idlePollingDetected
+                if (becameIdlePolling) {
+                  pill._idlePollingEventRecorded = true
+                  recordThreadEvent(thread.id, {
+                    turnId: assistantMsg.id,
+                    worktreePath: worktreeInfo.path,
+                    worktreeName: worktreeInfo.displayName,
+                    type: 'job.idle_polling_detected',
+                    payload: {
+                      pillKey: pill.key,
+                      jobId: pill.jobId || null,
+                      title: pill.title || '',
+                      agentId: pill.agentId || null,
+                      rawProcCount: pill.rawProcCount || pill.procCount || 1,
+                      activeWorkCount: pill.activeWorkCount || 0,
+                      residentMcpCount: pill.residentMcpCount || 0,
+                      idleSleepCount: pill.idleSleepCount || 0
+                    }
+                  })
+                }
+              }
               if (typeof cpuSec === 'number' && cpuSec >= 0) pill.cpuSec = cpuSec
               emitDelta(
                 {
@@ -1107,6 +1151,7 @@ export function createTurnStepDispatcher({
             threadId: thread.id,
             threadsBaseDir,
             effectiveCwd,
+            worktreePath: worktreeInfo.path || effectiveCwd || '',
             pill,
             beforeHead,
             claimedPaths

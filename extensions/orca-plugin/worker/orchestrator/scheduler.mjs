@@ -663,7 +663,8 @@ export function evaluateJobLiveness({
     worktreePath: job?.worktreeInfo?.path || ''
   })
 
-  const hasSubagents = procCount > 1
+  const idlePolling = p.idlePollingDetected === true
+  const hasSubagents = procCount > 1 && !idlePolling
   const cpuMoved = cpuSec > Number(tracker.lastCpuSec || 0) + 0.05
   const outMoved = outSig !== tracker.lastOutSig
   const scratchMoved =
@@ -682,14 +683,20 @@ export function evaluateJobLiveness({
     tracker.lastAliveAt = nowMs
     tracker.stallEmitted = false
     p.lastAliveAt = nowMs
-    p.activityState = 'active'
+    p.activityState = idlePolling ? 'idle_warn' : 'active'
     p.idleMs = 0
-    p.livenessLabel = hasSubagents ? `活跃 · ${procCount} 子进程` : '活性保活'
+    p.livenessLabel = idlePolling
+      ? '空等轮询（已停顺延）'
+      : hasSubagents
+        ? `活跃 · ${procCount} 子进程`
+        : '活性保活'
 
     // Silently auto-extend underlying subprocess ceiling while genuinely alive (eliminates manual +15m)
+    // v12.3: never auto-extend when watchdog flagged sustained sleep/resident-MCP idle polling.
     const elapsedSec = Math.max(0, (nowMs - Number(job.startedAt || nowMs)) / 1000)
     const maxSec = Number(p.maxSec || 1800)
     if (
+      !idlePolling &&
       typeof job.extender?.extend === 'function' &&
       maxSec > 0 &&
       elapsedSec >= maxSec * autoExtendRatio &&
