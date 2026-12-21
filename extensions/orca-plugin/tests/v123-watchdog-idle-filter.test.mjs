@@ -41,6 +41,9 @@ function createMockSpawn(driverFn) {
       child.killedWith.push(sig)
       setTimeout(() => child.emit('close', null), 10)
     }
+    // Mirror real ChildProcess event-loop ref semantics until 'close' so unref'd watchdog timers can fire
+    const keepAlive = setInterval(() => {}, 1000)
+    child.once('close', () => clearInterval(keepAlive))
     queueMicrotask(() => driverFn(child))
     return child
   }
