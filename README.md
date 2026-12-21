@@ -27,23 +27,25 @@ User / Slash Command (/plan /review /security /probe)
         │
         ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Super-Agent Supervisor (Event-Driven Async Wakeup · Autopilot Mode)    │
+│  Super-Agent Pure Dispatcher v2 (Event-Driven Async Wakeup · Autopilot) │
+│   ├─ 6 Structured Primitives (v12.0) ──► dispatch_worker / fleet /      │
+│   │                                      in-process board & memory      │
 │   ├─ Prompt Refiner (v11.0) ──► Pre-send card + emergent profile        │
 │   ├─ Session Blackboard + AOCI/CodeGraph (v11.0) ──► L2/L1/L0 briefs    │
 │   ├─ Sigma Delayed Memory Gate ──► skip (fresh) / fast (cue) / deep+SAG │
 │   │                                 └─ auto-escalates after compaction  │
 │   ├─ HCP 3-Tier Harness ──► global → .conductor/harness.json → local    │
-│   └─ Jev Budget Router (v10.4) ──► model@effort joint arms              │
+│   └─ Jev Budget Router (v10.4) + Pair Flywheel (v11.1) ──► model@effort │
 │         ├─ 4D utility weights w=(quality, cost, latency, stability)     │
 │         ├─ Pre-softmax unhealthy/cooldown masking + re-normalization    │
 │         ├─ Session-sticky lock (yields on review / fan-out / failover)  │
-│         └─ Low-confidence escalation + verified memfw flywheel drafts   │
+│         └─ Bayesian+UCB cross-vendor pair scoring + memfw drafts        │
 └───────────────┬─────────────────────────────────────────┬───────────────┘
-                │ async dispatch (`sa-worker` / `sa-fleet`)│ MoL hidden handoff
+                │ structured dispatch (`sa-worker`/`fleet`)│ MoL hidden handoff
                 ▼                                         ▼ (phase / failover only)
    Isolated Worktree Workers                 Cross-Vendor Reviewer
    (Codex / Claude / Step-5 / GLM-5.3 /      (generation ≠ review)
-    MiniMax-M3 / Grok / Local Qwen)
+    MiniMax-M4 / Qwen / Local Qwen)
                 │
                 ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -170,9 +172,11 @@ chmod 600 ~/.conductor/fleet.json
 
 ## Changelog & License
 
+- **Freehand Pure Dispatcher v2 & Full Modular Architecture (`v12.0`)**: Upgraded the Supervisor Brain to 6 typed pure-dispatcher primitives (`dispatch_worker`, `dispatch_fleet`, in-process zero-shell `board` & `memory`, `ask`, `reply`), decomposed 6 backend monoliths and 5 frontend monoliths under strict 5-domain DAG and line-count guards, introduced 1:1 typed `supervisorApi.ts` (86/86 RPC parity), unified `PluginErrorBoundary.tsx` across all 4 plugin UIs, added `scripts/check-shared-modules.mjs`, and fixed `DET-06` duplicate lifecycle events & `DET-07` off-domain UI skill recalls.
+- **Custom-Editor Responsiveness & Panel-Post Coalescing (`v11.1.1`)**: Added `createDeltaCoalescer` (`140ms`/`220ms`) and `createPanelPostCoalescer` (per-channel + `50ms` global delta pacing), `requestAnimationFrame` delta batching + `docSession.dispose()` in `App.tsx`, and `WorkbenchErrorBoundary` to eliminate `orca.panels.post` rate-limit floods and iframe freezes.
+- **Pair-Level Experience Flywheel, MemFW Card Fallback & Single-Row Composer (`v11.1`)**: Added `~/.conductor/pair-experience.jsonl` Bayesian+UCB cross-vendor `(implement × review)` pair self-iteration (`recordPairExperience`, `summarizePairExperience`, upgraded `assembleFuguTeam`), defaulted `confirmBeforeDispatch` to `'off'` (`经验自动`, zero routine pairing popups while still gating destructive actions), added `extractMarkdownSuggestedMemoryProposals` fallback + explicit JSON `memoryProposals` schema so end-of-run memory suggestions always pop an interactive `MemoryProposalCard`, enforced single-row `nowrap` composer bar (folding「短句自动优化」into the `⚡` strategy popover), and added `logPath` grounding fallback.
 - **Sliding Liveness Watchdog & `zcode` Streaming (`v10.8`)**: Upgraded `zcode` (`glm-53`) to `--output-format stream-json` (`zcode-stream-json` + terminal `result` completeness guard), added POSIX process-tree CPU-aware `idleTimer` (`parsePsCpuSeconds`, `probeChildProcessTreeCpu`) to extend silently computing workers while still killing zero-CPU stalls, and enabled progress-driven sliding `timeoutMs` extension in `bin/sa-worker` up to a bounded 7,200s ceiling.
 - **Sub-Agent Hardening, Failover Discipline & Trajectory Telemetry (`v10.7`)**: Fixed P0-1..P0-4 (`mcode` `minimax/` model normalization, sticky-route failure invalidation & hint/exclusion safety, persistent `disabledVendors` + comma-split `--exclude-vendor` + atomic cross-process quota cooldown `~/.conductor/vendor-cooldowns.json`, `grok` read-only `plan` mode & `PermissionCancelled` detection, `pi`/`omp` `--mode json` streaming JSONL & `zcode` stderr-noise idle guard), P1-1..P1-3 (clean `worker.failover`/`job.alive_extended`/`scheduler-cursor.json` telemetry, live `[Active Background Jobs]` Brain context injection, zero-factual-claim `SKIPPED` grounding + 6,000-char head+tail excerpt budget), and `DET-09`/`DET-10` trajectory audit rules.
 - **Unified 5-Domain Backend Architecture (`v10.6`)**: Consolidated all backend modules under 5 symmetric barrelled domains (`runtime`, `decision`, `knowledge`, `verification`, `orchestrator`) with top-level facade [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs), unified [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs), zero cross-domain barrel bypasses, acyclic DAG, and permanent enforcement via [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs).
-- **Pair-Level Experience Flywheel, MemFW Card Fallback & Single-Row Composer (`v11.1`)**: Added `~/.conductor/pair-experience.jsonl` Bayesian+UCB cross-vendor `(implement × review)` pair self-iteration (`recordPairExperience`, `summarizePairExperience`, upgraded `assembleFuguTeam`), defaulted `confirmBeforeDispatch` to `'off'` (`经验自动`, zero routine pairing popups while still gating destructive actions), added `extractMarkdownSuggestedMemoryProposals` fallback + explicit JSON `memoryProposals` schema so end-of-run memory suggestions always pop an interactive `MemoryProposalCard`, enforced single-row `nowrap` composer bar (folding「短句自动优化」into the `⚡` strategy popover), and added `logPath` grounding fallback.
-- Release history (`v6.0.0` → `v11.1.1`): [CHANGELOG.md](CHANGELOG.md)
+- Release history (`v6.0.0` → `v12.0.0`): [CHANGELOG.md](CHANGELOG.md)
 - License: [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

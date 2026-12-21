@@ -27,23 +27,25 @@
         │
         ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Super-Agent 主管（事件驱动异步唤醒 · 入口确认后自动推进）              │
-│   ├─ Prompt Refiner（v11.0）──► 发送前提示词补全卡 + 零预设个人偏好     │
-│   ├─ 共享会话黑板 + AOCI/CodeGraph（v11.0）──► L2/L1/L0 分级上下文注入  │
-│   ├─ Sigma 延迟记忆门控 ──► skip（新鲜短轮）/ fast（线索）/ deep+SAG   │
-│   │                          └─ 首次触发上下文压缩后自动升档深召回      │
-│   ├─ HCP 三层 Harness ──► global → .conductor/harness.json → local     │
-│   └─ Jev 智能预算路由（v10.4）──► model@effort 联合动作臂              │
-│         ├─ 四维效用权重 w=(质量, 成本, 延迟, 稳定性) 推理期热切换       │
-│         ├─ Softmax 前屏蔽异常/冷却节点并重归一化条件概率                │
-│         ├─ 会话级状态锁定 session-sticky（复核/扇出/故障自动让权）      │
-│         └─ 低置信度自动升档 + 过检旗舰经验沉淀为 memfw 飞轮草稿         │
+│  Super-Agent 纯调度主管 Pure Dispatcher v2（事件驱动异步唤醒 · 自动推进） │
+│   ├─ 6 大结构化原语（v12.0）──► dispatch_worker / fleet /                │
+│   │                              进程内零 Shell board & memory           │
+│   ├─ Prompt Refiner（v11.0）──► 发送前提示词补全卡 + 零预设个人偏好       │
+│   ├─ 共享会话黑板 + AOCI/CodeGraph（v11.0）──► L2/L1/L0 分级上下文注入    │
+│   ├─ Sigma 延迟记忆门控 ──► skip（新鲜短轮）/ fast（线索）/ deep+SAG     │
+│   │                          └─ 首次触发上下文压缩后自动升档深召回        │
+│   ├─ HCP 三层 Harness ──► global → .conductor/harness.json → local       │
+│   └─ Jev 预算路由（v10.4）+ 配对飞轮（v11.1）──► model@effort 联合动作臂  │
+│         ├─ 四维效用权重 w=(质量, 成本, 延迟, 稳定性) 推理期热切换         │
+│         ├─ Softmax 前屏蔽异常/冷却节点并重归一化条件概率                  │
+│         ├─ 会话级状态锁定 session-sticky（复核/扇出/故障自动让权）        │
+│         └─ 贝叶斯+UCB 跨厂配对自迭代 + 过检旗舰沉淀 memfw 草稿            │
 └───────────────┬─────────────────────────────────────────┬───────────────┘
-                │ 异步派发（sa-worker / sa-fleet）        │ MoL 隐藏交接摘要
+                │ 结构化派发（sa-worker / sa-fleet）       │ MoL 隐藏交接摘要
                 ▼                                         ▼（仅切阶段/切模型注入）
    隔离 Worktree 执行 Worker                 跨厂商独立复核 Worker
    （Codex / Claude / Step-5 / GLM-5.3 /     （实现厂商 ≠ 复核厂商）
-     MiniMax-M3 / Grok / 本地 Qwen）
+     MiniMax-M4 / Qwen / 本地 Qwen）
                 │
                 ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -170,9 +172,11 @@ chmod 600 ~/.conductor/fleet.json
 
 ## 变更记录与许可证
 
+- **Freehand Pure Dispatcher v2 与全栈模块化架构（`v12.0`）**：主管大脑升级为 6 个结构化纯调度原语（`dispatch_worker` / `dispatch_fleet` / 进程内零 Shell `board` & `memory` / `ask` / `reply`）；在严格五域 DAG 与行数守卫下彻底拆解 6 个后端巨石与 5 个前端巨石；引入 86/86 强类型 `supervisorApi.ts` 与全 4 插件统一 `PluginErrorBoundary.tsx`；新增 `scripts/check-shared-modules.mjs` 并根治 `DET-06` 重复事件与 `DET-07` 跨域 UI 技能误召回。
+- **自定义编辑器响应加固与面板消息合并（`v11.1.1`）**：新增 `createDeltaCoalescer`（`140ms`/`220ms`）与 `createPanelPostCoalescer`（通道 + `50ms` 全局 delta 节拍），在 `App.tsx` 引入 `requestAnimationFrame` 合批与 `docSession.dispose()` 清理，并用 `WorkbenchErrorBoundary` 兜底渲染异常，彻底消除 `orca.panels.post` 限流丢包与 iframe 卡死。
+- **配对级经验闭环自迭代、MemFW 确认卡双保险与单行底栏收口（`v11.1`）**：新增 `~/.conductor/pair-experience.jsonl` 跨厂 `(implement × review)` 贝叶斯+UCB 配对自迭代飞轮并接入 `assembleFuguTeam`，默认策略收敛为 `经验自动`（免常规配对确认、仍拦高危破坏动作）；补齐终局 `memoryProposals` JSON 契约与 Markdown「建议沉淀」兜底解析器确保必弹交互式 `MemoryProposalCard`；收口输入框底栏严格单行不折行（「短句自动优化」收纳进策略菜单）；并为无 `--output-file` 的 `async_wakeup` 补齐 `logPath` grounding 证据。
 - **滑动保活看门狗与 `zcode` 实时流式协议（`v10.8`）**：为 `zcode`（`glm-53`）启用 `--output-format stream-json`（`zcode-stream-json` 解析 + 缺失终态 `result` 拦截）；在 `cli-runner.mjs` 新增 POSIX 进程树 CPU 感知 `idleTimer`（`parsePsCpuSeconds`、`probeChildProcessTreeCpu`），沉默但在持续消耗 CPU 的子进程自动延期、零 CPU 真卡死立即终止；并在 `bin/sa-worker` 开启进展驱动的滑动 `timeoutMs` 延期（最高 7,200s 硬上限），消除 1800s 静默误杀。
 - **子 Agent 稳定性加固、故障切换纪律与遥测审计（`v10.7`）**：修复 P0-1..P0-4（`mcode` `minimax/` 模型名规范化、失败/切流/耗尽即时失效 `session-sticky` 与显式提示保护、`routing-policy.json` 持久化 `disabledVendors` + 逗号分隔 `--exclude-vendor` + 跨进程共享额度冷却 `~/.conductor/vendor-cooldowns.json`、`grok` 只读 `plan` 模式与 `PermissionCancelled` 识别、`pi`/`omp` `--mode json` 实时流式 JSONL 与 `zcode` stderr 噪声保活过滤）、P1-1..P1-3（补齐 `job.alive_extended` / `worker.failover` / `scheduler-cursor.json` 真实字段、实时注入 `[Active Background Jobs]` 到主管上下文、无事实声明回合 `judge.grounding` 返回 `SKIPPED` 与 6,000 字符头尾摘录预算）及 `DET-09`/`DET-10` 轨迹审计规则。
 - **统一五域后端架构（`v10.6`）**：全部后端模块整合为对称的 5 个领域桶（`runtime` / `decision` / `knowledge` / `verification` / `orchestrator`）与顶层门面 [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs)，合并调度器 [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs)，消除跨桶直连与循环依赖，并由 [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs) 永久守护。
-- **配对级经验闭环自迭代、MemFW 确认卡双保险与单行底栏收口（`v11.1`）**：新增 `~/.conductor/pair-experience.jsonl` 跨厂 `(implement × review)` 贝叶斯+UCB 配对自迭代飞轮并接入 `assembleFuguTeam`，默认策略收敛为 `经验自动`（免常规配对确认、仍拦高危破坏动作）；补齐终局 `memoryProposals` JSON 契约与 Markdown「建议沉淀」兜底解析器确保必弹交互式 `MemoryProposalCard`；收口输入框底栏严格单行不折行（「短句自动优化」收纳进策略菜单）；并为无 `--output-file` 的 `async_wakeup` 补齐 `logPath` grounding 证据。
-- 完整版本演进（`v6.0.0` → `v11.1.1`）：[CHANGELOG.md](CHANGELOG.md)
+- 完整版本演进（`v6.0.0` → `v12.0.0`）：[CHANGELOG.md](CHANGELOG.md)
 - 许可证：[LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
