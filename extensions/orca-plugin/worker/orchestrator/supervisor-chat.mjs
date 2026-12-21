@@ -84,6 +84,7 @@ import {
   buildThreadsOverview,
   callSupervisorBrain as callSupervisorBrainHelper,
   collectGroundingFacts,
+  createDeltaCoalescer,
   createPromptRefinerAndBoardHandlers,
   detectVerifiedTestPass,
   discoverFreehandSlashCommands,
@@ -507,27 +508,8 @@ export function createSupervisorChatManager({
   let persistTimer = null
   let persistDirty = false
   let lastNotifyAt = 0
-  const lastDeltaAtByChannel = new Map()
-
-  function emitDelta(payload, { force = false } = {}) {
-    if (typeof onDelta !== 'function' || !payload) return
-    const channel = `${payload.type || 'delta'}:${payload.threadId || ''}:${payload.msgId || ''}:${payload.pillKey || ''}`
-    const minGapMs = payload.type === 'stream' ? 32 : 60
-    const now = Date.now()
-    const prevAt = lastDeltaAtByChannel.get(channel) || 0
-    if (!force && now - prevAt < minGapMs) return
-    lastDeltaAtByChannel.set(channel, now)
-    if (lastDeltaAtByChannel.size > 128) {
-      for (const [k, ts] of lastDeltaAtByChannel.entries()) {
-        if (now - ts > 60_000) lastDeltaAtByChannel.delete(k)
-      }
-    }
-    try {
-      onDelta(payload)
-    } catch {
-      // ignore
-    }
-  }
+  const deltaCoalescer = createDeltaCoalescer({ onDelta, isStopped: () => stopped })
+  const emitDelta = (payload, opts) => deltaCoalescer.emit(payload, opts)
 
   function getLocallyBusyThreadIds() {
     const busy = new Set([...activeAborts.keys(), ...threadTurnChains.keys(), ...pendingDispatches.keys()])
@@ -4666,6 +4648,7 @@ export function createSupervisorChatManager({
 
   function stop() {
     stopped = true
+    deltaCoalescer.stop()
     if (externalSyncTimer) {
       clearInterval(externalSyncTimer)
       externalSyncTimer = null

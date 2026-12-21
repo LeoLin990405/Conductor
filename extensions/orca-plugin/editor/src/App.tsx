@@ -232,10 +232,11 @@ export default function App() {
   useEffect(() => {
     const offTheme = initOrcaThemeSync()
     // Register Orca custom-editor document session handshake for `.superagent` files
+    let docSession: { dispose?: () => void } | null = null
     try {
       const docApi = (window.orca as any)?.document
       if (typeof docApi?.session === 'function') {
-        docApi.session({
+        docSession = docApi.session({
           decode: (input: any) => {
             try {
               return JSON.parse(input?.text || '{}')
@@ -265,42 +266,55 @@ export default function App() {
       applyIncomingSnapshot(next)
     })
 
-    const offDelta = onPluginEvent('supervisor:delta', (delta: any) => {
-      if (!delta || typeof delta !== 'object') return
-      lastPushAtRef.current = Date.now()
-      if (activeThreadIdRef.current && delta.threadId && delta.threadId !== activeThreadIdRef.current) return
+    const pendingStreamDeltas = new Map<string, any>()
+    const pendingIntroDeltas = new Map<string, any>()
+    const pendingPillDeltas = new Map<string, any>()
+    let deltaRafId: number | null = null
 
-      if (delta.type === 'stream' && delta.msgId) {
+    const flushPendingDeltas = () => {
+      deltaRafId = null
+      if (pendingStreamDeltas.size > 0 || pendingIntroDeltas.size > 0) {
+        const streamBatch = Array.from(pendingStreamDeltas.values())
+        const introBatch = Array.from(pendingIntroDeltas.values())
+        pendingStreamDeltas.clear()
+        pendingIntroDeltas.clear()
         setLiveStreams((prev) => {
-          const cur = prev[delta.msgId]
-          const nextStep = typeof delta.step === 'number' ? delta.step : cur?.step || 1
-          const curStep = cur?.step || 1
-          if (delta.reset || nextStep > curStep) {
-            return {
-              ...prev,
-              [delta.msgId]: {
+          let next = prev
+          let changed = false
+          for (const delta of streamBatch) {
+            const cur = next[delta.msgId]
+            const nextStep = typeof delta.step === 'number' ? delta.step : cur?.step || 1
+            const curStep = cur?.step || 1
+            if (delta.reset || nextStep > curStep) {
+              if (!changed) {
+                next = { ...prev }
+                changed = true
+              }
+              next[delta.msgId] = {
                 step: nextStep,
                 phase: delta.phase || 'thinking',
                 content: delta.content || '',
                 reasoningTail: delta.reasoningTail || '',
                 chars: Number(delta.chars || 0)
               }
+              continue
             }
-          }
-          if (nextStep < curStep) return prev
-          const nextPhase = delta.phase || 'thinking'
-          const nextContent = String(delta.content || '')
-          // Monotonic guard on same step: never regress streamed reply text back to empty/shorter stale frame
-          if (
-            cur?.phase === 'reply' &&
-            cur.content &&
-            (nextPhase === 'thinking' || (nextPhase === 'reply' && nextContent.length < cur.content.length))
-          ) {
-            return prev
-          }
-          return {
-            ...prev,
-            [delta.msgId]: {
+            if (nextStep < curStep) continue
+            const nextPhase = delta.phase || 'thinking'
+            const nextContent = String(delta.content || '')
+            // Monotonic guard on same step: never regress streamed reply text back to empty/shorter stale frame
+            if (
+              cur?.phase === 'reply' &&
+              cur.content &&
+              (nextPhase === 'thinking' || (nextPhase === 'reply' && nextContent.length < cur.content.length))
+            ) {
+              continue
+            }
+            if (!changed) {
+              next = { ...prev }
+              changed = true
+            }
+            next[delta.msgId] = {
               ...(cur || {}),
               step: nextStep,
               phase: nextPhase,
@@ -310,42 +324,89 @@ export default function App() {
               chars: Math.max(Number(delta.chars || 0), cur?.chars || 0)
             }
           }
+          for (const delta of introBatch) {
+            const cur = next[delta.msgId]
+            if (!changed) {
+              next = { ...prev }
+              changed = true
+            }
+            next[delta.msgId] = {
+              phase: cur?.phase || 'thinking',
+              content: cur?.content || '',
+              reasoningTail: cur?.reasoningTail || '',
+              chars: cur?.chars || 0,
+              intro: String(delta.intro || '')
+            }
+          }
+          return changed ? next : prev
         })
+      }
+
+      if (pendingPillDeltas.size > 0) {
+        const pillBatch = Array.from(pendingPillDeltas.entries())
+        pendingPillDeltas.clear()
+        setLivePills((prev) => {
+          const next = { ...prev }
+          for (const [key, delta] of pillBatch) {
+            next[key] = {
+              ...(next[key] || {}),
+              status: delta.status,
+              agentId: delta.agentId,
+              agentLabel: delta.agentLabel,
+              vendor: delta.vendor,
+              execMode: delta.execMode,
+              effort: delta.effort,
+              modelUsed: delta.modelUsed,
+              modelProvider: delta.modelProvider,
+              modelSource: delta.modelSource,
+              failoverNote: delta.failoverNote,
+              progressTail: delta.progressTail,
+              traceEvents: delta.traceEvents,
+              elapsedMs: delta.elapsedMs,
+              idleMs: delta.idleMs,
+              activityState: delta.activityState,
+              procCount: delta.procCount
+            }
+          }
+          return next
+        })
+      }
+    }
+
+    const scheduleDeltaFlush = () => {
+      if (deltaRafId !== null) return
+      if (typeof window.requestAnimationFrame === 'function') {
+        deltaRafId = window.requestAnimationFrame(flushPendingDeltas)
+      } else {
+        flushPendingDeltas()
+      }
+    }
+
+    const offDelta = onPluginEvent('supervisor:delta', (delta: any) => {
+      if (!delta || typeof delta !== 'object') return
+      lastPushAtRef.current = Date.now()
+      if (activeThreadIdRef.current && delta.threadId && delta.threadId !== activeThreadIdRef.current) return
+
+      if (delta.type === 'stream' && delta.msgId) {
+        const prevPending = pendingStreamDeltas.get(delta.msgId)
+        if (prevPending) {
+          const prevStep = typeof prevPending.step === 'number' ? prevPending.step : 1
+          const nextStep = typeof delta.step === 'number' ? delta.step : prevStep
+          if (nextStep < prevStep) return
+          pendingStreamDeltas.set(delta.msgId, {
+            ...delta,
+            reset: Boolean(delta.reset || (nextStep === prevStep && prevPending.reset))
+          })
+        } else {
+          pendingStreamDeltas.set(delta.msgId, delta)
+        }
+        scheduleDeltaFlush()
       } else if (delta.type === 'intro' && delta.msgId) {
-        setLiveStreams((prev) => ({
-          ...prev,
-          [delta.msgId]: {
-            phase: prev[delta.msgId]?.phase || 'thinking',
-            content: prev[delta.msgId]?.content || '',
-            reasoningTail: prev[delta.msgId]?.reasoningTail || '',
-            chars: prev[delta.msgId]?.chars || 0,
-            intro: String(delta.intro || '')
-          }
-        }))
+        pendingIntroDeltas.set(delta.msgId, delta)
+        scheduleDeltaFlush()
       } else if (delta.type === 'pill' && delta.msgId && delta.pillKey) {
-        const key = `${delta.msgId}:${delta.pillKey}`
-        setLivePills((prev) => ({
-          ...prev,
-          [key]: {
-            ...(prev[key] || {}),
-            status: delta.status,
-            agentId: delta.agentId,
-            agentLabel: delta.agentLabel,
-            vendor: delta.vendor,
-            execMode: delta.execMode,
-            effort: delta.effort,
-            modelUsed: delta.modelUsed,
-            modelProvider: delta.modelProvider,
-            modelSource: delta.modelSource,
-            failoverNote: delta.failoverNote,
-            progressTail: delta.progressTail,
-            traceEvents: delta.traceEvents,
-            elapsedMs: delta.elapsedMs,
-            idleMs: delta.idleMs,
-            activityState: delta.activityState,
-            procCount: delta.procCount
-          }
-        }))
+        pendingPillDeltas.set(`${delta.msgId}:${delta.pillKey}`, delta)
+        scheduleDeltaFlush()
       }
     })
 
@@ -369,6 +430,18 @@ export default function App() {
     })
 
     return () => {
+      if (deltaRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(deltaRafId)
+        deltaRafId = null
+      }
+      pendingStreamDeltas.clear()
+      pendingIntroDeltas.clear()
+      pendingPillDeltas.clear()
+      try {
+        docSession?.dispose?.()
+      } catch {
+        // ignore
+      }
       offTheme()
       offUpdate()
       offDelta()

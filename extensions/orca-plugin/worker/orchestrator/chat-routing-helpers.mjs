@@ -2785,3 +2785,73 @@ export function markThreadInProgressMessagesCancelled(th, { reason = 'user_cance
   }
   return patched
 }
+
+export function createDeltaCoalescer({
+  onDelta = null,
+  isStopped = () => false,
+  streamMinGapMs = 140,
+  otherMinGapMs = 220
+} = {}) {
+  const lastAtByChannel = new Map()
+  const pendingByChannel = new Map()
+
+  const deliver = (channel, payload) => {
+    if (isStopped() || typeof onDelta !== 'function' || !payload) return
+    const now = Date.now()
+    lastAtByChannel.set(channel, now)
+    if (lastAtByChannel.size > 128) {
+      for (const [k, ts] of lastAtByChannel.entries()) {
+        if (now - ts > 60_000 && !pendingByChannel.has(k)) lastAtByChannel.delete(k)
+      }
+    }
+    try {
+      onDelta(payload)
+    } catch {
+      // ignore
+    }
+  }
+
+  const emit = (payload, { force = false } = {}) => {
+    if (isStopped() || typeof onDelta !== 'function' || !payload) return
+    const channel = `${payload.type || 'delta'}:${payload.threadId || ''}:${payload.msgId || ''}:${payload.pillKey || ''}`
+    const minGapMs = payload.type === 'stream' ? streamMinGapMs : otherMinGapMs
+    const now = Date.now()
+    const prevAt = lastAtByChannel.get(channel) || 0
+    const elapsed = now - prevAt
+
+    if (force || (elapsed >= minGapMs && !pendingByChannel.has(channel))) {
+      const pending = pendingByChannel.get(channel)
+      if (pending) {
+        if (pending.timer) clearTimeout(pending.timer)
+        pendingByChannel.delete(channel)
+      }
+      deliver(channel, payload)
+      return
+    }
+
+    const existing = pendingByChannel.get(channel)
+    if (existing) {
+      existing.payload = payload
+      return
+    }
+    const waitMs = Math.max(10, minGapMs - Math.max(0, elapsed))
+    const entry = { payload, timer: null }
+    entry.timer = setTimeout(() => {
+      const cur = pendingByChannel.get(channel)
+      if (!cur) return
+      pendingByChannel.delete(channel)
+      deliver(channel, cur.payload)
+    }, waitMs)
+    entry.timer.unref?.()
+    pendingByChannel.set(channel, entry)
+  }
+
+  const stop = () => {
+    for (const pending of pendingByChannel.values()) {
+      if (pending?.timer) clearTimeout(pending.timer)
+    }
+    pendingByChannel.clear()
+  }
+
+  return { emit, stop, pendingCount: () => pendingByChannel.size }
+}

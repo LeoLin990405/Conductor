@@ -531,6 +531,133 @@ export async function syncSkillHubPacks({
   }
 }
 
+export function createPanelPostCoalescer(postFn, options = {}) {
+  const deltaMinGapMs = Math.max(0, Number(options.deltaMinGapMs ?? 120))
+  const pillDeltaMinGapMs = Math.max(0, Number(options.pillDeltaMinGapMs ?? 200))
+  const globalDeltaGapMs = Math.max(0, Number(options.globalDeltaGapMs ?? 50))
+  const updateMinGapMs = Math.max(0, Number(options.updateMinGapMs ?? 180))
+  const statusUpdateMinGapMs = Math.max(0, Number(options.statusUpdateMinGapMs ?? 250))
+  const nowFn = typeof options.now === 'function' ? options.now : () => Date.now()
+
+  const lastAtByKey = new Map()
+  const pendingByKey = new Map()
+  let lastGlobalDeltaAt = 0
+  let disposed = false
+
+  const getThrottleRule = (event, payload) => {
+    if (event === 'supervisor:delta') {
+      const p = payload && typeof payload === 'object' ? payload : {}
+      const type = String(p.type || 'delta')
+      const key = `delta:${type}:${p.threadId || ''}:${p.msgId || ''}:${p.pillKey || ''}`
+      return {
+        key,
+        minGapMs: type === 'pill' ? pillDeltaMinGapMs : deltaMinGapMs,
+        isDelta: true
+      }
+    }
+    if (event === 'supervisor:update') {
+      return { key: 'update:supervisor:update', minGapMs: updateMinGapMs, isDelta: false }
+    }
+    if (event === 'super:update' || event === 'sched:update') {
+      return { key: `update:${event}`, minGapMs: statusUpdateMinGapMs, isDelta: false }
+    }
+    return null
+  }
+
+  const pruneLastAt = (now) => {
+    if (lastAtByKey.size <= 160) return
+    for (const [k, ts] of lastAtByKey.entries()) {
+      if (now - ts > 60_000 && !pendingByKey.has(k)) lastAtByKey.delete(k)
+    }
+  }
+
+  const deliver = (rule, event, payload, postOptions, now) => {
+    if (disposed) return
+    if (rule) {
+      lastAtByKey.set(rule.key, now)
+      if (rule.isDelta) lastGlobalDeltaAt = now
+      pruneLastAt(now)
+    }
+    try {
+      postFn(event, payload, postOptions)
+    } catch {
+      // ignore during shutdown
+    }
+  }
+
+  const scheduleFlush = (entry, waitMs) => {
+    entry.timer = setTimeout(() => {
+      entry.timer = null
+      const cur = pendingByKey.get(entry.rule.key)
+      if (!cur || disposed) {
+        pendingByKey.delete(entry.rule.key)
+        return
+      }
+      const now = nowFn()
+      if (cur.rule.isDelta && globalDeltaGapMs > 0) {
+        const globalElapsed = now - lastGlobalDeltaAt
+        if (globalElapsed < globalDeltaGapMs) {
+          scheduleFlush(cur, Math.max(10, globalDeltaGapMs - Math.max(0, globalElapsed)))
+          return
+        }
+      }
+      pendingByKey.delete(cur.rule.key)
+      deliver(cur.rule, cur.event, cur.payload, cur.postOptions, now)
+    }, Math.max(10, waitMs))
+    entry.timer.unref?.()
+  }
+
+  const post = (event, payload, postOptions) => {
+    if (disposed) return
+    const rule = getThrottleRule(event, payload)
+    if (!rule || (rule.minGapMs <= 0 && (!rule.isDelta || globalDeltaGapMs <= 0))) {
+      deliver(null, event, payload, postOptions, nowFn())
+      return
+    }
+    const now = nowFn()
+    const prevAt = lastAtByKey.get(rule.key) || 0
+    const elapsed = now - prevAt
+    const globalElapsed = rule.isDelta ? now - lastGlobalDeltaAt : Infinity
+    const canSendNow =
+      elapsed >= rule.minGapMs &&
+      (!rule.isDelta || globalElapsed >= globalDeltaGapMs) &&
+      !pendingByKey.has(rule.key)
+
+    if (canSendNow) {
+      deliver(rule, event, payload, postOptions, now)
+      return
+    }
+
+    const existing = pendingByKey.get(rule.key)
+    if (existing) {
+      existing.event = event
+      existing.payload = payload
+      existing.postOptions = postOptions
+      return
+    }
+
+    const channelWait = rule.minGapMs - Math.max(0, elapsed)
+    const globalWait = rule.isDelta ? globalDeltaGapMs - Math.max(0, globalElapsed) : 0
+    const entry = { rule, event, payload, postOptions, timer: null }
+    pendingByKey.set(rule.key, entry)
+    scheduleFlush(entry, Math.max(10, channelWait, globalWait))
+  }
+
+  const dispose = () => {
+    disposed = true
+    for (const entry of pendingByKey.values()) {
+      if (entry.timer) clearTimeout(entry.timer)
+    }
+    pendingByKey.clear()
+  }
+
+  return {
+    post,
+    dispose,
+    pendingCount: () => pendingByKey.size
+  }
+}
+
 export function createWorkerRuntime(orca, options = {}) {
   let disposed = false
   const disposables = []
@@ -560,17 +687,21 @@ export function createWorkerRuntime(orca, options = {}) {
     }
   }
 
-  const safePanelPost = (event, payload, postOptions) => {
-    if (disposed) return
-    try {
+  const panelPostCoalescer = createPanelPostCoalescer(
+    (event, payload, postOptions) => {
+      if (disposed) return
       const wirePayload =
         event === 'supervisor:update' && payload && typeof payload === 'object'
           ? slimSnapshotForTransport(payload)
           : payload
       orca.panels?.post?.(event, wirePayload, postOptions)
-    } catch {
-      // ignore during shutdown
-    }
+    },
+    options.panelPostThrottleOptions || {}
+  )
+
+  const safePanelPost = (event, payload, postOptions) => {
+    if (disposed) return
+    panelPostCoalescer.post(event, payload, postOptions)
   }
 
   const updateStatusBar = async () => {
@@ -2279,6 +2410,7 @@ export function createWorkerRuntime(orca, options = {}) {
 
   const stop = async () => {
     disposed = true
+    panelPostCoalescer.dispose()
     if (controlSocketServer) {
       const srv = controlSocketServer
       controlSocketServer = null

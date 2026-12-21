@@ -2,6 +2,15 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [11.1.1] — 2026-12-21
+
+### Fixed
+- **Orca Custom-Editor Unresponsive / Panel-Post Rate-Limit Flood (`Super-Agent 工作台 已停止响应`)** (`worker/orchestrator/supervisor-chat.mjs`, `worker/main.mjs`, `editor/src/App.tsx`, `editor/src/main.tsx`):
+  - Raised `emitDelta` throttle floors from `32ms / 60ms` (31 Hz) to `140ms` (`stream`) / `220ms` (`pill`) with per-channel trailing-edge coalescing and clean `stop()` timer cleanup so final stream chunks are never dropped while slashing IPC volume >4×.
+  - Added `createPanelPostCoalescer` around `safePanelPost` in `worker/main.mjs` with leading-edge immediate send + trailing-edge coalescing for `supervisor:delta` (per-channel `120ms` + global `50ms` pacing) and `supervisor:update` / `super:update` / `sched:update` (`180ms` / `250ms`), while passing discrete control events (`supervisor:selectThread`, etc.) through immediately and disposing all pending timers on `stop()` / `deactivate()`. Eliminates `warn orca.panels.post("supervisor:delta"|"super:update") dropped: too many posts`.
+  - Batched incoming `supervisor:delta` updates in `editor/src/App.tsx` via `requestAnimationFrame` with per-channel map coalescing (O(active channels) even in hidden tabs) and properly disposed the `window.orca.document.session(...)` handle on unmount so the isolated iframe main thread always answers Orca's heartbeat promptly.
+  - Wrapped `<App />` in `WorkbenchErrorBoundary` (`editor/src/main.tsx`) with one-click retry & reload recovery so unexpected render exceptions never silently freeze the custom editor.
+
 ## [11.1.0] — 2026-12-21
 
 ### Added & Improved
