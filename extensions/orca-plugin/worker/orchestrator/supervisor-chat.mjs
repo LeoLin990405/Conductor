@@ -24,6 +24,7 @@ import {
   probeDecisionEndpoint,
   promoteRoutingRule,
   recommendForRole,
+  recordPairExperience,
   recordRoutingExperience,
   rejectRoutingRule,
   runDecisionModel,
@@ -2117,13 +2118,14 @@ export function createSupervisorChatManager({
             // strict fail-open
           }
 
-          // v9.8/v9.9 Real-Time In-Chat Unified Confirmation Card (memfw | skill | harness; fail-closed)
+          // v9.8/v9.9/v11.1 Real-Time In-Chat Unified Confirmation Card (memfw | skill | harness; fail-closed)
           await memProposalHandlers.attachTurnMemoryProposals({
             thread,
             assistantMsg,
             worktreeInfo,
             scratchDir: ws.scratchDir,
             brainProposals: parsed?.memoryProposals,
+            replyContent: finalContent,
             userText,
             probeComparison,
             harnessCfg: replyHarnessCfg,
@@ -2385,14 +2387,17 @@ export function createSupervisorChatManager({
           )
           const guardForcedConfirm = !skipConfirmThisStep && guardResults.some((g) => Boolean(g?.shouldBlock))
           const hasDestructiveAction = bashActions.some((act) => isDestructiveOrBlockingCommand(act?.command || ''))
-          // Product Principle #1: Once the user confirms at entry (`autopilotConfirmedAt`), skip routine
-          // per-worker/per-round mid-run confirmation dialogs except for genuinely destructive actions
-          // or enforce-mode guard blocks.
+          // v11.1 Autonomous Experience-Driven Pairing:
+          // Default `confirmBeforeDispatch: 'off'` (经验自动) dispatches directly by pair experience
+          // without popping pairing confirmations, while STILL gating genuinely destructive commands
+          // and enforce-mode guard blocks. Explicit `smart` / `writes` / `always` modes honor their
+          // contract unless entry autopilot (`autopilotConfirmedAt`) was confirmed.
           const autopilotBypassConfirm = Boolean(thread.autopilotConfirmedAt) && !guardForcedConfirm && !hasDestructiveAction
 
-          if (!skipConfirmThisStep && !autopilotBypassConfirm && (confirmMode !== 'off' || guardForcedConfirm)) {
+          if (!skipConfirmThisStep && !autopilotBypassConfirm && (confirmMode !== 'off' || guardForcedConfirm || hasDestructiveAction)) {
             const needsConfirm =
               guardForcedConfirm ||
+              hasDestructiveAction ||
               parsedSpecs.some((spec, idx) => {
                 if (!spec) return false
                 if (confirmMode === 'always') return true
@@ -2599,8 +2604,16 @@ export function createSupervisorChatManager({
 
               // Lock cross-vendor paired Reviewer for subsequent `--role review` in this turn
               if (teamAssembly?.needed) {
+                if (unified?.agent?.id) {
+                  assistantMsg._lastImplementAgent = unified.agent.id
+                  thread._lastImplementAgent = unified.agent.id
+                }
                 if (unified?.agent?.vendor) {
                   assistantMsg._lastImplementVendor = unified.agent.vendor
+                  thread._lastImplementVendor = unified.agent.vendor
+                }
+                if (unified?.profile?.effort) {
+                  thread._lastImplementEffort = unified.profile.effort
                 }
                 if (teamAssembly.crossVendorSatisfied && teamAssembly.reviewer) {
                   assistantMsg._pairedReviewer = teamAssembly.reviewer
@@ -3070,6 +3083,29 @@ export function createSupervisorChatManager({
             if (isReviewWorker) {
               const verdict = resolveReviewWorkerVerdict(pill)
               if (verdict) pill.reviewVerdict = verdict
+              // v11.1 Pair-Level Experience Flywheel: record (implementArm x reviewArm) outcome automatically
+              const pairImplAgent = assistantMsg._lastImplementAgent || thread._lastImplementAgent || ''
+              const pairImplVendor = assistantMsg._lastImplementVendor || thread._lastImplementVendor || ''
+              if (pairImplAgent && pill.agentId && pill.agentId !== 'sa-worker') {
+                try {
+                  recordPairExperience({
+                    implementAgent: pairImplAgent,
+                    implementVendor: pairImplVendor,
+                    implementEffort: thread._lastImplementEffort || 'auto',
+                    reviewAgent: pill.agentId,
+                    reviewVendor: pill.vendor || '',
+                    reviewEffort: pill.effort || 'auto',
+                    repo: worktreeInfo?.remoteRepoName || worktreeInfo?.folderName || '',
+                    role: 'implement',
+                    reviewVerdict: pill.reviewVerdict || 'unknown',
+                    elapsedMs: pill.elapsedMs || 0,
+                    failoverCount: pill.failoverNote ? 1 : 0,
+                    costTier: pill.costTier || 'standard'
+                  })
+                } catch {
+                  // fail-open
+                }
+              }
             }
             if (meta.isWorker && pill.vendor) {
               if (!Array.isArray(assistantMsg._recentVendors)) assistantMsg._recentVendors = []

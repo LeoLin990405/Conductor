@@ -91,6 +91,79 @@ function makeProposalKey(title, body) {
 }
 
 /**
+ * Deterministic fallback extractor for when the Brain writes a Markdown
+ * "建议沉淀 / 建议写入 memfw / 待确认记忆" section inside `reply.content`
+ * instead of populating the JSON `reply.memoryProposals` array.
+ * Ensures the user ALWAYS receives an interactive `MemoryProposalCard` to select & confirm.
+ */
+export function extractMarkdownSuggestedMemoryProposals(content = '', { worktreeName = '' } = {}) {
+  const text = String(content || '').trim()
+  if (!text) return []
+  const lines = text.split(/\r?\n/)
+  const headerRe =
+    /^(?:#{1,4}\s*|\*{2})?(?:\d+\s*[.、)\]]\s*)?(?:建议沉淀|建议写入\s*memfw|可沉淀记忆|待沉淀记忆|值得沉淀|长期记忆建议|建议记住|记忆沉淀建议)(?:[（(][^）)\n]{0,24}[）)])?[:：\s*]*(?:\*{2})?$/i
+  const nextHeadingRe = /^#{1,4}\s+\S/
+  const bulletRe = /^\s*(?:[-*•]|(?:\d+[.)]))\s+(.+)$/
+
+  const items = []
+  let inSection = false
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]
+    const trimmed = rawLine.trim()
+    if (!inSection) {
+      if (headerRe.test(trimmed)) {
+        inSection = true
+      }
+      continue
+    }
+    if (nextHeadingRe.test(trimmed)) {
+      if (headerRe.test(trimmed)) continue
+      break
+    }
+    if (!trimmed) continue
+    const bm = rawLine.match(bulletRe)
+    if (!bm) continue
+    let body = String(bm[1] || '').trim()
+    // Merge indented continuation lines belonging to this bullet
+    while (i + 1 < lines.length && /^\s{2,}\S/.test(lines[i + 1]) && !bulletRe.test(lines[i + 1]) && !nextHeadingRe.test(lines[i + 1].trim())) {
+      i += 1
+      body = `${body} ${lines[i].trim()}`.trim()
+    }
+    body = body.replace(/\*{2}([^*]+)\*{2}/g, '$1').trim()
+    if (body.length < 10) continue
+    // Split optional "Title：detail" or "Title: detail"
+    const sepMatch = body.match(/^([^：:]{2,42})[：:]\s*(.+)$/)
+    const title = sepMatch
+      ? sepMatch[1].replace(/[`*]/g, '').trim().slice(0, 64)
+      : body.replace(/[`*]/g, '').slice(0, 48).trim()
+    const cleanBody = body.slice(0, 800)
+    const lower = cleanBody.toLowerCase()
+    const type = /(?:坑|红点|漏掉|误判|失败|自伤|遗留|避免|禁止|不要|bug|pitfall|flake|trap)/i.test(lower)
+      ? 'pitfall'
+      : /(?:偏好|习惯|风格|默认|规则|不要弹|prefer|always)/i.test(lower)
+        ? 'preference'
+        : /(?:决定|拍板|选型|采用|架构|decision)/i.test(lower)
+          ? 'decision'
+          : 'fact'
+    const repoTag = String(worktreeName || '')
+      .split(/[·/\s]+/)[0]
+      ?.trim()
+      .toLowerCase()
+    items.push({
+      title,
+      body: cleanBody,
+      type,
+      tags: repoTag ? [repoTag, 'auto-extracted'] : ['auto-extracted'],
+      reason: '从终局回复「建议沉淀」小节自动提取，供勾选择优写入 memfw',
+      destination: 'memfw',
+      source: 'markdown_suggested_section'
+    })
+    if (items.length >= MAX_PROPOSAL_ITEMS) break
+  }
+  return items
+}
+
+/**
  * Normalize raw candidate items from Brain JSON, `sa-mem propose`, or UI click.
  */
 export function normalizeRawMemoryProposals(rawItems = [], { defaultSource = 'agent_propose' } = {}) {
@@ -754,6 +827,7 @@ export function createMemoryProposalHandlers({
     worktreeInfo,
     scratchDir,
     brainProposals,
+    replyContent = '',
     userText = '',
     probeComparison = null,
     harnessCfg,
@@ -762,15 +836,24 @@ export function createMemoryProposalHandlers({
     try {
       const stagedFromCli = drainStagedMemoryProposals(scratchDir)
       const fromBrain = Array.isArray(brainProposals) ? brainProposals : []
+      const effectiveReplyText = String(replyContent || assistantMsg?.content || '')
+      const fromMarkdownSuggested =
+        stagedFromCli.length === 0 && fromBrain.length === 0 && effectiveReplyText
+          ? extractMarkdownSuggestedMemoryProposals(effectiveReplyText, {
+              worktreeName: worktreeInfo?.displayName || thread?.worktreeName || ''
+            })
+          : []
       const autoEvo = detectTrajectoryEvolutionProposals({ assistantMsg, worktreeInfo, userText, probeComparison })
-      const combined = [...stagedFromCli, ...fromBrain, ...autoEvo]
+      const combined = [...stagedFromCli, ...fromBrain, ...fromMarkdownSuggested, ...autoEvo]
       if (combined.length === 0) return null
       const source =
         stagedFromCli.length > 0
           ? 'agent_propose'
           : fromBrain.length > 0
             ? 'brain_reply'
-            : 'trajectory_evolution'
+            : fromMarkdownSuggested.length > 0
+              ? 'brain_markdown_suggested'
+              : 'trajectory_evolution'
       const bundle = await buildMemoryProposalBundle({
         rawItems: combined,
         source,

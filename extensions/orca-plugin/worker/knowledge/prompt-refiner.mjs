@@ -71,14 +71,26 @@ const CONTROL_REPLIES = new Set([
   '行',
   '行吧',
   '可以',
+  '可以了',
+  '可以的',
   '没问题',
   '继续',
   '继续吧',
   '继续推进',
+  '开始',
+  '开始吧',
+  '开始做',
+  '开始做吧',
+  '可以了开始做吧',
+  '可以开始做吧',
+  '好的开始吧',
+  '搞吧',
+  '开干',
   '确认',
   '确认执行',
   '同意',
   '批准',
+  '好了',
   '全部按默认',
   '按默认',
   '默认即可',
@@ -192,7 +204,8 @@ export function shouldSuggestAutoRefine(rawText) {
     .replace(/[。！!？?，,、~～.\s]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-  if (!normalizedReply || CONTROL_REPLIES.has(normalizedReply)) return false
+  const compactReply = normalizedReply.replace(/[，,、。！!？?~～.\s]+/g, '')
+  if (!normalizedReply || CONTROL_REPLIES.has(normalizedReply) || CONTROL_REPLIES.has(compactReply)) return false
 
   if (trimmed.length < 3 || trimmed.length > SHORT_PROMPT_AUTO_THRESHOLD) return false
   return true

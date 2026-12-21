@@ -249,7 +249,7 @@ export const DEFAULT_ROUTING_POLICY = {
   quotaHardStopPct: 95,
   failClosedOnUnknownQuota: false,
   enforceCrossVendorReview: true,
-  confirmBeforeDispatch: 'writes',
+  confirmBeforeDispatch: 'off',
   learningMode: 'prefill',
   decisionBackend: DEFAULT_DECISION_BACKEND,
   decisionEndpoint: '',

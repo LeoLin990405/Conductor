@@ -1000,6 +1000,180 @@ export function recommendForRole({
  * Pairs a write-role Implementer with a strictly cross-vendor Reviewer; if no second vendor
  * is available & non-depleted, reports honestly instead of fabricating one.
  */
+export const DEFAULT_PAIR_EXPERIENCE_PATH = path.join(os.homedir(), '.conductor', 'pair-experience.jsonl')
+const PAIR_HALF_LIFE_DAYS = 14
+const MAX_PAIR_LEDGER_ENTRIES = 600
+
+export function makePairKey(implementAgent, reviewAgent, { implementEffort = 'auto', reviewEffort = 'auto' } = {}) {
+  const impl = String(implementAgent || '').trim().toLowerCase()
+  const rev = String(reviewAgent || '').trim().toLowerCase()
+  if (!impl || !rev) return ''
+  const ie = String(implementEffort || 'auto').trim().toLowerCase() || 'auto'
+  const re = String(reviewEffort || 'auto').trim().toLowerCase() || 'auto'
+  return `${impl}@${ie}__${rev}@${re}`
+}
+
+export function loadPairExperience({ pairLedgerPath = DEFAULT_PAIR_EXPERIENCE_PATH, limit = MAX_PAIR_LEDGER_ENTRIES } = {}) {
+  try {
+    if (!pairLedgerPath || !fs.existsSync(pairLedgerPath)) return []
+    const lines = fs.readFileSync(pairLedgerPath, 'utf8').split(/\r?\n/).filter(Boolean)
+    const slice = limit > 0 ? lines.slice(-limit) : lines
+    const out = []
+    for (const ln of slice) {
+      try {
+        const obj = JSON.parse(ln)
+        if (obj && typeof obj === 'object' && obj.implementAgent && obj.reviewAgent) out.push(obj)
+      } catch {
+        // skip corrupt line
+      }
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+export function recordPairExperience({
+  implementAgent,
+  implementVendor = '',
+  implementEffort = 'auto',
+  reviewAgent,
+  reviewVendor = '',
+  reviewEffort = 'auto',
+  repo = '',
+  role = 'implement',
+  reviewVerdict = 'unknown',
+  foundRealIssues = null,
+  reworkRounds = 0,
+  finalVerifyPassed = null,
+  elapsedMs = 0,
+  failoverCount = 0,
+  costTier = 'standard',
+  pairLedgerPath = DEFAULT_PAIR_EXPERIENCE_PATH,
+  now = Date.now()
+} = {}) {
+  const impl = String(implementAgent || '').trim()
+  const rev = String(reviewAgent || '').trim()
+  if (!impl || !rev) return { ok: false, error: 'missing_pair_agents' }
+  const pairKey = makePairKey(impl, rev, { implementEffort, reviewEffort })
+  const verdictNorm = String(reviewVerdict || 'unknown').trim().toLowerCase()
+  const inferredFound =
+    typeof foundRealIssues === 'boolean'
+      ? foundRealIssues
+      : verdictNorm === 'changes_requested' || verdictNorm === 'rejected'
+  const entry = {
+    ts: Number(now) || Date.now(),
+    pairKey,
+    implementAgent: impl,
+    implementVendor: String(implementVendor || '').trim().toLowerCase(),
+    implementEffort: String(implementEffort || 'auto').trim().toLowerCase(),
+    reviewAgent: rev,
+    reviewVendor: String(reviewVendor || '').trim().toLowerCase(),
+    reviewEffort: String(reviewEffort || 'auto').trim().toLowerCase(),
+    repo: String(repo || '').trim().toLowerCase(),
+    role: String(role || 'implement').trim().toLowerCase(),
+    reviewVerdict: verdictNorm,
+    foundRealIssues: inferredFound,
+    reworkRounds: Math.max(0, Number(reworkRounds) || 0),
+    finalVerifyPassed: typeof finalVerifyPassed === 'boolean' ? finalVerifyPassed : null,
+    elapsedMs: Math.max(0, Math.round(Number(elapsedMs) || 0)),
+    failoverCount: Math.max(0, Math.round(Number(failoverCount) || 0)),
+    costTier: String(costTier || 'standard').trim().toLowerCase()
+  }
+  try {
+    fs.mkdirSync(path.dirname(pairLedgerPath), { recursive: true, mode: 0o700 })
+    fs.appendFileSync(pairLedgerPath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 })
+    return { ok: true, entry, path: pairLedgerPath }
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err), entry }
+  }
+}
+
+/**
+ * Aggregate time-decayed posterior utility for `(implementAgent, reviewAgent)` pairs,
+ * rewarding verified passes, true issue catches without excessive rework, and low failover/latency,
+ * while retaining a bounded exploration bonus for undersampled cross-vendor pairs.
+ */
+export function summarizePairExperience(entries = [], { implementAgent = null, repo = null, now = Date.now() } = {}) {
+  const list = Array.isArray(entries) ? entries : []
+  const implFilter = implementAgent ? String(implementAgent).trim().toLowerCase() : null
+  const repoFilter = repo ? String(repo).trim().toLowerCase() : null
+  const buckets = new Map()
+  let totalWeight = 0
+
+  for (const e of list) {
+    if (!e?.implementAgent || !e?.reviewAgent) continue
+    const eImpl = String(e.implementAgent).trim().toLowerCase()
+    const eRev = String(e.reviewAgent).trim().toLowerCase()
+    if (implFilter && eImpl !== implFilter) continue
+    const ageDays = Math.max(0, (now - Number(e.ts || now)) / 86_400_000)
+    const decay = Math.pow(0.5, ageDays / PAIR_HALF_LIFE_DAYS)
+    const repoBoost = repoFilter && e.repo && e.repo === repoFilter ? 1.35 : 1.0
+    const w = decay * repoBoost
+    totalWeight += w
+
+    // Per-observation quality reward in [0, 1]
+    let reward = 0.58
+    if (e.finalVerifyPassed === true) reward = 0.92
+    else if (e.finalVerifyPassed === false) reward = 0.15
+    else if (e.reviewVerdict === 'approved') reward = 0.84
+    else if (e.reviewVerdict === 'changes_requested') reward = e.foundRealIssues ? 0.78 : 0.45
+    else if (e.reviewVerdict === 'rejected') reward = e.foundRealIssues ? 0.72 : 0.35
+    else if (e.reviewVerdict === 'unknown') reward = 0.48
+
+    const reworkPenalty = Math.min(0.28, Math.max(0, Number(e.reworkRounds || 0)) * 0.08)
+    const failoverPenalty = Math.min(0.25, Math.max(0, Number(e.failoverCount || 0)) * 0.12)
+    const latencyPenalty = Number(e.elapsedMs || 0) > 900_000 ? 0.06 : 0
+    const netReward = Math.max(0.05, Math.min(1.0, reward - reworkPenalty - failoverPenalty - latencyPenalty))
+
+    const key = `${eImpl}__${eRev}`
+    const cur = buckets.get(key) || {
+      key,
+      implementAgent: e.implementAgent,
+      reviewAgent: e.reviewAgent,
+      samples: 0,
+      weightSum: 0,
+      rewardSum: 0,
+      verifiedPasses: 0,
+      verifiedFails: 0,
+      catches: 0,
+      failovers: 0
+    }
+    cur.samples += 1
+    cur.weightSum += w
+    cur.rewardSum += w * netReward
+    if (e.finalVerifyPassed === true) cur.verifiedPasses += 1
+    if (e.finalVerifyPassed === false) cur.verifiedFails += 1
+    if (e.foundRealIssues) cur.catches += 1
+    cur.failovers += Math.max(0, Number(e.failoverCount || 0))
+    buckets.set(key, cur)
+  }
+
+  const out = []
+  for (const b of buckets.values()) {
+    // Bayesian shrinkage toward 0.60 prior (strength = 1.5 pseudo-counts)
+    const posteriorMean = (b.rewardSum + 1.5 * 0.6) / (b.weightSum + 1.5)
+    const exploreBonus = Math.min(0.18, 0.22 * Math.sqrt(Math.log(Math.max(2, totalWeight + 2)) / (b.weightSum + 1)))
+    const utilityScore = Number((posteriorMean * 10 + exploreBonus * 4).toFixed(3))
+    out.push({
+      ...b,
+      posteriorMean: Number(posteriorMean.toFixed(3)),
+      exploreBonus: Number(exploreBonus.toFixed(3)),
+      utilityScore
+    })
+  }
+  return out.sort((a, b) => b.utilityScore - a.utilityScore)
+}
+
+export function getPairExperienceSnapshot({ pairLedgerPath = DEFAULT_PAIR_EXPERIENCE_PATH, repo = null } = {}) {
+  const entries = loadPairExperience({ pairLedgerPath, limit: MAX_PAIR_LEDGER_ENTRIES })
+  const topPairs = summarizePairExperience(entries, { repo }).slice(0, 12)
+  return {
+    sampleCount: entries.length,
+    topPairs
+  }
+}
+
 export function assembleFuguTeam({
   role = 'implement',
   implementerAgent = null,
@@ -1008,7 +1182,8 @@ export function assembleFuguTeam({
   repo = null,
   recentVendors = [],
   ledgerPath = DEFAULT_EXPERIENCE_PATH,
-  playbookPath = DEFAULT_PLAYBOOK_PATH
+  playbookPath = DEFAULT_PLAYBOOK_PATH,
+  pairLedgerPath = DEFAULT_PAIR_EXPERIENCE_PATH
 } = {}) {
   const isWriteRole = ['implement', 'architect', 'debug'].includes(String(role || '').toLowerCase())
   if (!isWriteRole) {
@@ -1028,12 +1203,20 @@ export function assembleFuguTeam({
     }
   }
 
-  // Prefer pinned review role binding (if cross-vendor) -> FuguNano trusted recommendation -> quota/diversity-aware reviewer
+  // Prefer pinned review role binding (if cross-vendor) -> pair-experience flywheel -> FuguNano trusted -> quota/diversity-aware reviewer
   const pinnedReviewId = policy?.roleBindings?.review
   let chosen =
     pinnedReviewId && pinnedReviewId !== 'auto'
       ? usableReviewers.find((a) => a.id === pinnedReviewId) || null
       : null
+  let pairAuthority = chosen ? 'role-binding' : 'prior-exploration'
+  let pairScore = null
+
+  const pairEntries = loadPairExperience({ pairLedgerPath, limit: MAX_PAIR_LEDGER_ENTRIES })
+  const pairStats = implementerAgent?.id
+    ? summarizePairExperience(pairEntries, { implementAgent: implementerAgent.id, repo })
+    : []
+  const pairByRev = new Map(pairStats.map((s) => [String(s.reviewAgent || '').toLowerCase(), s]))
 
   const reviewRec = recommendForRole({
     role: 'review',
@@ -1042,8 +1225,30 @@ export function assembleFuguTeam({
     ledgerPath,
     playbookPath
   })
+  if (!chosen && pairStats.length > 0) {
+    // Score every usable cross-vendor reviewer with pair-level posterior utility + exploration bonus
+    const recentWin = Array.isArray(recentVendors) ? recentVendors.slice(-6) : []
+    const scoreWithPairs = (a) => {
+      const pStat = pairByRev.get(String(a.id || '').toLowerCase())
+      const prior = FUGUNANO_ROLE_PRIORS.review?.[a.id] || 4
+      const quota = a.remainingPct !== null && a.remainingPct !== undefined ? Number(a.remainingPct) : 65
+      const hits = recentWin.filter((v) => String(v || '').toLowerCase() === String(a.vendor || '').toLowerCase()).length
+      const recBonus = reviewRec?.agentId === a.id ? 2 : 0
+      // Unseen cross-vendor pairs get a small cold-start exploration bonus so strong new partners are discovered
+      const pairTerm = pStat ? pStat.utilityScore * 1.4 : 8.6
+      return pairTerm + prior * 0.4 + quota / 12 + recBonus - hits * 3
+    }
+    const rankedByPair = [...usableReviewers].sort((a, b) => scoreWithPairs(b) - scoreWithPairs(a))
+    chosen = rankedByPair[0] || null
+    if (chosen) {
+      const st = pairByRev.get(String(chosen.id || '').toLowerCase())
+      pairAuthority = st ? 'pair-experience-flywheel' : 'pair-exploration'
+      pairScore = st ? st.posteriorMean : null
+    }
+  }
   if (!chosen && reviewRec?.status === 'trusted' && reviewRec?.agentId) {
     chosen = usableReviewers.find((a) => a.id === reviewRec.agentId) || null
+    if (chosen) pairAuthority = 'fugu-trusted'
   }
   if (!chosen) {
     const recentWin = Array.isArray(recentVendors) ? recentVendors.slice(-6) : []
@@ -1077,6 +1282,8 @@ export function assembleFuguTeam({
   return {
     needed: true,
     crossVendorSatisfied: Boolean(chosen),
+    pairAuthority,
+    pairScore,
     reviewer: chosen
       ? {
           agentId: chosen.id,
@@ -1085,7 +1292,14 @@ export function assembleFuguTeam({
           remainingPct: chosen.remainingPct ?? null,
           model: reviewRec?.agentId === chosen.id ? reviewRec.model || '' : '',
           effort: reviewRec?.agentId === chosen.id ? reviewRec.effort || 'high' : 'high',
-          reason: reviewRec?.agentId === chosen.id ? reviewRec.reason : '跨厂独立审阅（按 CodexBar 余量）'
+          pairAuthority,
+          pairScore,
+          reason:
+            pairAuthority === 'pair-experience-flywheel' && pairScore !== null
+              ? `跨厂配对经验自迭代优选（后验效用 ${Math.round(pairScore * 100)}%）`
+              : reviewRec?.agentId === chosen.id
+                ? reviewRec.reason
+                : '跨厂独立审阅（按经验探索与 CodexBar 余量）'
         }
       : null,
     honestyNote: chosen

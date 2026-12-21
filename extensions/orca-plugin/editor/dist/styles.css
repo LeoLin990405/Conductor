@@ -2004,16 +2004,27 @@ html.dark {
   gap: 8px;
   padding: 4px 10px 10px 10px;
   border-top: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .fd-composer-controls {
   display: flex;
   align-items: center;
   gap: 2px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+}
+
+.fd-composer-controls > * {
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+
+.fd-composer-controls > .fd-claude-icon-btn,
+.fd-composer-controls > .fd-refine-trigger {
+  flex-shrink: 0;
 }
 
 .fd-composer-actions {

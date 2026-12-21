@@ -21,14 +21,14 @@ import { PromptRefineResponse, PromptRefinementDraft, SupervisorSnapshot } from 
 import { PromptRefinerCard, PromptRefinerConfirmPayload } from './PromptRefinerCard'
 
 const CONFIRM_OPTIONS = [
-  { id: 'off', label: '直跑', desc: '免确认直接派发' },
-  { id: 'smart', label: '智能确认', desc: '仅低置信度/高风险时确认' },
+  { id: 'off', label: '经验自动', desc: '按配对经验自动派发并自迭代，仅高危破坏操作拦截（推荐）' },
+  { id: 'smart', label: '低置信确认', desc: '仅决策置信度低于阈值或高风险时确认' },
   { id: 'writes', label: '改码确认', desc: '仅写入/改码前确认' },
   { id: 'always', label: '每次确认', desc: '每次派发前先确认配队' }
 ] as const
 const CONFIRM_LABELS: Record<string, string> = {
-  off: '直跑',
-  smart: '智能确认',
+  off: '经验自动',
+  smart: '低置信确认',
   writes: '改码确认',
   always: '每次确认'
 }
@@ -128,7 +128,7 @@ function extractLeadingSlashChain(draft: string, catalogByCmd: Map<string, Slash
 }
 
 const SHORT_CONTROL_WORDS_RE =
-  /^(?:好|好的|好吧|行|行吧|可以|没问题|继续|继续吧|继续推进|确认|确认执行|同意|批准|通过|跳过|不用了|算了|取消|停止|暂停|重试|全部按默认|按默认|默认即可|按这个做|就这样|谢谢|收到|明白|知道了|开始|执行|下一步|ok|okay|yes|yep|yeah|y|no|nope|n|go|go ahead|continue|proceed|confirm|confirmed|approve|approved|stop|cancel|abort|skip|done|thanks|thx|lgtm|ship it|default|all default|retry|sure)[。！!？?，,、~～.\s]*$/i
+  /^(?:好|好的|好吧|好了|行|行吧|可以|可以了|可以的|没问题|继续|继续吧|继续推进|确认|确认执行|同意|批准|通过|跳过|不用了|算了|取消|停止|暂停|重试|全部按默认|按默认|默认即可|按这个做|就这样|谢谢|收到|明白|知道了|开始|开始吧|开始做|开始做吧|可以了开始做吧|可以开始做吧|好的开始吧|搞吧|开干|执行|下一步|ok|okay|yes|yep|yeah|y|no|nope|n|go|go ahead|continue|proceed|confirm|confirmed|approve|approved|stop|cancel|abort|skip|done|thanks|thx|lgtm|ship it|default|all default|retry|sure)[。！!？?，,、~～.\s]*$/i
 
 const STRUCTURED_PROMPT_RE = /(?:^#{1,4}\s|^[-*•]\s|^\d+[.)]\s|```)/m
 
@@ -139,7 +139,8 @@ export function shouldAutoRefineShortPrompt(rawText: string): boolean {
   if (clean.includes('\n') || clean.includes('\r')) return false
   if (STRUCTURED_PROMPT_RE.test(clean)) return false
   if (clean.length < 3 || clean.length > 64) return false
-  if (SHORT_CONTROL_WORDS_RE.test(clean)) return false
+  const compact = clean.replace(/[，,、。！!？?~～.\s]+/g, '')
+  if (SHORT_CONTROL_WORDS_RE.test(clean) || SHORT_CONTROL_WORDS_RE.test(compact)) return false
   return true
 }
 
@@ -780,6 +781,39 @@ export function ComposerDock({
                       </div>
                     </div>
 
+                    {onToggleAutoRefineShort && (
+                      <div className="fd-strategy-section">
+                        <div className="fd-strategy-row-head">
+                          <span className="fd-strategy-title">
+                            <Sparkles size={11} />
+                            <span>短句自动优化提示词</span>
+                          </span>
+                          <span className={`fd-chip-meta ${autoRefineShort ? 'tone-ok' : ''}`}>
+                            {autoRefineShort ? '已开启' : '手动触发'}
+                          </span>
+                        </div>
+                        <div className="fd-strategy-seg">
+                          <button
+                            type="button"
+                            className={`fd-strategy-opt${autoRefineShort ? ' is-active' : ''}`}
+                            onClick={() => !autoRefineShort && onToggleAutoRefineShort(true)}
+                          >
+                            自动补全确认
+                          </button>
+                          <button
+                            type="button"
+                            className={`fd-strategy-opt${!autoRefineShort ? ' is-active' : ''}`}
+                            onClick={() => autoRefineShort && onToggleAutoRefineShort(false)}
+                          >
+                            仅点 ✨ 触发
+                          </button>
+                        </div>
+                        <div className="fd-strategy-hint">
+                          开启后发送简短口语需求时自动弹出确认卡（跳过 /命令 与「继续/可以了」等短控制词）。
+                        </div>
+                      </div>
+                    )}
+
                     <div className="fd-strategy-section">
                       <div className="fd-strategy-row-head">
                         <span className="fd-strategy-title">
@@ -841,10 +875,14 @@ export function ComposerDock({
             {onRequestRefine && (
               <button
                 type="button"
-                className={`fd-claude-ghost-btn fd-refine-trigger${refinerResponse || refiningPrompt ? ' is-active' : ''}`}
+                className={`fd-claude-ghost-btn fd-refine-trigger${refinerResponse || refiningPrompt || autoRefineShort ? ' is-active' : ''}`}
                 disabled={!canRefineDraft || refiningPrompt}
                 onClick={() => onRequestRefine(draft)}
-                title="智能补全并结构化当前提示词（确认一次后全程自动推进）"
+                title={
+                  autoRefineShort
+                    ? '智能补全并结构化当前提示词（短句自动优化已开启，可在策略菜单切换）'
+                    : '智能补全并结构化当前提示词（确认一次后全程自动推进）'
+                }
               >
                 {refiningPrompt ? (
                   <Loader2 size={12} className="fd-spin" />
@@ -852,23 +890,7 @@ export function ComposerDock({
                   <Sparkles size={12} className="fd-ghost-ico" />
                 )}
                 <span>{refiningPrompt ? '优化中…' : '优化'}</span>
-              </button>
-            )}
-
-            {onToggleAutoRefineShort && (
-              <button
-                type="button"
-                className={`fd-claude-ghost-btn fd-auto-refine-pill${autoRefineShort ? ' is-active' : ''}`}
-                onClick={() => onToggleAutoRefineShort(!autoRefineShort)}
-                aria-pressed={autoRefineShort}
-                title={
-                  autoRefineShort
-                    ? '已开启：发送短口语需求时自动弹出提示词补全确认卡（自动跳过 /命令 与「继续/好的/可以」等短控制词）'
-                    : '点击开启：发送短口语需求时自动补全提示词，确认一次后全程自动推进'
-                }
-              >
-                <span className={`fd-auto-refine-dot${autoRefineShort ? ' is-on' : ''}`} />
-                <span>短句自动优化</span>
+                {autoRefineShort && <span className="fd-auto-refine-dot is-on" aria-hidden="true" />}
               </button>
             )}
           </div>

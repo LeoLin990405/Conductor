@@ -2,6 +2,22 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [11.1.0] — 2026-12-21
+
+### Added & Improved
+- **MemFW Interactive Confirmation Card Double-Guarantee** (`worker/knowledge/memory-proposal.mjs`, `worker/orchestrator/chat-routing-helpers.mjs`, `worker/orchestrator/supervisor-chat.mjs`):
+  - Updated `[End-of-Run Full Manifest]` delivery instructions to specify the exact top-level JSON `"memoryProposals": [...]` schema so the Brain emits structured proposals directly.
+  - Added deterministic Markdown fallback extractor `extractMarkdownSuggestedMemoryProposals` wired into `attachTurnMemoryProposals`: whenever `reply.memoryProposals` is omitted yet the reply includes a `## 建议沉淀` / `建议写入 memfw` bullet list, Conductor automatically stages an interactive in-chat `MemoryProposalCard` so the user can select and confirm items with 1 click.
+- **Pair-Level Experience Flywheel & Autonomous Experience-Driven Pairing** (`worker/decision/fugunano-learner.mjs`, `worker/orchestrator/supervisor-chat.mjs`, `worker/orchestrator/super-agent.mjs`):
+  - Added atomic private pair-experience store (`~/.conductor/pair-experience.jsonl`, `0600`) with `makePairKey`, `recordPairExperience`, `loadPairExperience`, `summarizePairExperience`, and `getPairExperienceSnapshot` scoring `(implementAgent × reviewAgent)` cross-vendor pairs using time-decayed Bayesian posterior utility + UCB exploration bonus.
+  - Upgraded `assembleFuguTeam` to rank cross-vendor reviewers via the pair-experience flywheel and wired review worker completions in `supervisor-chat.mjs` to feed outcomes back automatically.
+  - Switched default `confirmBeforeDispatch` to `'off'` (labeled `经验自动`, zero routine pairing confirmation while still gating destructive actions and enforce-mode guards).
+- **Single-Row Composer TUI Polish & Control-Phrase Exemptions** (`editor/src/components/ComposerDock.tsx`, `editor/src/styles.css`, `worker/knowledge/prompt-refiner.mjs`):
+  - Fixed bottom composer toolbar wrapping `● 短句自动优化` onto a second row by enforcing single-row `flex-wrap: nowrap` layout and moving the「短句自动优化」toggle cleanly inside the `⚡` strategy popover (with a subtle status dot on the `✨ 优化` button when active).
+  - Added short Chinese go-ahead control phrases (`可以了，开始做吧`, `开始吧`, `好了`, `搞吧`) to `shouldSuggestAutoRefine` / `shouldAutoRefineShortPrompt`.
+- **Stdout-Only `async_wakeup` Grounding Evidence Fallback** (`worker/orchestrator/chat-routing-helpers.mjs`):
+  - Added `logPath` (`step-*.log`) as a disk fallback in `readBestDiskEvidence` and `buildAsyncWakeupPromptAndFact` when a worker has no `--output-file`, eliminating false grounding `FAIL`s on stdout-only reports.
+
 ## [11.0.0] — 2026-12-21
 
 ### Added

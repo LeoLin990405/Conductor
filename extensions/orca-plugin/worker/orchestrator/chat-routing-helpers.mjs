@@ -1352,9 +1352,9 @@ export function resolveInitialWorkerPillIdentity({ act, stepSpec, meta, roster =
   }
 }
 
-function readBestDiskEvidence(primaryText = '', { outputFilePath = '', digestPath = '' } = {}, maxChars = 8000) {
+function readBestDiskEvidence(primaryText = '', { outputFilePath = '', digestPath = '', logPath = '' } = {}, maxChars = 8000) {
   let best = String(primaryText || '')
-  const candidates = [outputFilePath, digestPath].filter((fp) => typeof fp === 'string' && fp.trim())
+  const candidates = [outputFilePath, digestPath, logPath].filter((fp) => typeof fp === 'string' && fp.trim())
   for (const fp of candidates) {
     try {
       if (!fs.existsSync(fp)) continue
@@ -1445,7 +1445,7 @@ export function buildEndOfRunManifestBlock(thread, { completedJob = null } = {})
     `[End-of-Run Full Manifest — ALL background jobs finished (${workers.length} total: ${doneCount} done, ${failedCount} failed, sumElapsed=${totalElapsedSec}s)]`,
     ...rows,
     `All Changed Files (${uniqueFiles.length}): ${uniqueFiles.length > 0 ? uniqueFiles.slice(0, 40).join(', ') : 'none'}`,
-    'End-of-Run Delivery Instruction: All background workers for this run have finished. Output ONE complete, structured Chinese Markdown delivery ledger via {"action":"reply","content":"..."} covering: (1) 子任务完成矩阵（切片/厂商模型/耗时/状态/分支与合入结果）, (2) 改动文件全清单与核心变更摘要, (3) 验证与门禁结果（命令/退出码/通过与未覆盖项）, (4) 遗留风险与待拍板高危项, (5) 如有高价值跨会话经验则附带统一 memoryProposals 供一次勾选沉淀。'
+    'End-of-Run Delivery Instruction: All background workers for this run have finished. Output ONE complete, structured Chinese Markdown delivery ledger via {"action":"reply","content":"...","memoryProposals":[...]} covering: (1) 子任务完成矩阵（切片/厂商模型/耗时/状态/分支与合入结果）, (2) 改动文件全清单与核心变更摘要, (3) 验证与门禁结果（命令/退出码/通过与未覆盖项）, (4) 遗留风险与待拍板高危项, (5) 如有高价值跨会话经验，必须放到 JSON 顶层字段 "memoryProposals": [{"title":"简短标题","body":"完整事实或坑点","type":"pitfall|decision|preference|fact","tags":["repo"]}] 中，才能在界面弹出实时 memfw 选择确认卡供用户勾选入库（不要只写在 Markdown 正文里）。'
   ].join('\n')
 }
 
@@ -1513,6 +1513,7 @@ export function buildAsyncWakeupPromptAndFact({
     ...(p.failoverNote ? { failoverNote: p.failoverNote } : {}),
     ...(p.outputFilePath ? { outputFile: p.outputFilePath, outputFilePath: p.outputFilePath } : {}),
     ...(p.digestPath ? { digestPath: p.digestPath } : {}),
+    ...(p.logPath ? { logPath: p.logPath } : {}),
     status: effectiveJobStatus,
     exitCode: res?.exitCode ?? (effectiveJobStatus === 'done' ? 0 : 1),
     error: p.error || null,
@@ -1700,11 +1701,12 @@ export function buildGroundingExecutionFacts(
     // so Nemotron verifies against actual saved report evidence instead of a truncated stdout stub.
     const wfOutFile = wf.outputFilePath || wf.outputFile || ''
     const wfDigest = wf.digestPath || ''
-    if (wfOutFile || wfDigest) {
+    const wfLog = wf.logPath || ''
+    if (wfOutFile || wfDigest || wfLog) {
       const wakeupBudget = Math.max(8000, Number(maxOutputTailChars || 2600))
       wf.outputTail = readBestDiskEvidence(
         wf.outputTail || '',
-        { outputFilePath: wfOutFile, digestPath: wfDigest },
+        { outputFilePath: wfOutFile, digestPath: wfDigest, logPath: wfLog },
         wakeupBudget
       )
     }
