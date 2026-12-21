@@ -399,11 +399,17 @@ test('BUG-06: buildAsyncWakeupPromptAndFact & collectGroundingFacts read up to 8
       timeoutMs: 450,
       fetchImpl: (_url, init) =>
         new Promise((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () => {
-            const e = new Error('aborted')
-            e.name = 'AbortError'
-            reject(e)
-          })
+          const keepAlive = setTimeout(() => reject(new Error('mock-fetch-timeout-not-aborted')), 5000)
+          init.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(keepAlive)
+              const e = new Error('aborted')
+              e.name = 'AbortError'
+              reject(e)
+            },
+            { once: true }
+          )
         })
     })
     assert.equal(slowRes.status, 'ERROR')
