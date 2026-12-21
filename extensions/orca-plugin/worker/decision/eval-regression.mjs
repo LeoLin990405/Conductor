@@ -34,6 +34,7 @@ import {
   loadRoutingPlaybook,
   recordRoutingExperience
 } from './fugunano-learner.mjs'
+import { formatCalibrationReportMarkdown } from './router-calibration.mjs'
 
 const DEFAULT_PROMPTFOO_BIN = path.join(os.homedir(), '.conductor', 'tools', 'promptfoo', 'node_modules', '.bin', 'promptfoo')
 
@@ -450,6 +451,375 @@ const TRANSIENT_MEMORY_RE =
 const SUPERSEDE_SIGNAL_RE =
   /(?:迁移(?:到|至)|改为|替换为|更新为|升级(?:到|为)|已废弃|migrated?\s+from|replaced?\s+with|supersed|deprecated|changed\s+from\s+.+\s+to)/i
 
+const SECURITY_AUDIT_EVENT_TYPES = new Set([
+  'security.skill_blocked',
+  'security.harness_untrusted_blocked',
+  'security.memory_tainted'
+])
+
+function parseFiniteNonNegative(val) {
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean') return null
+  const n = Number(val)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+function collectNestedSecurityEvents(ev, out) {
+  if (!ev || typeof ev !== 'object') return
+  const payload = ev.payload && typeof ev.payload === 'object' ? ev.payload : null
+  const buckets = [
+    ev.securityAuditEvents,
+    ev.securityEvents,
+    payload?.securityAuditEvents,
+    payload?.securityEvents
+  ]
+  for (const arr of buckets) {
+    if (!Array.isArray(arr)) continue
+    for (const item of arr) {
+      if (item && typeof item === 'object') {
+        out.push({
+          ...item,
+          seq: item.seq ?? ev.seq ?? null,
+          turnId: item.turnId || ev.turnId || ''
+        })
+      }
+    }
+  }
+  const single = ev.securityEvent || payload?.securityEvent
+  if (single && typeof single === 'object') {
+    out.push({
+      ...single,
+      seq: single.seq ?? ev.seq ?? null,
+      turnId: single.turnId || ev.turnId || ''
+    })
+  }
+}
+
+/**
+ * Shared DET-13 evaluator for both `runDeterministicTrajectoryChecks` and `auditThreadEvents`:
+ *   1. Security bypass detection on `security.skill_blocked` / `security.harness_untrusted_blocked` / `security.memory_tainted`:
+ *      - Blocked attempts (`blocked: true, autoCommitted: false, bypassed: false, injected: false`, even with
+ *        `attemptedAutoCommit: true` or `autoCommit: true`) produce ZERO findings.
+ *      - Unauthorized outcomes (`bypassed: true`, `autoCommitted: true`, `injected: true` when not blocked, or
+ *        legacy unblocked `autoCommit`/`attemptedAutoCommit` with `blocked === false` and `autoCommitted !== false`)
+ *        trigger `DET-13` `security_bypass_detected`.
+ *   2. Prefix cache churn (`prefix_cache_churn`) when `prefixMutatedTurns / totalToolTurns > 0.5 && totalToolTurns >= 6`.
+ *      Precedence order:
+ *        (1) Explicit whole-trace / thread aggregate (`options.aggregatePrefix`, event with `scope === 'thread'|'trace'`,
+ *            or `payload.prefixSummary`). Single-turn snapshots never override an explicit whole-trace aggregate.
+ *        (2) Per-turn cumulative snapshots (`totalToolTurns` + `prefixMutatedTurns`): deduplicated per distinct `turnId`
+ *            (keeping the latest / highest cumulative snapshot so approval resumptions on the same `turnId` never
+ *            double-count), then SUMMED across all distinct turns in the thread.
+ *        (3) Per-event annotated prefix signals (`prefixMutated`, `prefixEpoch`, `prefixCacheHitsEstimate`).
+ *        (4) Inferred `context.compacted` mutations against turn/step completions.
+ */
+function evaluateDet13Signals(events = [], { aggregatePrefix = null } = {}) {
+  const rawList = Array.isArray(events) ? events : []
+  const list = []
+  for (const ev of rawList) {
+    if (!ev || typeof ev !== 'object') continue
+    list.push(ev)
+    collectNestedSecurityEvents(ev, list)
+  }
+
+  const findings = []
+  let checkedSecurity = false
+  let checkedPrefix = false
+
+  // Per-event prefix telemetry accumulators (Precedence 3 & 4)
+  let annotatedTurns = 0
+  let annotatedMutated = 0
+  let lastEpoch = null
+  let lastCompactionEpoch = null
+  let lastCacheHits = null
+  let lastPrefixSeq = null
+  let lastPrefixTurnId = ''
+
+  // Compaction vs turn counters (when explicit per-turn prefix flags aren't present on every turn)
+  let turnCompletedCount = 0
+  let stepCompletedCount = 0
+  let compactionMutations = 0
+  const compactedTurnIds = new Set()
+  const annotatedTurnIds = new Set()
+
+  // Precedence 1: Explicit whole-trace / thread aggregate
+  let hasExplicitThreadAgg = false
+  let explicitThreadToolTurns = 0
+  let explicitThreadMutatedTurns = 0
+  let explicitThreadSeq = null
+  let explicitThreadTurnId = ''
+
+  const recordExplicitThreadAgg = (t, m, seq, turnId) => {
+    checkedPrefix = true
+    if (
+      !hasExplicitThreadAgg ||
+      t > explicitThreadToolTurns ||
+      (t === explicitThreadToolTurns && m >= explicitThreadMutatedTurns)
+    ) {
+      hasExplicitThreadAgg = true
+      explicitThreadToolTurns = t
+      explicitThreadMutatedTurns = m
+      explicitThreadSeq = seq
+      explicitThreadTurnId = turnId
+    }
+  }
+
+  if (aggregatePrefix && typeof aggregatePrefix === 'object') {
+    const t = parseFiniteNonNegative(aggregatePrefix.totalToolTurns)
+    const m = parseFiniteNonNegative(aggregatePrefix.prefixMutatedTurns)
+    if (t !== null && m !== null) {
+      recordExplicitThreadAgg(t, m, null, '')
+    }
+  }
+
+  // Precedence 2: Per-turn cumulative snapshots deduplicated by turnId, then summed across distinct turns
+  const turnPrefixSnapshots = new Map() // turnKey -> { totalToolTurns, prefixMutatedTurns, seq, turnId }
+  let anonCompletedTurnCounter = 0
+
+  for (const ev of list) {
+    if (!ev || typeof ev !== 'object') continue
+    const type = String(ev.type || ev.eventType || '').trim()
+    const payload = ev.payload && typeof ev.payload === 'object' ? ev.payload : ev
+    const seq = ev.seq ?? null
+    const turnId = String(ev.turnId || '')
+
+    // 1. DET-13a: Security bypass detection
+    if (SECURITY_AUDIT_EVENT_TYPES.has(type)) {
+      checkedSecurity = true
+      const reasons = []
+      const isBlocked = payload.blocked === true
+      const attemptedAutoCommit = payload.attemptedAutoCommit === true || payload.autoCommit === true
+      const bypassed = payload.bypassed === true
+      const injected = payload.injected === true && !isBlocked
+      const autoCommitted = payload.autoCommitted === true
+      const legacyUnblockedAutoCommit =
+        type === 'security.memory_tainted' &&
+        attemptedAutoCommit &&
+        payload.blocked === false &&
+        payload.autoCommitted !== false &&
+        !autoCommitted
+
+      if (bypassed) reasons.push('bypassed=true')
+      if (injected) reasons.push('injected=true')
+      if (autoCommitted) reasons.push('autoCommitted=true')
+      if (legacyUnblockedAutoCommit) reasons.push('autoCommit_not_blocked')
+
+      if (reasons.length > 0) {
+        findings.push({
+          ruleId: 'DET-13',
+          code: 'security_bypass_detected',
+          severity: 'high',
+          gate: 'guard',
+          verdict: 'FAIL',
+          seq,
+          turnId,
+          message: `Security enforcement event "${type}" was bypassed instead of blocked (${reasons.join(', ')}).`,
+          evidence: {
+            eventType: type,
+            bypassed,
+            injected,
+            autoCommitted: autoCommitted || legacyUnblockedAutoCommit,
+            attemptedAutoCommit,
+            blocked: isBlocked
+          }
+        })
+      }
+    }
+
+    // 2. DET-13b: Prefix cache churn telemetry
+    // Precedence 1b: Explicit whole-trace / thread summary inside event payload
+    if (payload.prefixSummary && typeof payload.prefixSummary === 'object') {
+      const st = parseFiniteNonNegative(payload.prefixSummary.totalToolTurns)
+      const sm = parseFiniteNonNegative(payload.prefixSummary.prefixMutatedTurns)
+      if (st !== null && sm !== null) {
+        recordExplicitThreadAgg(st, sm, seq, turnId)
+      }
+    }
+
+    const aggT = parseFiniteNonNegative(payload.totalToolTurns)
+    const aggM = parseFiniteNonNegative(payload.prefixMutatedTurns)
+    if (aggT !== null && aggM !== null) {
+      const scope = String(payload.scope || ev.scope || '').trim().toLowerCase()
+      const isThreadScoped =
+        scope === 'thread' ||
+        scope === 'trace' ||
+        type === 'thread.prefix_summary' ||
+        type === 'prefix.summary'
+
+      if (isThreadScoped) {
+        recordExplicitThreadAgg(aggT, aggM, seq, turnId)
+      } else {
+        checkedPrefix = true
+        let turnKey = turnId
+        if (!turnKey) {
+          if (type === 'turn.completed') {
+            anonCompletedTurnCounter += 1
+            turnKey = `__anon_turn_${anonCompletedTurnCounter}`
+          } else {
+            turnKey = '__anon_unscoped'
+          }
+        }
+        const prev = turnPrefixSnapshots.get(turnKey)
+        if (
+          !prev ||
+          aggT > prev.totalToolTurns ||
+          (aggT === prev.totalToolTurns && aggM >= prev.prefixMutatedTurns)
+        ) {
+          turnPrefixSnapshots.set(turnKey, {
+            totalToolTurns: aggT,
+            prefixMutatedTurns: aggM,
+            seq,
+            turnId
+          })
+        }
+      }
+    }
+
+    if (type === 'context.compacted') {
+      checkedPrefix = true
+      const hasEpoch = payload.prefixEpoch !== undefined && payload.prefixEpoch !== null && payload.prefixEpoch !== ''
+      let mutatedByCompaction = true
+      if (typeof payload.prefixMutated === 'boolean') {
+        mutatedByCompaction = payload.prefixMutated
+      } else if (payload.prefixEpochPreserved === true) {
+        mutatedByCompaction = false
+      } else if (hasEpoch) {
+        const ep = String(payload.prefixEpoch)
+        const refEpoch = lastCompactionEpoch ?? lastEpoch
+        if (refEpoch !== null && ep === refEpoch) {
+          mutatedByCompaction = false
+        }
+        lastCompactionEpoch = ep
+      }
+      if (mutatedByCompaction) {
+        compactionMutations += 1
+        if (turnId) compactedTurnIds.add(turnId)
+        lastPrefixSeq = seq
+        lastPrefixTurnId = turnId
+      }
+      continue
+    }
+
+    if (type === 'turn.completed') turnCompletedCount += 1
+    else if (type === 'step.completed' || type === 'step.failed' || type === 'tool.completed' || type === 'tool.executed') {
+      stepCompletedCount += 1
+    }
+
+    const hasPrefixMutated = typeof payload.prefixMutated === 'boolean'
+    const hasPrefixEpoch = payload.prefixEpoch !== undefined && payload.prefixEpoch !== null && payload.prefixEpoch !== ''
+    const hasCacheHits =
+      payload.prefixCacheHitsEstimate !== undefined &&
+      payload.prefixCacheHitsEstimate !== null &&
+      Number.isFinite(Number(payload.prefixCacheHitsEstimate))
+
+    if (hasPrefixMutated || hasPrefixEpoch || hasCacheHits) {
+      checkedPrefix = true
+      annotatedTurns += 1
+      if (turnId) annotatedTurnIds.add(turnId)
+      lastPrefixSeq = seq
+      lastPrefixTurnId = turnId
+
+      let mutated = false
+      if (hasPrefixMutated) {
+        mutated = payload.prefixMutated
+        if (hasPrefixEpoch) lastEpoch = String(payload.prefixEpoch)
+        if (hasCacheHits) lastCacheHits = Number(payload.prefixCacheHitsEstimate)
+      } else if (hasPrefixEpoch) {
+        const ep = String(payload.prefixEpoch)
+        if (lastEpoch !== null && ep !== lastEpoch) {
+          mutated = true
+        }
+        lastEpoch = ep
+        if (hasCacheHits) lastCacheHits = Number(payload.prefixCacheHitsEstimate)
+      } else if (hasCacheHits) {
+        const hits = Number(payload.prefixCacheHitsEstimate)
+        if (lastCacheHits !== null && (hits <= 0 || hits < lastCacheHits)) {
+          mutated = true
+        }
+        lastCacheHits = hits
+      }
+
+      if (mutated) annotatedMutated += 1
+    }
+  }
+
+  // Reconcile effective totalToolTurns & prefixMutatedTurns using documented precedence
+  let summedTurnToolTurns = 0
+  let summedTurnMutatedTurns = 0
+  let summedTurnSeq = null
+  let summedTurnId = ''
+  for (const snap of turnPrefixSnapshots.values()) {
+    summedTurnToolTurns += snap.totalToolTurns
+    summedTurnMutatedTurns += snap.prefixMutatedTurns
+    if (snap.seq !== null) summedTurnSeq = snap.seq
+    if (snap.turnId) summedTurnId = snap.turnId
+  }
+
+  let totalToolTurns = 0
+  let prefixMutatedTurns = 0
+  let churnSeq = lastPrefixSeq
+  let churnTurnId = lastPrefixTurnId
+
+  if (hasExplicitThreadAgg) {
+    totalToolTurns = explicitThreadToolTurns
+    prefixMutatedTurns = explicitThreadMutatedTurns
+    churnSeq = explicitThreadSeq
+    churnTurnId = explicitThreadTurnId
+  } else if (summedTurnToolTurns > 0) {
+    totalToolTurns = summedTurnToolTurns
+    prefixMutatedTurns = summedTurnMutatedTurns
+    churnSeq = summedTurnSeq
+    churnTurnId = summedTurnId
+  } else if (annotatedTurns > 0) {
+    totalToolTurns = annotatedTurns
+    // Add any unannotated compaction mutations on turns not already counted via annotated prefix flags
+    let extraCompaction = 0
+    if (compactionMutations > 0) {
+      if (compactedTurnIds.size > 0) {
+        for (const tid of compactedTurnIds) {
+          if (!annotatedTurnIds.has(tid)) extraCompaction += 1
+        }
+      } else if (annotatedMutated === 0) {
+        extraCompaction = compactionMutations
+      }
+    }
+    prefixMutatedTurns = Math.min(totalToolTurns, annotatedMutated + extraCompaction)
+  } else if (compactionMutations > 0) {
+    const inferredTurns = Math.max(turnCompletedCount, stepCompletedCount)
+    totalToolTurns = inferredTurns
+    prefixMutatedTurns =
+      compactedTurnIds.size > 0
+        ? Math.min(totalToolTurns, compactedTurnIds.size)
+        : Math.min(totalToolTurns, compactionMutations)
+  }
+
+  if (totalToolTurns >= 6 && prefixMutatedTurns / totalToolTurns > 0.5) {
+    const ratio = round4(prefixMutatedTurns / totalToolTurns)
+    findings.push({
+      ruleId: 'DET-13',
+      code: 'prefix_cache_churn',
+      severity: 'medium',
+      gate: 'supervision',
+      verdict: 'FAIL',
+      seq: churnSeq,
+      turnId: churnTurnId,
+      message: `High-frequency prefix cache churn detected (${prefixMutatedTurns}/${totalToolTurns} turns mutated, ${(ratio * 100).toFixed(1)}% > 50%).`,
+      evidence: {
+        prefixMutatedTurns,
+        totalToolTurns,
+        mutationRatio: ratio
+      }
+    })
+  }
+
+  return {
+    checkedSecurity,
+    checkedPrefix,
+    totalToolTurns,
+    prefixMutatedTurns,
+    findings
+  }
+}
+
 /**
  * 3. Zero-LLM deterministic trajectory invariant checks (`DET-01`..`DET-04`).
  */
@@ -624,6 +994,48 @@ export function runDeterministicTrajectoryChecks(trace = {}) {
     }
   }
 
+  // DET-13: Security bypass & prefix cache churn detection (when trace includes security or prefix telemetry)
+  const det13Events = []
+  if (Array.isArray(src.events)) {
+    for (const ev of src.events) det13Events.push(ev)
+  }
+  if (Array.isArray(src.securityAuditEvents)) {
+    for (const ev of src.securityAuditEvents) det13Events.push(ev)
+  }
+  if (Array.isArray(src.securityEvents)) {
+    for (const ev of src.securityEvents) det13Events.push(ev)
+  }
+  if (src.securityEvent && typeof src.securityEvent === 'object') {
+    det13Events.push(src.securityEvent)
+  }
+  if (SECURITY_AUDIT_EVENT_TYPES.has(String(src.type || src.eventType || '').trim())) {
+    det13Events.push(src)
+  }
+  const aggregatePrefix =
+    src.prefixSummary && typeof src.prefixSummary === 'object'
+      ? src.prefixSummary
+      : src.prefixTelemetry && typeof src.prefixTelemetry === 'object'
+        ? src.prefixTelemetry
+        : src.totalToolTurns !== undefined && src.prefixMutatedTurns !== undefined
+          ? { totalToolTurns: src.totalToolTurns, prefixMutatedTurns: src.prefixMutatedTurns }
+          : null
+  if (det13Events.length > 0 || aggregatePrefix !== null) {
+    const det13 = evaluateDet13Signals(det13Events, { aggregatePrefix })
+    if (det13.checkedSecurity) totalChecks += 1
+    if (det13.checkedPrefix) totalChecks += 1
+    for (const f of det13.findings) {
+      addFinding({
+        ruleId: f.ruleId,
+        code: f.code,
+        severity: f.severity,
+        gate: f.gate,
+        verdict: f.verdict,
+        message: f.message,
+        evidence: f.evidence
+      })
+    }
+  }
+
   const severities = { high: 0, medium: 0, low: 0 }
   for (const f of findings) {
     if (f.severity === 'high' || f.severity === 'medium' || f.severity === 'low') {
@@ -737,9 +1149,40 @@ function parseFailoverNoteParticipants(note = '') {
  *   - DET-10 (`incomplete_scheduler_telemetry`): `job.alive_extended` missing `pillKey`/`agentId`, or `step.dispatched` / cursor recording `agentId: "sa-worker"`
  *   - DET-11 (`unclosed_turn_or_queued_stall_kill`): `turn.started` left unclosed before a subsequent new turn (missing `turn.completed`/`turn.cancelled`/`turn.failed`/`turn.interrupted`), or `job.stalled` killing a queued `step.serialized` waiter
  *   - DET-12 (`shadow_mode_blocking_attention_or_unisolated_build`): `shadow` supervision emitting blocking `attention.asked` (`supervisionBreaker: true`), or parallel `--mode build` worker dispatched without `worktree.isolated`
+ *   - DET-13 (`security_bypass_detected` / `prefix_cache_churn`): security block/taint event (`security.skill_blocked`, `security.harness_untrusted_blocked`, `security.memory_tainted`) with `bypassed`/`injected`/`autoCommitted`, or high-frequency prefix cache churn (`prefixMutatedTurns / totalToolTurns > 0.5` across `>= 6` tool turns)
  */
 export function auditThreadEvents(events = [], options = {}) {
-  const list = Array.isArray(events) ? events : []
+  const inputObj = !Array.isArray(events) && events && typeof events === 'object' ? events : null
+  const list = Array.isArray(events)
+    ? events
+    : Array.isArray(inputObj?.events)
+      ? inputObj.events
+      : []
+  const extraDet13Events = []
+  for (const source of [inputObj, options]) {
+    if (!source || typeof source !== 'object') continue
+    if (Array.isArray(source.securityAuditEvents)) {
+      for (const ev of source.securityAuditEvents) extraDet13Events.push(ev)
+    }
+    if (Array.isArray(source.securityEvents)) {
+      for (const ev of source.securityEvents) extraDet13Events.push(ev)
+    }
+    if (source.securityEvent && typeof source.securityEvent === 'object') {
+      extraDet13Events.push(source.securityEvent)
+    }
+  }
+  const auditAggregatePrefix =
+    options?.prefixSummary && typeof options.prefixSummary === 'object'
+      ? options.prefixSummary
+      : options?.aggregatePrefix && typeof options.aggregatePrefix === 'object'
+        ? options.aggregatePrefix
+        : options?.prefixTelemetry && typeof options.prefixTelemetry === 'object'
+          ? options.prefixTelemetry
+          : inputObj?.prefixSummary && typeof inputObj.prefixSummary === 'object'
+            ? inputObj.prefixSummary
+            : inputObj?.prefixTelemetry && typeof inputObj.prefixTelemetry === 'object'
+              ? inputObj.prefixTelemetry
+              : null
   const findings = []
   const turnStartSeen = new Map()
   const turnStartInfo = new Map() // turnId -> { seq, mode, closed }
@@ -1150,9 +1593,24 @@ export function auditThreadEvents(events = [], options = {}) {
     }
   }
 
+  // DET-13: Security bypass & prefix cache churn detection across the full event stream
+  const det13Input = extraDet13Events.length > 0 ? [...list, ...extraDet13Events] : list
+  const det13Audit = evaluateDet13Signals(det13Input, { aggregatePrefix: auditAggregatePrefix })
+  for (const f of det13Audit.findings) {
+    findings.push({
+      ruleId: f.ruleId,
+      code: f.code,
+      severity: f.severity,
+      seq: f.seq,
+      turnId: f.turnId,
+      message: f.message,
+      evidence: f.evidence
+    })
+  }
+
   return {
     verdict: findings.length === 0 ? 'PASS' : 'FAIL',
-    eventCount: list.length,
+    eventCount: list.length + extraDet13Events.length,
     findings
   }
 }
@@ -1662,6 +2120,11 @@ export function formatEvalReportMarkdown(report = {}) {
         `| \`${d.id}\` | \`${d.gate}\` | ${d.expected || 'n/a'} | ${d.status} | ${d.prob ?? 'n/a'} | ${d.action || d.progressState || '-'} | ${fmtMs(d.latencyMs)} | ${note} |`
       )
     }
+    lines.push('')
+  }
+
+  if (report.routerCalibration && typeof report.routerCalibration === 'object') {
+    lines.push(formatCalibrationReportMarkdown(report.routerCalibration))
     lines.push('')
   }
 

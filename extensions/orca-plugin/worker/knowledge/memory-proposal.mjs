@@ -32,6 +32,12 @@ import {
   rollbackHarnessProfile,
   saveHarnessProfile
 } from './harness-profile.mjs'
+import {
+  isUntrustedProvenance,
+  sanitizeFindingsForAudit,
+  sanitizeSecurityAuditEvent,
+  taintCheckMemoryProposal
+} from './security-guard.mjs'
 import { DEFAULT_SKILL_HUB_DIR, learnLocalSkill } from './skill-hub.mjs'
 
 export const PROPOSAL_ALLOWED_TYPES = new Set(['decision', 'pitfall', 'preference', 'fact', 'open-question'])
@@ -39,6 +45,23 @@ export const PROPOSAL_ALLOWED_PRIVACY = new Set(['', 'personal', 'shared', 'publ
 export const PROPOSAL_ALLOWED_DESTINATIONS = new Set(['memfw', 'skill', 'harness'])
 export const STAGED_PROPOSALS_FILENAME = 'memfw-proposals.jsonl'
 const MAX_PROPOSAL_ITEMS = 6
+
+const TAINT_SEVERITY_ORDER = Object.freeze({ none: 0, medium: 1, high: 2, critical: 3 })
+const SAFE_STAGED_ITEM_ID_RE = /^mpi_[a-zA-Z0-9_-]{4,32}$/
+
+function maxTaintSeverity(...severities) {
+  let best = 'none'
+  let bestRank = 0
+  for (const raw of severities) {
+    const norm = String(raw || '').trim().toLowerCase()
+    const rank = TAINT_SEVERITY_ORDER[norm] ?? 0
+    if (rank > bestRank) {
+      best = norm
+      bestRank = rank
+    }
+  }
+  return best
+}
 
 function normalizeDestination(rawDest) {
   const clean = String(rawDest || '').trim().toLowerCase()
@@ -166,10 +189,22 @@ export function extractMarkdownSuggestedMemoryProposals(content = '', { worktree
 /**
  * Normalize raw candidate items from Brain JSON, `sa-mem propose`, or UI click.
  */
-export function normalizeRawMemoryProposals(rawItems = [], { defaultSource = 'agent_propose' } = {}) {
+export function normalizeRawMemoryProposals(
+  rawItems = [],
+  { defaultSource = 'agent_propose', preserveTrustedIds = false } = {}
+) {
   const list = Array.isArray(rawItems) ? rawItems : []
   const out = []
   const seen = new Set()
+  const usedIds = new Set()
+  const allocateServerId = () => {
+    let candidate = `mpi_${crypto.randomBytes(4).toString('hex')}`
+    while (usedIds.has(candidate)) {
+      candidate = `mpi_${crypto.randomBytes(4).toString('hex')}`
+    }
+    usedIds.add(candidate)
+    return candidate
+  }
   for (const item of list) {
     if (!item || typeof item !== 'object') continue
     const title = cleanText(String(item.title || '').replace(/\s+/g, ' '), 120)
@@ -178,19 +213,41 @@ export function normalizeRawMemoryProposals(rawItems = [], { defaultSource = 'ag
     const key = makeProposalKey(title, body)
     if (seen.has(key)) continue
     seen.add(key)
+    const cue = cleanText(item.cue || '', 260)
+    const evidence = cleanText(item.evidence || '', 500)
+    const source = String(item.source || defaultSource).trim().slice(0, 32)
+    const provenance = cleanText(item.provenance || '', 64)
+    const taint = taintCheckMemoryProposal({ title, body, cue, evidence, source, provenance })
+    let resolvedId = null
+    if (preserveTrustedIds && typeof item.id === 'string') {
+      const trimmedId = item.id.trim()
+      if (SAFE_STAGED_ITEM_ID_RE.test(trimmedId) && !usedIds.has(trimmedId)) {
+        usedIds.add(trimmedId)
+        resolvedId = trimmedId
+      }
+    }
+    if (!resolvedId) {
+      resolvedId = allocateServerId()
+    }
     out.push({
-      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 48) : `mpi_${crypto.randomBytes(4).toString('hex')}`,
+      id: resolvedId,
       destination: normalizeDestination(item.destination),
       title,
       body,
       type: normalizeType(item.type),
       privacy: normalizePrivacy(item.privacy),
-      cue: cleanText(item.cue || '', 260),
-      evidence: cleanText(item.evidence || '', 500),
+      cue,
+      evidence,
       skillName: item.skillName ? slugifySkillName(item.skillName) : '',
       domain: cleanText(item.domain || '', 64),
       reason: cleanText(item.reason || '', 220),
-      source: String(item.source || defaultSource).trim().slice(0, 32)
+      source,
+      ...(provenance ? { provenance } : {}),
+      tainted: taint.tainted,
+      taintSeverity: taint.severity,
+      taintReasons: taint.reasons,
+      taintFindings: sanitizeFindingsForAudit(taint.findings),
+      requiresUserConfirm: taint.tainted
     })
     if (out.length >= MAX_PROPOSAL_ITEMS) break
   }
@@ -348,7 +405,9 @@ export async function buildMemoryProposalBundle({
   const normalized = normalizeRawMemoryProposals(rawItems, { defaultSource: source })
   if (normalized.length === 0) return null
 
+  const bundleId = `mp_${crypto.randomBytes(5).toString('hex')}`
   const enrichedItems = []
+  const securityAuditEvents = []
   for (const item of normalized) {
     const isMemfwDest = (item.destination || 'memfw') === 'memfw'
     let similarMemories = []
@@ -421,11 +480,37 @@ export async function buildMemoryProposalBundle({
       }
     }
 
+    const isTainted = Boolean(item.tainted)
+    if (isTainted) {
+      const sanitizedEv = sanitizeSecurityAuditEvent({
+        type: 'security.memory_tainted',
+        timestamp: new Date().toISOString(),
+        phase: 'stage',
+        proposalId: bundleId,
+        itemId: item.id,
+        destination: item.destination || 'memfw',
+        source: item.source || source,
+        verdict: 'TAINTED',
+        taintSeverity: item.taintSeverity || 'high',
+        findings: item.taintFindings || [],
+        blocked: false,
+        attemptedAutoCommit: false,
+        autoCommitted: false,
+        bypassed: false,
+        committed: false
+      })
+      if (sanitizedEv) securityAuditEvents.push(sanitizedEv)
+    }
+
     enrichedItems.push({
       ...item,
       recommendedAction,
       action: recommendedAction === 'supersede' && suggestedTargetId ? 'supersede' : 'add',
-      selected: recommendedAction !== 'skip',
+      selected: isTainted ? false : recommendedAction !== 'skip',
+      tainted: isTainted,
+      taintSeverity: item.taintSeverity || 'none',
+      taintReasons: Array.isArray(item.taintReasons) ? item.taintReasons : [],
+      requiresUserConfirm: isTainted ? true : Boolean(item.requiresUserConfirm),
       suggestedTargetId,
       suggestedTargetTitle,
       similarMemories: similarMemories.slice(0, 2),
@@ -443,12 +528,14 @@ export async function buildMemoryProposalBundle({
   }
 
   return {
-    id: `mp_${crypto.randomBytes(5).toString('hex')}`,
+    id: bundleId,
     status: 'pending',
     source,
     createdAt: Date.now(),
     resolvedAt: null,
     vaultRoot: vaultRoot || null,
+    hasTaintedItems: securityAuditEvents.length > 0,
+    securityAuditEvents,
     items: enrichedItems,
     results: []
   }
@@ -551,7 +638,9 @@ export async function commitMemoryProposal({
   hubDir = DEFAULT_SKILL_HUB_DIR,
   profilesDir = DEFAULT_HARNESS_PROFILES_DIR,
   defaultDomain = '',
-  skillMemfwBin = undefined
+  skillMemfwBin = undefined,
+  autoCommit = false,
+  allowTaintedConfirm = false
 } = {}) {
   if (!proposal || !Array.isArray(proposal.items)) {
     return { ok: false, error: '无效的记忆确认提案' }
@@ -560,22 +649,67 @@ export async function commitMemoryProposal({
   const baseById = new Map(proposal.items.map((it) => [it.id, it]))
   const incoming = Array.isArray(submittedItems) && submittedItems.length > 0 ? submittedItems : proposal.items
   const toCommit = []
+  let skippedCommittedCount = 0
   for (const raw of incoming) {
     if (!raw || raw.selected === false) continue
-    const base = baseById.get(raw.id) || {}
-    const destination = normalizeDestination(raw.destination ?? base.destination ?? 'memfw')
-    const title = cleanText(String(raw.title ?? base.title ?? '').replace(/\s+/g, ' '), 120)
-    const body = cleanText(raw.body ?? base.body ?? '', 6000)
-    const type = normalizeType(raw.type ?? base.type ?? 'decision')
-    const privacy = normalizePrivacy(raw.privacy ?? base.privacy ?? '')
+    const hasTrustedBase = Boolean(raw.id && baseById.has(raw.id))
+    const base = hasTrustedBase ? baseById.get(raw.id) : null
+    // P1-5: Never duplicate writes for items already committed in an earlier partial batch
+    if (hasTrustedBase && base?.committed === true) {
+      skippedCommittedCount += 1
+      continue
+    }
+    const destination = normalizeDestination(raw.destination ?? base?.destination ?? 'memfw')
+    const title = cleanText(String(raw.title ?? base?.title ?? '').replace(/\s+/g, ' '), 120)
+    const body = cleanText(raw.body ?? base?.body ?? '', 6000)
+    const type = normalizeType(raw.type ?? base?.type ?? 'decision')
+    const privacy = normalizePrivacy(raw.privacy ?? base?.privacy ?? '')
     const action = raw.action === 'supersede' ? 'supersede' : 'add'
-    const targetMemoryId = String(raw.targetMemoryId ?? raw.suggestedTargetId ?? base.suggestedTargetId ?? '').trim()
-    const cue = cleanText(raw.cue ?? base.cue ?? title, 260)
-    const evidence = cleanText(raw.evidence ?? base.evidence ?? '', 500)
-    const skillName = slugifySkillName(raw.skillName || base.skillName || title)
-    const domain = cleanText(raw.domain ?? base.domain ?? defaultDomain ?? '', 64)
+    const targetMemoryId = String(raw.targetMemoryId ?? raw.suggestedTargetId ?? base?.suggestedTargetId ?? '').trim()
+    const cue = cleanText(raw.cue ?? base?.cue ?? title, 260)
+    const evidence = cleanText(raw.evidence ?? base?.evidence ?? '', 500)
+    const skillName = slugifySkillName(raw.skillName || base?.skillName || title)
+    const domain = cleanText(raw.domain ?? base?.domain ?? defaultDomain ?? '', 64)
+
+    // P2-1: Preserve trusted staged provenance (never allow client-submitted metadata to
+    // downgrade untrusted/web/external provenance to local). Unknown IDs are explicitly untrusted.
+    const rawSource = String(raw.source || '').trim().slice(0, 32)
+    const rawProvenance = cleanText(raw.provenance || '', 64)
+    let source = 'unknown_staged_id'
+    let provenance = 'unknown_staged_id'
+    if (hasTrustedBase && base) {
+      const baseSource = String(base.source || proposal.source || '').trim().slice(0, 32)
+      const baseProvenance = cleanText(base.provenance || '', 64)
+      const baseUntrusted = isUntrustedProvenance(baseSource, baseProvenance)
+      const rawUntrusted = isUntrustedProvenance(rawSource, rawProvenance)
+      if (baseUntrusted) {
+        source = baseSource
+        provenance = baseProvenance
+      } else if (rawUntrusted) {
+        source = rawSource || baseSource
+        provenance = rawProvenance || baseProvenance
+      } else {
+        source = baseSource
+        provenance = baseProvenance
+      }
+    }
+
+    // P1-1 & P2-1: Derive staged findings/reasons EXCLUSIVELY from trusted staged `base`
+    // (never incorporate client-submitted `raw.taintFindings` or `raw.taintReasons` into audit telemetry).
+    const stagedTainted = Boolean(hasTrustedBase && base?.tainted)
+    const submittedTainted = Boolean(raw.tainted)
+    const stagedTaintFindings =
+      hasTrustedBase && Array.isArray(base?.taintFindings) ? sanitizeFindingsForAudit(base.taintFindings) : []
+    const stagedTaintReasons = hasTrustedBase && Array.isArray(base?.taintReasons) ? base.taintReasons : []
+    const stagedTaintSeverity = hasTrustedBase
+      ? maxTaintSeverity(base?.taintSeverity || 'none', ...stagedTaintFindings.map((f) => f.severity))
+      : 'none'
+    const submittedTaintSeverity = submittedTainted ? maxTaintSeverity(raw.taintSeverity || 'none') : 'none'
+
+    const itemId = hasTrustedBase && base?.id ? String(base.id) : `mpi_untrusted_${toCommit.length + 1}`
     toCommit.push({
-      itemId: String(raw.id || base.id || `mpi_${toCommit.length + 1}`),
+      itemId,
+      hasTrustedBase,
       destination,
       title,
       body,
@@ -586,15 +720,40 @@ export async function commitMemoryProposal({
       cue,
       evidence,
       skillName,
-      domain
+      domain,
+      source,
+      provenance,
+      stagedTainted,
+      submittedTainted,
+      stagedTaintSeverity,
+      submittedTaintSeverity,
+      stagedTaintReasons,
+      stagedTaintFindings
     })
   }
 
   if (toCommit.length === 0) {
+    if (skippedCommittedCount > 0) {
+      return {
+        ok: true,
+        alreadyCommitted: true,
+        writtenCount: 0,
+        supersededCount: 0,
+        failedCount: 0,
+        skippedCommittedCount,
+        blockedTaintedIds: [],
+        requiresSecondConfirm: false,
+        partialCommit: false,
+        results: [],
+        securityAuditEvents: []
+      }
+    }
     return { ok: false, error: '请至少勾选 1 条要确认写入的条目' }
   }
 
   const results = []
+  const securityAuditEvents = []
+  const blockedTaintedIds = []
   let writtenCount = 0
   let supersededCount = 0
   let failedCount = 0
@@ -613,6 +772,93 @@ export async function commitMemoryProposal({
       continue
     }
 
+    const taint = taintCheckMemoryProposal({
+      title: item.title,
+      body: item.body,
+      cue: item.cue,
+      evidence: item.evidence,
+      source: item.source,
+      provenance: item.provenance
+    })
+    const isTainted = Boolean(taint.tainted || item.stagedTainted || item.submittedTainted)
+    // P1-1: Audit findings come EXCLUSIVELY from trusted staged findings + fresh server-side scan
+    const taintFindings = sanitizeFindingsForAudit([
+      ...(Array.isArray(item.stagedTaintFindings) ? item.stagedTaintFindings : []),
+      ...(Array.isArray(taint.findings) ? taint.findings : [])
+    ])
+    // P2-1: Strictly monotonic maximum taint severity across staged, valid submitted, fresh scan, and findings
+    const rawMaxSeverity = maxTaintSeverity(
+      item.stagedTaintSeverity,
+      item.submittedTaintSeverity,
+      taint.severity,
+      ...taintFindings.map((f) => f.severity)
+    )
+    const finalTaintSeverity = isTainted ? (rawMaxSeverity === 'none' ? 'high' : rawMaxSeverity) : 'none'
+    const reasons = isTainted
+      ? taint.reasons.length > 0
+        ? Array.from(new Set([...taint.reasons, ...item.stagedTaintReasons]))
+        : item.stagedTaintReasons.length > 0
+          ? item.stagedTaintReasons
+          : ['tainted_memory_proposal']
+      : []
+
+    // P1-3: Emit `security.memory_tainted` AFTER enforcement/write decision with unambiguous outcome fields
+    const emitTaintedOutcomeAudit = ({ wasBlocked, wasCommitted }) => {
+      if (!isTainted) return null
+      const attemptedAutoCommit = Boolean(autoCommit)
+      const blocked = Boolean(wasBlocked)
+      const committed = Boolean(wasCommitted)
+      const autoCommitted = Boolean(attemptedAutoCommit && committed && !blocked)
+      const bypassed = Boolean(attemptedAutoCommit && committed && !blocked)
+      const auditEvent = sanitizeSecurityAuditEvent({
+        type: 'security.memory_tainted',
+        timestamp: new Date().toISOString(),
+        phase: 'commit',
+        proposalId: proposal.id || '',
+        itemId: item.hasTrustedBase ? item.itemId : '',
+        destination: item.destination,
+        source: item.source || '',
+        verdict: blocked ? 'BLOCK' : 'TAINTED',
+        taintSeverity: finalTaintSeverity,
+        maxSeverity: finalTaintSeverity,
+        findings: taintFindings,
+        attemptedAutoCommit,
+        blocked,
+        autoCommitted,
+        bypassed,
+        committed
+      })
+      if (auditEvent) securityAuditEvents.push(auditEvent)
+      return auditEvent
+    }
+
+    if (isTainted) {
+      const refused = Boolean(autoCommit || allowTaintedConfirm !== true)
+      if (refused) {
+        const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: true, wasCommitted: false })
+        failedCount += 1
+        blockedTaintedIds.push(item.itemId)
+        results.push({
+          itemId: item.itemId,
+          destination: item.destination,
+          ok: false,
+          blocked: true,
+          tainted: true,
+          taintSeverity: finalTaintSeverity,
+          taintReasons: reasons,
+          requiresUserConfirm: true,
+          action: item.action,
+          title: item.title,
+          error: autoCommit
+            ? `已拒绝自动写入疑似污染的记忆提案 (${finalTaintSeverity}): ${reasons.join('; ')}`
+            : `疑似污染的记忆提案需用户显式二次确认 (allowTaintedConfirm=true, ${finalTaintSeverity}): ${reasons.join('; ')}`,
+          errorCode: 'SECURITY_MEMORY_TAINTED',
+          auditEvent
+        })
+        continue
+      }
+    }
+
     // Destination 1: Skill Hub (evidence-backed cue + lesson + evidence)
     if (item.destination === 'skill') {
       const skillRes = await learnLocalSkill({
@@ -629,6 +875,7 @@ export async function commitMemoryProposal({
 
       if (skillRes?.ok) {
         writtenCount += 1
+        const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: false, wasCommitted: true })
         results.push({
           itemId: item.itemId,
           destination: 'skill',
@@ -638,17 +885,22 @@ export async function commitMemoryProposal({
           title: item.title,
           type: item.type,
           savedAt: Date.now(),
-          undoneAt: null
+          undoneAt: null,
+          ...(isTainted ? { tainted: true, taintSeverity: finalTaintSeverity } : {}),
+          ...(auditEvent ? { auditEvent } : {})
         })
       } else {
         failedCount += 1
+        const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: false, wasCommitted: false })
         results.push({
           itemId: item.itemId,
           destination: 'skill',
           ok: false,
           action: 'learned',
           title: item.title,
-          error: skillRes?.error || '沉淀到 Skill Hub 失败（需填写实证 Evidence）'
+          error: skillRes?.error || '沉淀到 Skill Hub 失败（需填写实证 Evidence）',
+          ...(isTainted ? { tainted: true, taintSeverity: finalTaintSeverity } : {}),
+          ...(auditEvent ? { auditEvent } : {})
         })
       }
       continue
@@ -659,13 +911,16 @@ export async function commitMemoryProposal({
       const targetDomain = item.domain || defaultDomain
       if (!targetDomain) {
         failedCount += 1
+        const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: false, wasCommitted: false })
         results.push({
           itemId: item.itemId,
           destination: 'harness',
           ok: false,
           action: 'harness_save',
           title: item.title,
-          error: '缺少目标项目域名，无法写入领域 Harness Profile'
+          error: '缺少目标项目域名，无法写入领域 Harness Profile',
+          ...(isTainted ? { tainted: true, taintSeverity: finalTaintSeverity } : {}),
+          ...(auditEvent ? { auditEvent } : {})
         })
         continue
       }
@@ -683,6 +938,7 @@ export async function commitMemoryProposal({
       })
       if (hpRes?.ok) {
         writtenCount += 1
+        const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: false, wasCommitted: true })
         results.push({
           itemId: item.itemId,
           destination: 'harness',
@@ -695,17 +951,22 @@ export async function commitMemoryProposal({
           title: item.title,
           type: item.type,
           savedAt: Date.now(),
-          undoneAt: null
+          undoneAt: null,
+          ...(isTainted ? { tainted: true, taintSeverity: finalTaintSeverity } : {}),
+          ...(auditEvent ? { auditEvent } : {})
         })
       } else {
         failedCount += 1
+        const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: false, wasCommitted: false })
         results.push({
           itemId: item.itemId,
           destination: 'harness',
           ok: false,
           action: 'harness_save',
           title: item.title,
-          error: hpRes?.error || '写入领域 Harness Profile 失败'
+          error: hpRes?.error || '写入领域 Harness Profile 失败',
+          ...(isTainted ? { tainted: true, taintSeverity: finalTaintSeverity } : {}),
+          ...(auditEvent ? { auditEvent } : {})
         })
       }
       continue
@@ -714,13 +975,16 @@ export async function commitMemoryProposal({
     // Destination 3 (default): memfw long-term vault
     if (!bridge || typeof bridge.add !== 'function') {
       failedCount += 1
+      const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: false, wasCommitted: false })
       results.push({
         itemId: item.itemId,
         destination: 'memfw',
         ok: false,
         action: item.action,
         title: item.title,
-        error: 'memfw 写入桥接不可用'
+        error: 'memfw 写入桥接不可用',
+        ...(isTainted ? { tainted: true, taintSeverity: finalTaintSeverity } : {}),
+        ...(auditEvent ? { auditEvent } : {})
       })
       continue
     }
@@ -756,6 +1020,7 @@ export async function commitMemoryProposal({
     if (res?.ok) {
       writtenCount += 1
       if (effectiveAction === 'supersede') supersededCount += 1
+      const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: false, wasCommitted: true })
       results.push({
         itemId: item.itemId,
         destination: 'memfw',
@@ -767,10 +1032,13 @@ export async function commitMemoryProposal({
         type: item.type,
         privacy: res.privacy || item.privacy || null,
         savedAt: Date.now(),
-        undoneAt: null
+        undoneAt: null,
+        ...(isTainted ? { tainted: true, taintSeverity: finalTaintSeverity } : {}),
+        ...(auditEvent ? { auditEvent } : {})
       })
     } else {
       failedCount += 1
+      const auditEvent = emitTaintedOutcomeAudit({ wasBlocked: false, wasCommitted: false })
       results.push({
         itemId: item.itemId,
         destination: 'memfw',
@@ -779,17 +1047,27 @@ export async function commitMemoryProposal({
         title: item.title,
         error: res?.error || '写入 memfw 失败',
         errorCode: res?.errorCode || null,
-        tombstoned: Boolean(res?.tombstoned)
+        tombstoned: Boolean(res?.tombstoned),
+        ...(isTainted ? { tainted: true, taintSeverity: finalTaintSeverity } : {}),
+        ...(auditEvent ? { auditEvent } : {})
       })
     }
   }
+
+  const requiresSecondConfirm = Boolean(!autoCommit && blockedTaintedIds.length > 0)
+  const partialCommit = Boolean(writtenCount > 0 && blockedTaintedIds.length > 0)
 
   return {
     ok: writtenCount > 0,
     writtenCount,
     supersededCount,
     failedCount,
+    skippedCommittedCount,
+    blockedTaintedIds,
+    requiresSecondConfirm,
+    partialCommit,
     results,
+    securityAuditEvents,
     ...(writtenCount === 0 ? { error: results[0]?.error || '全部条目写入失败' } : {})
   }
 }
@@ -820,6 +1098,27 @@ export function createMemoryProposalHandlers({
   const findTargetMsg = (th, msgId, proposalId) =>
     (msgId ? (th.messages || []).find((m) => m.id === msgId) : null) ||
     (proposalId ? (th.messages || []).find((m) => m.memoryProposal?.id === proposalId) : null)
+
+  // Per-proposal in-flight serialization queue prevents concurrent confirmations from duplicating writes
+  const proposalConfirmLocks = new Map()
+  const withProposalConfirmLock = async (lockKey, fn) => {
+    const prev = proposalConfirmLocks.get(lockKey) || Promise.resolve()
+    let releaseCurrent
+    const current = new Promise((resolve) => {
+      releaseCurrent = resolve
+    })
+    const tail = prev.catch(() => {}).then(() => current)
+    proposalConfirmLocks.set(lockKey, tail)
+    try {
+      await prev.catch(() => {})
+      return await fn()
+    } finally {
+      releaseCurrent()
+      if (proposalConfirmLocks.get(lockKey) === tail) {
+        proposalConfirmLocks.delete(lockKey)
+      }
+    }
+  }
 
   async function attachTurnMemoryProposals({
     thread,
@@ -871,8 +1170,24 @@ export function createMemoryProposalHandlers({
         worktreePath: worktreeInfo?.path || null,
         worktreeName: worktreeInfo?.displayName || '',
         type: 'memory.proposal_staged',
-        payload: { proposalId: bundle.id, source: bundle.source, itemCount: bundle.items.length }
+        payload: {
+          proposalId: bundle.id,
+          source: bundle.source,
+          itemCount: bundle.items.length,
+          hasTaintedItems: Boolean(bundle.hasTaintedItems)
+        }
       })
+      for (const ev of bundle.securityAuditEvents || []) {
+        const sanitized = sanitizeSecurityAuditEvent(ev)
+        if (!sanitized) continue
+        recordThreadEvent(thread.id, {
+          turnId: assistantMsg.id,
+          worktreePath: worktreeInfo?.path || null,
+          worktreeName: worktreeInfo?.displayName || '',
+          type: sanitized.type || 'security.memory_tainted',
+          payload: sanitized
+        })
+      }
       return bundle
     } catch {
       return null
@@ -935,76 +1250,206 @@ export function createMemoryProposalHandlers({
       worktreePath: th.worktreePath || null,
       worktreeName: th.worktreeName || '',
       type: 'memory.proposal_staged',
-      payload: { proposalId: bundle.id, source: bundle.source, itemCount: bundle.items.length }
+      payload: {
+        proposalId: bundle.id,
+        source: bundle.source,
+        itemCount: bundle.items.length,
+        hasTaintedItems: Boolean(bundle.hasTaintedItems)
+      }
     })
+    for (const ev of bundle.securityAuditEvents || []) {
+      const sanitized = sanitizeSecurityAuditEvent(ev)
+      if (!sanitized) continue
+      recordThreadEvent(th.id, {
+        turnId: targetMsg.id,
+        worktreePath: th.worktreePath || null,
+        worktreeName: th.worktreeName || '',
+        type: sanitized.type || 'security.memory_tainted',
+        payload: sanitized
+      })
+    }
     persistAndNotify()
     return { ok: true, proposal: bundle, snapshot: getSnapshot(th.id) }
   }
 
-  async function confirmMemfwProposal({ threadId = null, msgId = null, proposalId = null, items = null } = {}) {
-    const th = findThread(threadId)
-    if (!th) return { ok: false, error: '未找到目标对话线程' }
-    const targetMsg = findTargetMsg(th, msgId, proposalId)
-    if (!targetMsg || !targetMsg.memoryProposal) return { ok: false, error: '未找到待确认的记忆/进化提案' }
-    if (proposalId && targetMsg.memoryProposal.id !== proposalId) {
-      return { ok: false, error: '提案 ID 不匹配，请刷新后重试' }
-    }
-    if (targetMsg.memoryProposal.status === 'committed') {
-      return { ok: true, alreadyCommitted: true, proposal: targetMsg.memoryProposal, snapshot: getSnapshot(th.id) }
-    }
+  async function confirmMemfwProposal({
+    threadId = null,
+    msgId = null,
+    proposalId = null,
+    items = null,
+    allowTaintedConfirm = false
+  } = {}) {
+    const explicitAllowTaintedConfirm = allowTaintedConfirm === true
+    const preThread = findThread(threadId)
+    if (!preThread) return { ok: false, error: '未找到目标对话线程' }
+    const preTargetMsg = findTargetMsg(preThread, msgId, proposalId)
+    if (!preTargetMsg || !preTargetMsg.memoryProposal) return { ok: false, error: '未找到待确认的记忆/进化提案' }
+    const lockKey = `${preThread.id}:${proposalId || preTargetMsg.memoryProposal.id || preTargetMsg.id}`
 
-    const defaultDomain = deriveProjectDomainKey({
-      worktreeName: targetMsg.worktreeName || th.worktreeName || '',
-      worktreePath: targetMsg.worktreePath || th.worktreePath || ''
-    })
-    const commitRes = await commitMemoryProposal({
-      proposal: targetMsg.memoryProposal,
-      submittedItems: items,
-      vaultRoot: memfwVaultRoot,
-      bridge,
-      hubDir: skillHubDir,
-      profilesDir: harnessProfilesDir,
-      defaultDomain
-    })
-    if (!commitRes.ok && (!commitRes.results || commitRes.results.length === 0)) {
-      return { ...commitRes, snapshot: getSnapshot(th.id) }
-    }
+    return withProposalConfirmLock(lockKey, async () => {
+      const th = findThread(threadId)
+      if (!th) return { ok: false, error: '未找到目标对话线程' }
+      const targetMsg = findTargetMsg(th, msgId, proposalId)
+      if (!targetMsg || !targetMsg.memoryProposal) return { ok: false, error: '未找到待确认的记忆/进化提案' }
+      if (proposalId && targetMsg.memoryProposal.id !== proposalId) {
+        return { ok: false, error: '提案 ID 不匹配，请刷新后重试' }
+      }
+      if (targetMsg.memoryProposal.status === 'committed') {
+        return { ok: true, alreadyCommitted: true, proposal: targetMsg.memoryProposal, snapshot: getSnapshot(th.id) }
+      }
 
-    invalidateMemfwHealth?.()
-    const now = Date.now()
-    targetMsg.memoryProposal = {
-      ...targetMsg.memoryProposal,
-      status: commitRes.writtenCount > 0 ? 'committed' : 'pending',
-      resolvedAt: commitRes.writtenCount > 0 ? now : null,
-      results: commitRes.results || []
-    }
-    const firstOk = (commitRes.results || []).find((r) => r.ok)
-    if (firstOk) {
-      targetMsg.savedToMemfw = {
-        id: firstOk.id || null,
-        title: firstOk.title,
-        type: firstOk.type || 'decision',
-        privacy: firstOk.privacy || null,
-        supersededMemoryId: firstOk.supersededMemoryId || null,
-        count: commitRes.writtenCount,
-        savedAt: now
+      const defaultDomain = deriveProjectDomainKey({
+        worktreeName: targetMsg.worktreeName || th.worktreeName || '',
+        worktreePath: targetMsg.worktreePath || th.worktreePath || ''
+      })
+      const commitRes = await commitMemoryProposal({
+        proposal: targetMsg.memoryProposal,
+        submittedItems: items,
+        vaultRoot: memfwVaultRoot,
+        bridge,
+        hubDir: skillHubDir,
+        profilesDir: harnessProfilesDir,
+        defaultDomain,
+        allowTaintedConfirm: explicitAllowTaintedConfirm
+      })
+      for (const ev of commitRes.securityAuditEvents || []) {
+        const sanitized = sanitizeSecurityAuditEvent(ev)
+        if (!sanitized) continue
+        recordThreadEvent(th.id, {
+          turnId: targetMsg.id,
+          worktreePath: th.worktreePath || null,
+          worktreeName: th.worktreeName || '',
+          type: sanitized.type || 'security.memory_tainted',
+          payload: sanitized
+        })
       }
-    }
-    recordThreadEvent(th.id, {
-      turnId: targetMsg.id,
-      worktreePath: th.worktreePath || null,
-      worktreeName: th.worktreeName || '',
-      type: 'memory.proposal_committed',
-      payload: {
-        proposalId: targetMsg.memoryProposal.id,
-        writtenCount: commitRes.writtenCount || 0,
-        supersededCount: commitRes.supersededCount || 0,
-        failedCount: commitRes.failedCount || 0
+      if (commitRes.alreadyCommitted) {
+        return {
+          ...commitRes,
+          partialCommit: Boolean(targetMsg.memoryProposal.partialCommit),
+          requiresSecondConfirm: Boolean(targetMsg.memoryProposal.requiresSecondConfirm),
+          blockedTaintedIds: Array.isArray(targetMsg.memoryProposal.blockedTaintedIds)
+            ? targetMsg.memoryProposal.blockedTaintedIds
+            : [],
+          proposal: targetMsg.memoryProposal,
+          snapshot: getSnapshot(th.id)
+        }
+      }
+      if (!commitRes.ok && (!commitRes.results || commitRes.results.length === 0)) {
+        return { ...commitRes, snapshot: getSnapshot(th.id) }
+      }
+
+      invalidateMemfwHealth?.()
+      const now = Date.now()
+      const newResults = Array.isArray(commitRes.results) ? commitRes.results : []
+      const newResultById = new Map(newResults.map((r) => [r.itemId, r]))
+      const blockedTaintedIds = Array.isArray(commitRes.blockedTaintedIds) ? commitRes.blockedTaintedIds : []
+      const hasBlockedTainted = blockedTaintedIds.length > 0
+      const hasFailedWrites = Number(commitRes.failedCount || 0) > 0
+
+      // Merge previous committed results with latest attempt results so mixed-batch partial commits
+      // accumulate a complete receipt without losing earlier writes.
+      const mergedResultsMap = new Map()
+      for (const prev of targetMsg.memoryProposal.results || []) {
+        if (prev?.ok && prev?.itemId) {
+          mergedResultsMap.set(prev.itemId, prev)
+        }
+      }
+      for (const row of newResults) {
+        if (row?.itemId) {
+          mergedResultsMap.set(row.itemId, row)
+        }
+      }
+      const mergedResults = Array.from(mergedResultsMap.values())
+
+      // Update per-item committed / tainted flags on the proposal (preserving immutable staged provenance & findings)
+      const updatedItems = (targetMsg.memoryProposal.items || []).map((it) => {
+        const row = newResultById.get(it.id)
+        if (!row) return it
+        if (row.ok) {
+          return {
+            ...it,
+            committed: true,
+            committedMemoryId: row.id || null,
+            committedAt: row.savedAt || now,
+            selected: false
+          }
+        }
+        if (row.blocked && row.errorCode === 'SECURITY_MEMORY_TAINTED') {
+          const mergedFindings = sanitizeFindingsForAudit([
+            ...(Array.isArray(it.taintFindings) ? it.taintFindings : []),
+            ...(Array.isArray(row.auditEvent?.findings) ? row.auditEvent.findings : [])
+          ])
+          return {
+            ...it,
+            tainted: true,
+            taintSeverity: maxTaintSeverity(it.taintSeverity || 'none', row.taintSeverity || 'none'),
+            taintReasons:
+              Array.isArray(row.taintReasons) && row.taintReasons.length > 0 ? row.taintReasons : it.taintReasons || [],
+            taintFindings: mergedFindings,
+            requiresUserConfirm: true
+          }
+        }
+        return it
+      })
+
+      const totalCommittedCount = mergedResults.filter((r) => r.ok && !r.undoneAt).length
+      const partialCommit = Boolean(totalCommittedCount > 0 && (hasBlockedTainted || hasFailedWrites))
+      const requiresSecondConfirm = Boolean(hasBlockedTainted)
+      // P1-5 / P1-5c: Keep proposal `pending` whenever any tainted items remain blocked OR any selected write failed
+      const nextStatus =
+        !hasBlockedTainted && !hasFailedWrites && (commitRes.writtenCount > 0 || totalCommittedCount > 0)
+          ? 'committed'
+          : 'pending'
+
+      targetMsg.memoryProposal = {
+        ...targetMsg.memoryProposal,
+        status: nextStatus,
+        resolvedAt: nextStatus === 'committed' ? now : null,
+        partialCommit,
+        requiresSecondConfirm,
+        blockedTaintedIds,
+        hasTaintedItems: Boolean(targetMsg.memoryProposal.hasTaintedItems || updatedItems.some((it) => it.tainted)),
+        items: updatedItems,
+        results: mergedResults
+      }
+      const firstOk = mergedResults.find((r) => r.ok && !r.undoneAt)
+      if (firstOk) {
+        targetMsg.savedToMemfw = {
+          id: firstOk.id || null,
+          title: firstOk.title,
+          type: firstOk.type || 'decision',
+          privacy: firstOk.privacy || null,
+          supersededMemoryId: firstOk.supersededMemoryId || null,
+          count: totalCommittedCount,
+          savedAt: now
+        }
+      }
+      recordThreadEvent(th.id, {
+        turnId: targetMsg.id,
+        worktreePath: th.worktreePath || null,
+        worktreeName: th.worktreeName || '',
+        type: 'memory.proposal_committed',
+        payload: {
+          proposalId: targetMsg.memoryProposal.id,
+          writtenCount: commitRes.writtenCount || 0,
+          supersededCount: commitRes.supersededCount || 0,
+          failedCount: commitRes.failedCount || 0,
+          partialCommit,
+          blockedTaintedCount: blockedTaintedIds.length
+        }
+      })
+      th.updatedAt = now
+      persistAndNotify()
+      return {
+        ...commitRes,
+        partialCommit,
+        requiresSecondConfirm,
+        blockedTaintedIds,
+        proposal: targetMsg.memoryProposal,
+        snapshot: getSnapshot(th.id)
       }
     })
-    th.updatedAt = now
-    persistAndNotify()
-    return { ...commitRes, proposal: targetMsg.memoryProposal, snapshot: getSnapshot(th.id) }
   }
 
   async function dismissMemfwProposal({ threadId = null, msgId = null, proposalId = null } = {}) {

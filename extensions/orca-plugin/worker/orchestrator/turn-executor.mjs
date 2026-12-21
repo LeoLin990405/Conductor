@@ -29,7 +29,8 @@ import {
   buildHarnessProfilePromptBlock,
   decideMemoryRecallPlan,
   queryThreeLayerKnowledge,
-  recordCompactionEvent
+  recordCompactionEvent,
+  sanitizeSecurityAuditEvent
 } from '../knowledge/index.mjs'
 import {
   canIsolateParallelWorktree,
@@ -88,6 +89,11 @@ import {
   readGitCommittedChangedFiles,
   readGitHead
 } from './git-evidence.mjs'
+import {
+  computeMessagesPrefixSha256,
+  createPrefixLedgerState,
+  summarizePrefixLedgerTelemetry
+} from './prefix-ledger.mjs'
 import {
   buildGroundingExecutionFacts,
   detectVerifiedTestPass,
@@ -275,6 +281,87 @@ export function createTurnExecutor({
       let loopMessages = resumeState?.loopMessages || null
       let domainHarnessEffective = null
 
+      // Per-thread Content-Addressed Prefix Ledger (non-enumerable on thread so it persists
+      // across wakeups/turns in-memory without polluting super-threads.json on disk).
+      let prefixLedger = thread._prefixLedger
+      if (!prefixLedger || typeof prefixLedger !== 'object') {
+        prefixLedger = createPrefixLedgerState()
+        Object.defineProperty(thread, '_prefixLedger', {
+          value: prefixLedger,
+          writable: true,
+          enumerable: false,
+          configurable: true
+        })
+      }
+      if (!resumeState) {
+        prefixLedger.frozenIndices = []
+        prefixLedger.lastPrefixLength = 0
+        prefixLedger.prefixSha256 = null
+        prefixLedger.lastTurnPrefixMutated = false
+        prefixLedger.lastTurnPrefixPreserved = true
+      }
+      let turnToolTurns = resumeState?.prefixTurnStats?.turnToolTurns || 0
+      let turnMutatedTurns = resumeState?.prefixTurnStats?.turnMutatedTurns || 0
+      let turnPreservedTurns = resumeState?.prefixTurnStats?.turnPreservedTurns || 0
+      let turnCompactedChars = resumeState?.prefixTurnStats?.turnCompactedChars || 0
+
+      const buildTurnPrefixTelemetry = () => {
+        const snap = summarizePrefixLedgerTelemetry(prefixLedger)
+        const effectiveSha =
+          snap.prefixSha256 || (Array.isArray(loopMessages) ? computeMessagesPrefixSha256(loopMessages) : null)
+        const turnCacheHitEst =
+          turnToolTurns > 0
+            ? Number((turnPreservedTurns / turnToolTurns).toFixed(4))
+            : snap.prefixCacheHitsEstimate
+        return {
+          prefixEpoch: snap.prefixEpoch,
+          prefixCacheHitsEstimate: turnCacheHitEst,
+          prefixMutated: turnMutatedTurns > 0,
+          prefixMutatedTurns: turnMutatedTurns,
+          prefixPreservedTurns: turnPreservedTurns,
+          totalToolTurns: turnToolTurns,
+          compactedChars: turnCompactedChars,
+          totalCompactedChars: snap.totalCompactedChars,
+          prefixSha256: effectiveSha
+        }
+      }
+
+      const compactLoopAndTrackPrefix = () => {
+        const cRes = compactFreehandLoopMessages(loopMessages, {
+          keepRecentResults: 4,
+          strategy: 'epoch_ledger',
+          ledgerState: prefixLedger
+        })
+        if (cRes) {
+          turnToolTurns += 1
+          if (cRes.prefixMutated) turnMutatedTurns += 1
+          else turnPreservedTurns += 1
+          if (cRes.compactedChars > 0) turnCompactedChars += cRes.compactedChars
+          if (cRes.compacted) {
+            recordCompactionEvent(thread, {
+              droppedMessages: cRes.compactedCount || 1,
+              compactedChars: cRes.compactedChars || 0
+            })
+          }
+        }
+        return cRes
+      }
+
+      const forwardSecurityAuditEvents = (events, fallbackType) => {
+        if (!Array.isArray(events) || events.length === 0) return
+        for (const rawEv of events) {
+          const sanitized = sanitizeSecurityAuditEvent(rawEv)
+          if (!sanitized) continue
+          recordThreadEvent(thread.id, {
+            turnId: assistantMsg.id,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            type: sanitized.type || fallbackType,
+            payload: sanitized
+          })
+        }
+      }
+
       if (!loopMessages) {
         const initialMem = readThreadMemoryFile(thread.id, threadsBaseDir)
         let workspaceBrief = ''
@@ -362,6 +449,7 @@ export function createTurnExecutor({
                 t.unref?.()
               })
             ])
+            forwardSecurityAuditEvents(skillRes?.securityAuditEvents, 'security.skill_blocked')
             if (skillRes?.matched?.length > 0 && skillRes?.promptBlock) {
               recalledSkillBlock = String(skillRes.promptBlock).trim().slice(0, 4800)
               assistantMsg.recalledSkills = skillRes.matched.map((s) => ({
@@ -397,6 +485,7 @@ export function createTurnExecutor({
             globalPolicy: saSnap?.policy || {},
             profilesDir: resolvedHarnessProfilesDir
           })
+          forwardSecurityAuditEvents(hp?.securityAuditEvents, 'security.harness_untrusted_blocked')
           if (hp?.matched) {
             domainHarnessEffective = hp.effective || null
             if (hp.promptBlock) {
@@ -492,6 +581,7 @@ export function createTurnExecutor({
             globalPolicy: saSnap?.policy || {},
             profilesDir: resolvedHarnessProfilesDir
           })
+          forwardSecurityAuditEvents(hp?.securityAuditEvents, 'security.harness_untrusted_blocked')
           if (hp?.matched) domainHarnessEffective = hp.effective || null
         } catch {
           // strict fail-open
@@ -513,6 +603,7 @@ export function createTurnExecutor({
         const memNow = readThreadMemoryFile(thread.id, threadsBaseDir)
         const ctxChars = totalCtxChars()
         const elapsedMs = Date.now() - startedAt
+        const prefixTelemetry = buildTurnPrefixTelemetry()
         assistantMsg.meter = {
           engine: 'freehand',
           step,
@@ -524,7 +615,14 @@ export function createTurnExecutor({
           recalledMemories: recalledMemoriesCount,
           bashCalls,
           workerCalls,
-          fleetCalls
+          fleetCalls,
+          prefixEpoch: prefixTelemetry.prefixEpoch,
+          prefixCacheHitsEstimate: prefixTelemetry.prefixCacheHitsEstimate,
+          prefixMutated: prefixTelemetry.prefixMutated,
+          prefixMutatedTurns: prefixTelemetry.prefixMutatedTurns,
+          totalToolTurns: prefixTelemetry.totalToolTurns,
+          compactedChars: prefixTelemetry.compactedChars,
+          prefixSha256: prefixTelemetry.prefixSha256
         }
         return formatMeter({
           step,
@@ -732,8 +830,7 @@ export function createTurnExecutor({
               role: 'user',
               content: `${opResultBlocks.join('\n\n')}\n\n${nextMeter}`
             })
-            const cRes = compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
-            if (cRes?.compacted) recordCompactionEvent(thread, { droppedMessages: cRes.compactedCount || 1 })
+            compactLoopAndTrackPrefix()
             continue
           }
           loopMessages.push({
@@ -776,8 +873,7 @@ export function createTurnExecutor({
             role: 'user',
             content: `[DISPATCH_ERROR] ${errSummary}\n请检查 dispatch_worker / dispatch_fleet 字段并重新输出合法 JSON。\n\n${nextMeter}`
           })
-          const cRes = compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
-          if (cRes?.compacted) recordCompactionEvent(thread, { droppedMessages: cRes.compactedCount || 1 })
+          compactLoopAndTrackPrefix()
           continue
         }
         const bashActions = normalizedDispatches
@@ -1056,7 +1152,8 @@ export function createTurnExecutor({
               workerCalls,
               contentPreview: String(assistantMsg.content || '').slice(0, 300),
               diffStat: String(assistantMsg.diffStat || '').slice(0, 300),
-              ...(assistantMsg.groundingCheck ? { groundingCheck: assistantMsg.groundingCheck } : {})
+              ...(assistantMsg.groundingCheck ? { groundingCheck: assistantMsg.groundingCheck } : {}),
+              ...buildTurnPrefixTelemetry()
             }
           })
           thread.updatedAt = Date.now()
@@ -1138,8 +1235,7 @@ export function createTurnExecutor({
               role: 'user',
               content: `[BASH exit=2 elapsed=0s err=DISPATCHER_POLICY]\n${blocked.reason}\n\n${nextMeter}`
             })
-            const cRes = compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
-            if (cRes?.compacted) recordCompactionEvent(thread, { droppedMessages: cRes.compactedCount || 1 })
+            compactLoopAndTrackPrefix()
             continue
           }
 
@@ -1469,6 +1565,12 @@ export function createTurnExecutor({
                 workerCalls,
                 fleetCalls,
                 formatRetries,
+                prefixTurnStats: {
+                  turnToolTurns,
+                  turnMutatedTurns,
+                  turnPreservedTurns,
+                  turnCompactedChars
+                },
                 bashActions,
                 approvalItems
               })
@@ -2220,8 +2322,7 @@ export function createTurnExecutor({
                   nextMeter
                 ].join('\n\n')
               })
-              const cRes = compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
-            if (cRes?.compacted) recordCompactionEvent(thread, { droppedMessages: cRes.compactedCount || 1 })
+              compactLoopAndTrackPrefix()
               persistAndNotify()
               continue
             }
@@ -2283,7 +2384,12 @@ export function createTurnExecutor({
             loopMessages.push({
               role: 'user',
               content: `[BASH exit=${res.exitCode} elapsed=${Math.round(pill.elapsedMs / 1000)}s${res.error ? ` err=${res.error}` : ''}]\n${res.output || '(no output)'}${loopGuardNote}\n\n${nextMeter}`,
-              _logPath: res.logPath || null
+              _logPath: res.logPath || null,
+              _exitCode: res.exitCode,
+              ...(Array.isArray(pill.changedFiles) && pill.changedFiles.length > 0
+                ? { _changedFilesCount: pill.changedFiles.length }
+                : {}),
+              ...(pill.reviewVerdict ? { _verdict: pill.reviewVerdict } : {})
             })
           } else {
             loopMessages.push({
@@ -2303,13 +2409,20 @@ export function createTurnExecutor({
               const tag = act.label ? ` (${act.label})` : ''
               return `[BASH #${idx + 1}${tag} exit=${res.exitCode} elapsed=${Math.round(pill.elapsedMs / 1000)}s${res.error ? ` err=${res.error}` : ''}]\n${res.output || '(no output)'}`
             })
+            const totalBatchChanged = settled.reduce(
+              (sum, s) => sum + (Array.isArray(s.pill?.changedFiles) ? s.pill.changedFiles.length : 0),
+              0
+            )
+            const batchVerdict = settled.map((s) => s.pill?.reviewVerdict).filter(Boolean).join(',')
             loopMessages.push({
               role: 'user',
               content: `${combinedBlocks.join('\n\n')}${loopGuardNote}\n\n${nextMeter}`,
-              _logPath: settled.map((s) => s.res.logPath).filter(Boolean).join(', ') || null
+              _logPath: settled.map((s) => s.res.logPath).filter(Boolean).join(', ') || null,
+              ...(totalBatchChanged > 0 ? { _changedFilesCount: totalBatchChanged } : {}),
+              ...(batchVerdict ? { _verdict: batchVerdict } : {})
             })
           }
-          compactFreehandLoopMessages(loopMessages, { keepRecentResults: 4 })
+          compactLoopAndTrackPrefix()
           if (stopRepeatedLoop) {
             trippedLoopGuard = true
             break
@@ -2388,7 +2501,8 @@ export function createTurnExecutor({
           contentPreview: String(assistantMsg.content || '').slice(0, 300),
           diffStat: String(assistantMsg.diffStat || '').slice(0, 300),
           budgetReached: true,
-          trippedLoopGuard
+          trippedLoopGuard,
+          ...buildTurnPrefixTelemetry()
         }
       })
       thread.updatedAt = Date.now()

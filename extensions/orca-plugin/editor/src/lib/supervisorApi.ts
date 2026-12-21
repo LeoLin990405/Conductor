@@ -299,8 +299,13 @@ export const supervisorApi = {
   memfwPropose: (params: { threadId: string | null; msgId: string; source?: string }) =>
     callWorker<MutationResponse>(RPC_METHODS.MEMFW_PROPOSE, params, 12000),
 
-  memfwConfirmProposal: (params: { threadId: string | null; msgId: string; proposalId: string; items: any[] }) =>
-    callWorker<MutationResponse>(RPC_METHODS.MEMFW_CONFIRM_PROPOSAL, params, 18000),
+  memfwConfirmProposal: (params: {
+    threadId: string | null
+    msgId: string
+    proposalId: string
+    items: any[]
+    allowTaintedConfirm?: boolean
+  }) => callWorker<MutationResponse>(RPC_METHODS.MEMFW_CONFIRM_PROPOSAL, params, 18000),
 
   memfwDismissProposal: (params: { threadId: string | null; msgId: string; proposalId: string }) =>
     callWorker<MutationResponse>(RPC_METHODS.MEMFW_DISMISS_PROPOSAL, params, 10000),

@@ -333,17 +333,29 @@ export function useDispatchActions({
     }
   }
 
-  const handleConfirmMemfwProposal = async (msgId: string, proposalId: string, items: any[]) => {
+  const handleConfirmMemfwProposal = async (
+    msgId: string,
+    proposalId: string,
+    items: any[],
+    opts?: { allowTaintedConfirm?: boolean }
+  ) => {
     setMemfwBusyMsgId(msgId)
     try {
       const res = await supervisorApi.memfwConfirmProposal({
         threadId: activeThreadId,
         msgId,
         proposalId,
-        items
+        items,
+        ...(opts?.allowTaintedConfirm ? { allowTaintedConfirm: true } : {})
       })
       if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
-      if (res?.ok) {
+      if (res?.partialCommit && res?.requiresSecondConfirm) {
+        const w = Number(res.writtenCount || 0)
+        const b = Array.isArray(res.blockedTaintedIds) ? res.blockedTaintedIds.length : 1
+        toast(`已写入 ${w} 条安全项；仍有 ${b} 条疑似污染项需在卡片内二次确认`)
+      } else if (res?.requiresSecondConfirm) {
+        toast('检测到疑似污染提案，请在卡片内核对风险并完成二次确认')
+      } else if (res?.ok) {
         const w = Number(res.writtenCount || 0)
         const s = Number(res.supersededCount || 0)
         const f = Number(res.failedCount || 0)
@@ -351,8 +363,10 @@ export function useDispatchActions({
       } else {
         toast(res?.error || '写入 memfw 失败')
       }
+      return res
     } catch (err: any) {
       toast(`确认写入 memfw 失败：${err?.message || err}`)
+      return null
     } finally {
       setMemfwBusyMsgId(null)
     }

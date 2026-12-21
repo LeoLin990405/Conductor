@@ -2146,6 +2146,16 @@ html.dark {
   opacity: 0.62;
 }
 
+.fd-mem-item.is-committed {
+  opacity: 0.78;
+  border-color: var(--ok-border, rgba(46, 125, 79, 0.3));
+  background: var(--bg-recessed);
+}
+
+.fd-mem-item.is-tainted {
+  border-color: rgba(192, 68, 56, 0.45);
+}
+
 .fd-mem-item-top {
   display: flex;
   align-items: center;
@@ -2236,6 +2246,90 @@ html.dark {
   color: var(--accent);
   border-color: var(--accent-border);
   background: var(--accent-soft);
+}
+
+.fd-mem-tag.is-danger {
+  gap: 4px;
+  color: var(--danger);
+  border-color: rgba(192, 68, 56, 0.4);
+  background: rgba(192, 68, 56, 0.09);
+}
+
+.fd-mem-tag.is-committed {
+  gap: 4px;
+  color: var(--ok);
+  border-color: rgba(46, 125, 79, 0.34);
+  background: rgba(46, 125, 79, 0.09);
+  flex-shrink: 0;
+}
+
+.fd-mem-partial-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(46, 125, 79, 0.3);
+  background: rgba(46, 125, 79, 0.07);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.fd-mem-taint-warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(192, 68, 56, 0.32);
+  background: rgba(192, 68, 56, 0.07);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.fd-mem-second-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(192, 68, 56, 0.42);
+  background: rgba(192, 68, 56, 0.08);
+}
+
+.fd-mem-second-confirm-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.fd-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(192, 68, 56, 0.55);
+  background: var(--danger);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.fd-btn-danger:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.fd-btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .fd-mem-similar {

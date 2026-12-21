@@ -19,6 +19,14 @@ import {
   isLocalFleetHost,
   stripAnsi
 } from '../runtime/index.mjs'
+import {
+  DEFAULT_PREFIX_EPOCH_SIZE,
+  DEFAULT_PREFIX_KEEP_RECENT,
+  DEFAULT_PREFIX_TRIGGER_CHARS,
+  compactWithPrefixLedger,
+  computeMessagesPrefixSha256,
+  createPrefixLedgerState
+} from './prefix-ledger.mjs'
 import { SUPER_AGENT_ROSTER } from './super-agent.mjs'
 
 export const DEFAULT_FREEHAND_MAX_STEPS = 15
@@ -166,41 +174,99 @@ export function buildFreehandSystemPrompt({
 }
 
 /**
- * Sliding-window hygiene for long Freehand loops: keep the latest N tool
- * outputs verbatim while compacting older intermediate outputs into a 1-line summary
- * pointing to their full scratch log (never touches $SA_MEMORY_FILE or user messages).
+ * Context hygiene for long Freehand loops: defaults to content-addressed epoch
+ * compaction (`strategy: 'epoch_ledger'`) via `compactWithPrefixLedger` so prior
+ * history stays byte-for-byte immutable between epoch freezes (preserving LLM
+ * KV/prompt caches), with explicit `strategy: 'sliding'` fallback.
+ * Never touches `$SA_MEMORY_FILE`, grounding blocks, or user messages.
  */
-export function compactFreehandLoopMessages(loopMessages, { keepRecentResults = 4 } = {}) {
+export function compactFreehandLoopMessages(loopMessages, opts = {}) {
+  const {
+    keepRecentResults = DEFAULT_PREFIX_KEEP_RECENT,
+    strategy = 'epoch_ledger',
+    ledgerState = null,
+    epochSize = DEFAULT_PREFIX_EPOCH_SIZE,
+    triggerChars = DEFAULT_PREFIX_TRIGGER_CHARS
+  } = opts || {}
+
   if (!Array.isArray(loopMessages)) return
-  const toolMsgIndices = []
-  for (let i = 0; i < loopMessages.length; i += 1) {
-    const m = loopMessages[i]
-    if (
-      m?.role === 'user' &&
-      typeof m.content === 'string' &&
-      (m.content.startsWith('[BASH ') || m.content.startsWith('[BOARD ') || m.content.startsWith('[MEMORY '))
-    ) {
-      toolMsgIndices.push(i)
+
+  if (strategy === 'sliding') {
+    const toolMsgIndices = []
+    for (let i = 0; i < loopMessages.length; i += 1) {
+      const m = loopMessages[i]
+      if (
+        m?.role === 'user' &&
+        typeof m.content === 'string' &&
+        (m.content.startsWith('[BASH ') || m.content.startsWith('[BOARD ') || m.content.startsWith('[MEMORY '))
+      ) {
+        toolMsgIndices.push(i)
+      }
+    }
+    const cutoff = toolMsgIndices.length - keepRecentResults
+    if (cutoff <= 0) {
+      return {
+        compacted: false,
+        compactedCount: 0,
+        compactedChars: 0,
+        strategy: 'sliding',
+        epoch: 0,
+        prefixSha256: computeMessagesPrefixSha256(loopMessages),
+        prefixPreserved: true,
+        prefixMutated: false
+      }
+    }
+    let compactedCount = 0
+    let compactedChars = 0
+    for (let k = 0; k < cutoff; k += 1) {
+      const idx = toolMsgIndices[k]
+      const msg = loopMessages[idx]
+      if (msg._compacted) continue
+      const origLen = msg.content.length
+      const firstLine = msg.content.split('\n')[0] || '[BASH]'
+      const logMatch = msg.content.match(/full log saved to ([^\]]+)/)
+      const logHint = msg._logPath || (logMatch ? logMatch[1].trim() : null)
+      msg.content = `${firstLine}\n[compacted earlier tool output (${origLen} chars)${logHint ? `; full log: ${logHint}` : ''}]`
+      msg._compacted = true
+      compactedCount += 1
+      compactedChars += origLen
+    }
+    return {
+      compacted: compactedCount > 0,
+      compactedCount,
+      compactedChars,
+      strategy: 'sliding',
+      epoch: 0,
+      prefixSha256: computeMessagesPrefixSha256(loopMessages),
+      prefixPreserved: compactedCount === 0,
+      prefixMutated: compactedCount > 0
     }
   }
-  const cutoff = toolMsgIndices.length - keepRecentResults
-  if (cutoff <= 0) return { compacted: false, compactedCount: 0, compactedChars: 0 }
-  let compactedCount = 0
-  let compactedChars = 0
-  for (let k = 0; k < cutoff; k += 1) {
-    const idx = toolMsgIndices[k]
-    const msg = loopMessages[idx]
-    if (msg._compacted) continue
-    const origLen = msg.content.length
-    const firstLine = msg.content.split('\n')[0] || '[BASH]'
-    const logMatch = msg.content.match(/full log saved to ([^\]]+)/)
-    const logHint = msg._logPath || (logMatch ? logMatch[1].trim() : null)
-    msg.content = `${firstLine}\n[compacted earlier tool output (${origLen} chars)${logHint ? `; full log: ${logHint}` : ''}]`
-    msg._compacted = true
-    compactedCount += 1
-    compactedChars += origLen
+
+  // Legacy stateless one-shot callers that pass only `{ keepRecentResults }` without
+  // `ledgerState`, `strategy`, `epochSize`, or `triggerChars` expect immediate compaction
+  // beyond `keepRecentResults`, still formatted with structured prefix-ledger anchors.
+  const isLegacyStatelessCall =
+    ledgerState === null &&
+    opts?.strategy === undefined &&
+    opts?.epochSize === undefined &&
+    opts?.triggerChars === undefined
+  const effectiveLedger = ledgerState || createPrefixLedgerState()
+  const res = compactWithPrefixLedger(loopMessages, effectiveLedger, {
+    keepRecentResults,
+    epochSize: isLegacyStatelessCall ? 1 : epochSize,
+    triggerChars
+  })
+  return {
+    compacted: res.compacted,
+    compactedCount: res.compactedCount,
+    compactedChars: res.compactedChars,
+    strategy: 'epoch_ledger',
+    epoch: res.epoch,
+    prefixSha256: res.prefixSha256,
+    prefixPreserved: res.prefixPreserved,
+    prefixMutated: res.prefixMutated
   }
-  return { compacted: compactedCount > 0, compactedCount, compactedChars }
 }
 
 export function formatMeter({

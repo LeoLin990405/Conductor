@@ -148,6 +148,13 @@ export interface MemoryProposalItem {
   recommendedAction?: 'add' | 'supersede' | 'skip' | string
   action?: 'add' | 'supersede' | string
   selected?: boolean
+  tainted?: boolean
+  taintSeverity?: 'none' | 'medium' | 'high' | 'critical' | string
+  taintReasons?: string[]
+  requiresUserConfirm?: boolean
+  committed?: boolean
+  committedMemoryId?: string | null
+  committedAt?: number | null
   suggestedTargetId?: string | null
   suggestedTargetTitle?: string | null
   similarMemories?: MemoryProposalSimilarHit[]
@@ -165,6 +172,10 @@ export interface MemoryProposalResult {
   itemId: string
   destination?: 'memfw' | 'skill' | 'harness' | string
   ok: boolean
+  blocked?: boolean
+  tainted?: boolean
+  taintSeverity?: string
+  requiresUserConfirm?: boolean
   action: 'add' | 'supersede' | string
   id?: string | null
   domain?: string | null
@@ -189,6 +200,10 @@ export interface MemoryProposalPayload {
   createdAt?: number
   resolvedAt?: number | null
   vaultRoot?: string | null
+  hasTaintedItems?: boolean
+  partialCommit?: boolean
+  requiresSecondConfirm?: boolean
+  blockedTaintedIds?: string[]
   items: MemoryProposalItem[]
   results?: MemoryProposalResult[]
 }

@@ -58,7 +58,12 @@ interface MessageBubbleProps {
   onConfirmDispatch: (items: any[], rememberRole: boolean) => void
   onRejectDispatch: (reason: string) => void
   onSaveToMemfw: (msg: ChatMessage) => void
-  onConfirmMemfwProposal: (msgId: string, proposalId: string, items: any[]) => Promise<void>
+  onConfirmMemfwProposal: (
+    msgId: string,
+    proposalId: string,
+    items: any[],
+    opts?: { allowTaintedConfirm?: boolean }
+  ) => Promise<any>
   onDismissMemfwProposal: (msgId: string, proposalId: string) => Promise<void>
   onUndoMemfwItem: (msgId: string, proposalId: string, memoryId: string) => Promise<void>
   onCaptureRegression: (msg: ChatMessage) => void
@@ -324,7 +329,7 @@ export function MessageBubble({
         <MemoryProposalCard
           proposal={msg.memoryProposal}
           busy={memfwBusyMsgId === msg.id}
-          onConfirm={(items) => onConfirmMemfwProposal(msg.id, msg.memoryProposal!.id, items)}
+          onConfirm={(items, opts) => onConfirmMemfwProposal(msg.id, msg.memoryProposal!.id, items, opts)}
           onDismiss={() => onDismissMemfwProposal(msg.id, msg.memoryProposal!.id)}
           onUndoItem={(memoryId) => onUndoMemfwItem(msg.id, msg.memoryProposal!.id, memoryId)}
           onReopen={() => onSaveToMemfw(msg)}

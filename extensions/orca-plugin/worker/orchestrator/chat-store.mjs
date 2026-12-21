@@ -197,6 +197,15 @@ function slimMemoryProposalForTransport(mp) {
               excerpt: String(s?.excerpt || '').slice(0, 140)
             }))
           : [],
+        ...(it.tainted ? { tainted: true } : {}),
+        ...(it.taintSeverity && it.taintSeverity !== 'none' ? { taintSeverity: String(it.taintSeverity) } : {}),
+        ...(Array.isArray(it.taintReasons) && it.taintReasons.length > 0
+          ? { taintReasons: it.taintReasons.slice(0, 4).map((s) => String(s || '').slice(0, 160)) }
+          : {}),
+        ...(it.requiresUserConfirm ? { requiresUserConfirm: true } : {}),
+        ...(it.committed ? { committed: true } : {}),
+        ...(it.committedMemoryId ? { committedMemoryId: String(it.committedMemoryId).slice(0, 64) } : {}),
+        ...(it.committedAt ? { committedAt: it.committedAt } : {}),
         ...(it.memoryGate ? { memoryGate: it.memoryGate } : {})
       }))
     : []
@@ -216,6 +225,10 @@ function slimMemoryProposalForTransport(mp) {
         privacy: r.privacy || null,
         savedAt: r.savedAt || null,
         undoneAt: r.undoneAt || null,
+        ...(r.blocked ? { blocked: true } : {}),
+        ...(r.tainted ? { tainted: true } : {}),
+        ...(r.taintSeverity && r.taintSeverity !== 'none' ? { taintSeverity: String(r.taintSeverity) } : {}),
+        ...(r.requiresUserConfirm ? { requiresUserConfirm: true } : {}),
         ...(r.error ? { error: String(r.error).slice(0, 220) } : {}),
         ...(r.errorCode ? { errorCode: r.errorCode } : {}),
         ...(r.tombstoned ? { tombstoned: true } : {})
@@ -229,6 +242,12 @@ function slimMemoryProposalForTransport(mp) {
     createdAt: mp.createdAt || null,
     resolvedAt: mp.resolvedAt || null,
     vaultRoot: mp.vaultRoot || null,
+    ...(mp.hasTaintedItems ? { hasTaintedItems: true } : {}),
+    ...(mp.partialCommit ? { partialCommit: true } : {}),
+    ...(mp.requiresSecondConfirm ? { requiresSecondConfirm: true } : {}),
+    ...(Array.isArray(mp.blockedTaintedIds) && mp.blockedTaintedIds.length > 0
+      ? { blockedTaintedIds: mp.blockedTaintedIds.slice(0, 6) }
+      : {}),
     items,
     results
   }

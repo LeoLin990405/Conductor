@@ -19,6 +19,7 @@
  */
 
 import { FUGUNANO_ROLE_PRIORS, summarizeComboStats } from './fugunano-learner.mjs'
+import { resolveCalibrationTemperature, scaleConfidenceByTemperature } from './router-calibration.mjs'
 
 export const BUDGET_UTILITY_PRESETS = Object.freeze({
   economy: Object.freeze({ quality: 0.27, cost: 0.47, stability: 0.16, latency: 0.10 }),
@@ -337,6 +338,7 @@ export function routeWithBudgetUtility({
   recentVendors = [],
   recentInfraFailures = null,
   budgetUtility = null,
+  calibrationTemperatures = null,
   forcedEffort = '',
   now = Date.now()
 } = {}) {
@@ -506,7 +508,9 @@ export function routeWithBudgetUtility({
     }
   })
 
-  const ranked = softmaxArms(scored, 0.06).sort((a, b) => b.utility - a.utility || b.probability - a.probability)
+  const ranked = softmaxArms(scored, 0.06).sort(
+    (a, b) => b.utility - a.utility || b.probability - a.probability
+  )
   let chosen = ranked[0]
   const runnerUp = ranked.find((x) => x.agentId !== chosen.agentId) || ranked[1] || null
   const topUtilityMargin = runnerUp ? Math.max(0, chosen.utility - runnerUp.utility) : 0.25
@@ -515,9 +519,18 @@ export function routeWithBudgetUtility({
   const entropy = ranked.reduce((acc, item) => (item.probability > 0 ? acc - item.probability * Math.log(item.probability) : acc), 0)
   const certainty = Math.max(0, Math.min(1, 1 - entropy / Math.log(k)))
   const evidenceBonus = Math.min(0.24, (chosen.verifiedRuns || 0) * 0.07 + (trustedRule?.agentId === chosen.agentId ? 0.18 : 0))
-  const confidence = Number(
-    Math.max(0.2, Math.min(0.98, 0.50 + certainty * 0.28 + topUtilityMargin * 2.4 + evidenceBonus)).toFixed(3)
-  )
+  const rawConfidence = Math.max(0.2, Math.min(0.98, 0.50 + certainty * 0.28 + topUtilityMargin * 2.4 + evidenceBonus))
+  const baselineConfidence = Number(rawConfidence.toFixed(3))
+  const chosenTemperature =
+    calibrationTemperatures && typeof calibrationTemperatures === 'object'
+      ? resolveCalibrationTemperature(calibrationTemperatures, chosen)
+      : 1
+  // Apply ONLY binary logit temperature calibration matching router-calibration.mjs (`p_T = sigmoid(logit(p) / T)`),
+  // without double-scaling arm softmax probabilities. Keep T === 1.0 / null bit-for-bit identical to baseline.
+  const confidence =
+    chosenTemperature !== 1
+      ? Number(scaleConfidenceByTemperature(baselineConfidence, chosenTemperature).toFixed(6))
+      : baselineConfidence
   const lowConfidence = confidence < cfg.confidenceEscalationThreshold
 
   // Pillar 4: Low-confidence automatic escalation on non-trivial work (never waste flagship on trivial low-difficulty chores)

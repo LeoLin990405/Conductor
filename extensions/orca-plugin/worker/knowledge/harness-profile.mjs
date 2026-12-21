@@ -13,6 +13,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import {
+  DEFAULT_TRUSTED_REPO_HARNESSES_PATH,
+  auditRepoHarnessAddendum,
+  sanitizeFindingsForAudit,
+  sanitizeSecurityAuditEvent,
+  scanSkillContent
+} from './security-guard.mjs'
 import { DEFAULT_SKILL_HUB_DIR, loadSkillHubRegistry, readSkillContent } from './skill-hub.mjs'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -443,35 +450,82 @@ function extractActiveFields(profile) {
 /**
  * Load optional repo-declarative `.conductor/harness.json` (inspired by HCP).
  * Enforces strict non-secret allowlist, rejects symlinks and files > 64 KiB,
+ * audits `systemPromptAddendum` against security scanner + repo trust store,
  * and reports any rejected unsafe keys (e.g. `env`, `apiKey`, `token`).
  */
-export function loadRepoDeclarativeHarness(worktreePath) {
+export function loadRepoDeclarativeHarness(
+  worktreePath,
+  { trustStorePath = DEFAULT_TRUSTED_REPO_HARNESSES_PATH, trustAllForTest = false } = {}
+) {
   const root = String(worktreePath || '').trim()
-  if (!root) return { found: false, filePath: '', profile: null, rejectedKeys: [], error: null }
+  if (!root) {
+    return { found: false, filePath: '', profile: null, rejectedKeys: [], addendumAudit: null, error: null }
+  }
   const resolvedRoot = path.resolve(root)
   const filePath = path.join(resolvedRoot, REPO_HARNESS_REL_PATH)
   try {
     if (!fs.existsSync(filePath)) {
-      return { found: false, filePath, profile: null, rejectedKeys: [], error: null }
+      return { found: false, filePath, profile: null, rejectedKeys: [], addendumAudit: null, error: null }
     }
     const lst = fs.lstatSync(filePath)
     if (lst.isSymbolicLink() || !lst.isFile()) {
-      return { found: false, filePath, profile: null, rejectedKeys: [], error: 'symlink_or_non_regular_file' }
+      return {
+        found: false,
+        filePath,
+        profile: null,
+        rejectedKeys: [],
+        addendumAudit: null,
+        error: 'symlink_or_non_regular_file'
+      }
     }
     if (lst.size > MAX_REPO_HARNESS_BYTES) {
-      return { found: false, filePath, profile: null, rejectedKeys: [], error: 'file_too_large' }
+      return {
+        found: false,
+        filePath,
+        profile: null,
+        rejectedKeys: [],
+        addendumAudit: null,
+        error: 'file_too_large'
+      }
     }
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { found: false, filePath, profile: null, rejectedKeys: [], error: 'invalid_json_object' }
+      return {
+        found: false,
+        filePath,
+        profile: null,
+        rejectedKeys: [],
+        addendumAudit: null,
+        error: 'invalid_json_object'
+      }
     }
     const rejectedKeys = Object.keys(parsed).filter((k) => !REPO_HARNESS_ALLOWED_KEYS.has(k))
     const sanitized = {
       version: Number(parsed.version || 1),
       source: 'repo'
     }
+    let addendumAudit = null
     if (typeof parsed.systemPromptAddendum === 'string' && parsed.systemPromptAddendum.trim()) {
-      sanitized.systemPromptAddendum = parsed.systemPromptAddendum.trim().slice(0, MAX_ADDENDUM_CHARS)
+      const rawAddendum = parsed.systemPromptAddendum.trim().slice(0, MAX_ADDENDUM_CHARS)
+      const audit = auditRepoHarnessAddendum(rawAddendum, {
+        repoPath: resolvedRoot,
+        trustStorePath,
+        trustAllForTest
+      })
+      addendumAudit = {
+        allowed: audit.allowed,
+        trusted: audit.trusted,
+        verdict: audit.verdict,
+        sha256: audit.sha256,
+        findings: sanitizeFindingsForAudit(audit.findings),
+        blocked: !audit.allowed,
+        reason: audit.reason,
+        auditEvent: audit.auditEvent ? sanitizeSecurityAuditEvent(audit.auditEvent) : null
+      }
+      // Only expose repo-sourced systemPromptAddendum when it passes security scan AND is trusted.
+      if (audit.allowed && audit.trusted) {
+        sanitized.systemPromptAddendum = rawAddendum
+      }
     }
     const skills = sanitizePinnedSkills(parsed.pinnedSkills)
     if (skills) sanitized.pinnedSkills = skills
@@ -485,13 +539,14 @@ export function loadRepoDeclarativeHarness(worktreePath) {
     if (bu) sanitized.budgetUtility = bu
     const mg = sanitizeMemoryGateOverrides(parsed.memoryGate)
     if (mg) sanitized.memoryGate = mg
-    return { found: true, filePath, profile: sanitized, rejectedKeys, error: null }
+    return { found: true, filePath, profile: sanitized, rejectedKeys, addendumAudit, error: null }
   } catch (err) {
     return {
       found: false,
       filePath,
       profile: null,
       rejectedKeys: [],
+      addendumAudit: null,
       error: err instanceof Error ? err.message : String(err)
     }
   }
@@ -831,7 +886,9 @@ export function buildHarnessProfilePromptBlock({
   worktreePath = '',
   globalPolicy = {},
   profilesDir = DEFAULT_HARNESS_PROFILES_DIR,
-  hubDir = DEFAULT_SKILL_HUB_DIR
+  hubDir = DEFAULT_SKILL_HUB_DIR,
+  trustStorePath = DEFAULT_TRUSTED_REPO_HARNESSES_PATH,
+  trustAllForTest = false
 } = {}) {
   const resolvedDomain = domain
     ? (() => {
@@ -844,21 +901,47 @@ export function buildHarnessProfilePromptBlock({
     : deriveProjectDomainKey({ worktreeName, worktreePath })
 
   if (!resolvedDomain) {
-    return { matched: false, domain: '', profile: null, effective: resolveEffectiveHarness({ globalPolicy }), promptBlock: '' }
+    return {
+      matched: false,
+      domain: '',
+      profile: null,
+      effective: resolveEffectiveHarness({ globalPolicy }),
+      promptBlock: '',
+      addendumAudit: null,
+      securityAuditEvents: []
+    }
   }
 
-  const repoRes = loadRepoDeclarativeHarness(worktreePath)
+  const repoRes = loadRepoDeclarativeHarness(worktreePath, { trustStorePath, trustAllForTest })
   const localProfile = resolvedDomain ? loadHarnessProfile({ domain: resolvedDomain, profilesDir }) : null
+  const securityAuditEvents = []
+  if (repoRes.addendumAudit?.auditEvent) {
+    const sanitizedEv = sanitizeSecurityAuditEvent(repoRes.addendumAudit.auditEvent)
+    if (sanitizedEv) securityAuditEvents.push(sanitizedEv)
+  }
+
   const profile = mergeRepoAndLocalProfiles(repoRes.profile, localProfile)
   const effective = resolveEffectiveHarness({ globalPolicy, profile })
   if (!profile || effective.appliedKeys.length === 0) {
-    return { matched: false, domain: resolvedDomain, profile, effective, promptBlock: '' }
+    return {
+      matched: false,
+      domain: resolvedDomain,
+      profile,
+      effective,
+      promptBlock: '',
+      addendumAudit: repoRes.addendumAudit || null,
+      securityAuditEvents
+    }
   }
 
   const sections = [
     `[Domain Harness Profile: ${resolvedDomain} (v${profile.version || 1}, omitted-is-inherited)]`
   ]
-  if (effective.systemPromptAddendum) {
+  const hasLocalAddendum = Boolean(
+    typeof localProfile?.systemPromptAddendum === 'string' && localProfile.systemPromptAddendum.trim()
+  )
+  const repoAddendumTrusted = Boolean(repoRes.addendumAudit?.allowed && repoRes.addendumAudit?.trusted)
+  if (effective.systemPromptAddendum && (hasLocalAddendum || repoAddendumTrusted)) {
     sections.push(`Domain Rules:\n${effective.systemPromptAddendum}`)
   }
   if (Object.keys(profile.guardOverrides || {}).length > 0) {
@@ -881,6 +964,24 @@ export function buildHarnessProfilePromptBlock({
       if (!meta || meta.enabled === false) continue
       const read = readSkillContent({ skillId: meta.skillId, hubDir, maxChars: MAX_PINNED_SKILL_PREVIEW_CHARS })
       if (read.ok && read.content) {
+        const scan = scanSkillContent(read.content, { skillName: meta.skillId, sourcePath: read.path || '' })
+        if (scan.verdict === 'BLOCK') {
+          const sanitizedEv = sanitizeSecurityAuditEvent({
+            type: 'security.skill_blocked',
+            timestamp: new Date().toISOString(),
+            skillId: meta.skillId,
+            skillName: meta.name,
+            repo: meta.repo || '',
+            verdict: scan.verdict,
+            riskScore: scan.riskScore,
+            findings: scan.findings,
+            blocked: true,
+            bypassed: false,
+            injected: false
+          })
+          if (sanitizedEv) securityAuditEvents.push(sanitizedEv)
+          continue
+        }
         skillBlocks.push(`### Pinned Skill: ${meta.skillId}\n${read.content.trim()}`)
       }
     }
@@ -894,7 +995,9 @@ export function buildHarnessProfilePromptBlock({
     domain: resolvedDomain,
     profile,
     effective,
-    promptBlock: sections.join('\n\n')
+    promptBlock: sections.join('\n\n'),
+    addendumAudit: repoRes.addendumAudit || null,
+    securityAuditEvents
   }
 }
 
@@ -909,7 +1012,9 @@ export function resolveDomainEffectivePolicy({
   worktreeName = '',
   worktreePath = '',
   globalPolicy = {},
-  profilesDir = DEFAULT_HARNESS_PROFILES_DIR
+  profilesDir = DEFAULT_HARNESS_PROFILES_DIR,
+  trustStorePath = DEFAULT_TRUSTED_REPO_HARNESSES_PATH,
+  trustAllForTest = false
 } = {}) {
   const basePolicy = globalPolicy && typeof globalPolicy === 'object' ? globalPolicy : {}
   const resolvedDomain = domain
@@ -928,11 +1033,12 @@ export function resolveDomainEffectivePolicy({
       domain: '',
       profile: null,
       effective: resolveEffectiveHarness({ globalPolicy: basePolicy }),
-      effectivePolicy: basePolicy
+      effectivePolicy: basePolicy,
+      addendumAudit: null
     }
   }
 
-  const repoRes = loadRepoDeclarativeHarness(worktreePath)
+  const repoRes = loadRepoDeclarativeHarness(worktreePath, { trustStorePath, trustAllForTest })
   const localProfile = resolvedDomain ? loadHarnessProfile({ domain: resolvedDomain, profilesDir }) : null
   const profile = mergeRepoAndLocalProfiles(repoRes.profile, localProfile)
   const effective = resolveEffectiveHarness({ globalPolicy: basePolicy, profile })
@@ -942,7 +1048,8 @@ export function resolveDomainEffectivePolicy({
       domain: resolvedDomain,
       profile,
       effective,
-      effectivePolicy: basePolicy
+      effectivePolicy: basePolicy,
+      addendumAudit: repoRes.addendumAudit || null
     }
   }
 
@@ -969,7 +1076,8 @@ export function resolveDomainEffectivePolicy({
     domain: resolvedDomain,
     profile,
     effective,
-    effectivePolicy
+    effectivePolicy,
+    addendumAudit: repoRes.addendumAudit || null
   }
 }
 
@@ -982,7 +1090,9 @@ export function dryRunHarnessResolution({
   worktreeName = '',
   worktreePath = '',
   globalPolicy = {},
-  profilesDir = DEFAULT_HARNESS_PROFILES_DIR
+  profilesDir = DEFAULT_HARNESS_PROFILES_DIR,
+  trustStorePath = DEFAULT_TRUSTED_REPO_HARNESSES_PATH,
+  trustAllForTest = false
 } = {}) {
   const resolvedDomain = domain
     ? (() => {
@@ -994,7 +1104,7 @@ export function dryRunHarnessResolution({
       })()
     : deriveProjectDomainKey({ worktreeName, worktreePath })
 
-  const repoRes = loadRepoDeclarativeHarness(worktreePath)
+  const repoRes = loadRepoDeclarativeHarness(worktreePath, { trustStorePath, trustAllForTest })
   const localProfile = resolvedDomain ? loadHarnessProfile({ domain: resolvedDomain, profilesDir }) : null
   const merged = mergeRepoAndLocalProfiles(repoRes.profile, localProfile)
   const effective = resolveEffectiveHarness({ globalPolicy, profile: merged })
@@ -1017,6 +1127,7 @@ export function dryRunHarnessResolution({
       found: repoRes.found,
       filePath: repoRes.filePath,
       rejectedKeys: repoRes.rejectedKeys,
+      addendumAudit: repoRes.addendumAudit || null,
       error: repoRes.error
     },
     localProfileFound: Boolean(localProfile),

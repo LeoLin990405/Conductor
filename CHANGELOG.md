@@ -2,6 +2,23 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.1.0] — 2026-12-21
+
+### Added
+- **Content-Addressed Prefix Ledger & Epoch Compaction** (`worker/orchestrator/prefix-ledger.mjs`, `worker/orchestrator/freehand-protocol.mjs`, `worker/orchestrator/turn-executor.mjs`):
+  - Replaced per-turn sliding prefix mutation with deterministic SHA-256 **epoch batch compaction** (`epochSize = 6`, `triggerChars = 18000`, `keepRecentResults = 4`) so historical prefix bytes remain 100% immutable between epochs (`prefixPreserved: true`, maximizing upstream Prompt Cache hit rates) while preserving structured verification anchors (`exitCode`, `receiptSha256`, `verdict`, `changedFilesCount`, `logPath`) and Sigma Delayed Memory Gate triggers.
+  - Emits per-turn prefix telemetry (`prefixEpoch`, `prefixCacheHitsEstimate`, `prefixMutatedTurns`, `totalToolTurns`, `prefixSha256`) into `turn.completed` events.
+- **Zero-Dependency Knowledge Security Guard & Tainted Second-Confirmation Workflow** (`worker/knowledge/security-guard.mjs`, `worker/knowledge/skill-hub.mjs`, `worker/knowledge/harness-profile.mjs`, `worker/knowledge/memory-proposal.mjs`, `worker/orchestrator/turn-executor.mjs`, `worker/orchestrator/rpc-registry.mjs`, `editor/src/components/MemoryProposalCard.tsx`):
+  - Added deterministic static scanner `scanSkillContent` (EN/ZH indirect prompt injection, zero-width & Unicode bidi controls including `U+061C` with leading-BOM exception, hidden HTML comment directives, `curl|sh`/`wget|bash`, credential path reads, config tamper), `auditRepoHarnessAddendum` + atomic `0600` repo trust store (`~/.conductor/trusted-repo-harnesses.json`), and `taintCheckMemoryProposal`.
+  - Enforced allowlisted security telemetry (`REGISTERED_SECURITY_FINDING_CODES`, zero raw matched text / secret markers, server-authoritative `mpi_<8hex>` item IDs), monotonic max taint severity preservation, strict `=== true` boolean confirmation, per-proposal concurrency serialization (zero duplicate writes), failed-write retry recovery, and deliberate 2-step UI confirmation in `MemoryProposalCard` for tainted proposals (while strictly refusing `autoCommit: true`).
+- **Router Calibration (ECE / Brier / Temperature Scaling) & L4 `DET-13` Trajectory Audit** (`worker/decision/router-calibration.mjs`, `worker/decision/budget-router.mjs`, `worker/decision/eval-regression.mjs`):
+  - Added `computeRouterCalibration` (global & per-arm binned ECE, Brier score, NLL, drift alerts, 1D temperature grid search over `T ∈ [0.5, 3.0]`) and `formatCalibrationReportMarkdown`.
+  - Wired optional `calibrationTemperatures` into `routeWithBudgetUtility` with exact numerical parity between offline projections and deployed runtime confidence (`scaleConfidenceByTemperature`).
+  - Added `DET-13` deterministic trajectory rules detecting unblocked security bypasses (`security_bypass_detected`, consuming canonical `securityAuditEvents`) and multi-turn prefix cache thrashing (`prefix_cache_churn`, deduplicating cumulative snapshots per `turnId` and summing across distinct turns).
+- **Anti-Entropy Repository Health Audit CLI (`bin/sa-entropy`) & 5-Dimension AND Skill Regression Gate** (`worker/verification/entropy-audit.mjs`, `bin/sa-entropy`):
+  - Added deterministic static ESM scanner `auditRepoEntropy` scoring 4 evidence-backed dimensions (`unreferenced_export`, `oversized_file`, `duplicate_function`, `commented_code_block`) on a `0–100` scale with fail-closed validation (`invalid_target` / `insufficient_coverage` -> nonzero CLI exit) and read-only CLI `bin/sa-entropy`.
+  - Added fail-closed 5-dimension AND `evaluateSkillRegressionGate` (`formatValid` ∧ `securitySafe` ∧ `domainRecallNonRegressing` ∧ `offDomainRecallNonIncreasing` ∧ `withinSizeBudget`).
+
 ## [12.0.0] — 2026-12-21
 
 ### Added — Freehand Pure Dispatcher v2

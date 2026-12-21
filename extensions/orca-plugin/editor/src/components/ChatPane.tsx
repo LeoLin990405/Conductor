@@ -44,7 +44,7 @@ interface ChatPaneProps {
   onConfirmDispatch: (items: any[], rememberRole: boolean) => void
   onRejectDispatch: (reason: string) => void
   onSaveToMemfw: (msg: ChatMessage) => void
-  onConfirmMemfwProposal: (msgId: string, proposalId: string, items: any[]) => Promise<void>
+  onConfirmMemfwProposal: (msgId: string, proposalId: string, items: any[], opts?: { allowTaintedConfirm?: boolean }) => Promise<any>
   onDismissMemfwProposal: (msgId: string, proposalId: string) => Promise<void>
   onUndoMemfwItem: (msgId: string, proposalId: string, memoryId: string) => Promise<void>
   memfwBusyMsgId?: string | null

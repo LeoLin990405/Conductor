@@ -15,6 +15,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import {
+  sanitizeFindingsForAudit,
+  sanitizeSecurityAuditEvent,
+  scanSkillContent
+} from './security-guard.mjs'
+
 const execFileAsync = promisify(execFile)
 
 export const DEFAULT_SKILL_HUB_DIR = path.join(os.homedir(), '.conductor', 'skill-hub')
@@ -670,6 +676,83 @@ function normalizeQueryForMemfwNotes(rawQuery) {
   return segmented.replace(/\s+/g, ' ').trim()
 }
 
+function makeSkillBlockedAuditEvent(skill, scan) {
+  return sanitizeSecurityAuditEvent({
+    type: 'security.skill_blocked',
+    timestamp: new Date().toISOString(),
+    skillId: skill.skillId,
+    skillName: skill.name,
+    repo: skill.repo || '',
+    verdict: scan.verdict,
+    riskScore: scan.riskScore,
+    findings: scan.findings,
+    blocked: true,
+    bypassed: false,
+    injected: false
+  })
+}
+
+function readCandidateSkillTextForScan(skill) {
+  if (skill?.skillPath) {
+    try {
+      const st = fs.lstatSync(skill.skillPath)
+      if (!st.isSymbolicLink() && st.isFile() && st.size <= MAX_COPIED_FILE_BYTES) {
+        return fs.readFileSync(skill.skillPath, 'utf8')
+      }
+    } catch {
+      // fall back to metadata snippet
+    }
+  }
+  return [skill?.description || '', skill?.snippet || ''].filter(Boolean).join('\n')
+}
+
+function auditRecalledSkills(candidates, limit, onSecurityAudit = null) {
+  const maxItems = Math.max(1, Number(limit || 3))
+  const allowed = []
+  const blockedSkills = []
+  const securityAuditEvents = []
+
+  for (const s of candidates) {
+    if (allowed.length >= maxItems) break
+    const text = readCandidateSkillTextForScan(s)
+    const scan = scanSkillContent(text, { skillName: s.skillId || s.name || '', sourcePath: s.skillPath || '' })
+    if (scan.verdict === 'BLOCK') {
+      const auditEvent = makeSkillBlockedAuditEvent(s, scan)
+      const sanitizedFindings = sanitizeFindingsForAudit(scan.findings)
+      blockedSkills.push({
+        skillId: s.skillId,
+        name: s.name,
+        repo: s.repo || '',
+        verdict: scan.verdict,
+        riskScore: scan.riskScore,
+        findings: sanitizedFindings,
+        auditEvent
+      })
+      if (auditEvent) securityAuditEvents.push(auditEvent)
+      try {
+        if (auditEvent) onSecurityAudit?.(auditEvent)
+      } catch {
+        // never break recall on audit callback failure
+      }
+      continue
+    }
+    if (scan.verdict === 'WARN') {
+      allowed.push({
+        ...s,
+        securityWarning: {
+          verdict: scan.verdict,
+          riskScore: scan.riskScore,
+          findings: sanitizeFindingsForAudit(scan.findings)
+        }
+      })
+    } else {
+      allowed.push(s)
+    }
+  }
+
+  return { skills: allowed, blockedSkills, securityAuditEvents }
+}
+
 /**
  * Recall the top distinct skills matching `query` via `memfw notes search`
  * (gracefully falling back to local lexical search only when `memfw` CLI is absent).
@@ -686,6 +769,7 @@ export async function recallSkillHub({
   rerankEndpoint = '',
   rerankModel = '',
   minQueryCoverage = null,
+  onSecurityAudit = null,
   execFileFn = execFileAsync
 } = {}) {
   const t0 = Date.now()
@@ -694,7 +778,17 @@ export async function recallSkillHub({
   const registry = loadSkillHubRegistry(hubDir)
   const totalSkills = Object.keys(registry.skills || {}).length
   if (!cleanQuery || totalSkills === 0) {
-    return { ok: true, query: cleanQuery, engine: 'empty', degraded: false, totalSkills, latencyMs: 0, skills: [] }
+    return {
+      ok: true,
+      query: cleanQuery,
+      engine: 'empty',
+      degraded: false,
+      totalSkills,
+      latencyMs: 0,
+      skills: [],
+      blockedSkills: [],
+      securityAuditEvents: []
+    }
   }
 
   const bin = resolveMemfwBinary(memfwBin)
@@ -753,10 +847,10 @@ export async function recallSkillHub({
             })
           }
         }
-        const skills = Array.from(bySkill.values())
+        const rankedCandidates = Array.from(bySkill.values())
           .sort((a, b) => b._effectiveScore - a._effectiveScore)
-          .slice(0, Math.max(1, Number(limit || 3)))
           .map(({ _effectiveScore, ...rest }) => rest)
+        const audited = auditRecalledSkills(rankedCandidates, limit, onSecurityAudit)
         return {
           ok: true,
           query: cleanQuery,
@@ -767,7 +861,9 @@ export async function recallSkillHub({
           abstained: Boolean(parsed.abstained),
           totalSkills,
           latencyMs: Date.now() - t0,
-          skills
+          skills: audited.skills,
+          blockedSkills: audited.blockedSkills,
+          securityAuditEvents: audited.securityAuditEvents
         }
       }
     } catch {
@@ -775,7 +871,12 @@ export async function recallSkillHub({
     }
   }
 
-  const fallbackSkills = localLexicalRecall(cleanQuery, registry, hubDir, { limit, pack, tag })
+  const rawFallback = localLexicalRecall(cleanQuery, registry, hubDir, {
+    limit: Math.max(Number(limit || 3) * 3, 6),
+    pack,
+    tag
+  })
+  const auditedFallback = auditRecalledSkills(rawFallback, limit, onSecurityAudit)
   return {
     ok: true,
     query: cleanQuery,
@@ -785,7 +886,9 @@ export async function recallSkillHub({
     abstained: false,
     totalSkills,
     latencyMs: Date.now() - t0,
-    skills: fallbackSkills
+    skills: auditedFallback.skills,
+    blockedSkills: auditedFallback.blockedSkills,
+    securityAuditEvents: auditedFallback.securityAuditEvents
   }
 }
 
@@ -929,6 +1032,7 @@ export async function buildSkillHubDispatchContext({
   limit = 2,
   maxCharsPerSkill = 2600,
   requireDomainSignal = true,
+  onSecurityAudit = null,
   execFileFn = execFileAsync
 } = {}) {
   const explicitQuery = String(query || '').trim()
@@ -936,11 +1040,27 @@ export async function buildSkillHubDispatchContext({
   const cleanGoal = String(goal || '').trim()
   const queryText = (explicitQuery || [cleanTitle, cleanGoal].filter(Boolean).join(' ')).slice(0, 320)
   if (!queryText) {
-    return { ok: true, matched: [], promptBlock: '', engine: 'skipped', latencyMs: 0 }
+    return {
+      ok: true,
+      matched: [],
+      promptBlock: '',
+      engine: 'skipped',
+      latencyMs: 0,
+      blockedSkills: [],
+      securityAuditEvents: []
+    }
   }
   const registry = loadSkillHubRegistry(hubDir)
   if (Object.keys(registry.skills || {}).length === 0) {
-    return { ok: true, matched: [], promptBlock: '', engine: 'empty', latencyMs: 0 }
+    return {
+      ok: true,
+      matched: [],
+      promptBlock: '',
+      engine: 'empty',
+      latencyMs: 0,
+      blockedSkills: [],
+      securityAuditEvents: []
+    }
   }
   const hasSlashSkill = EXPLICIT_SKILL_SLASH_RE.test(cleanGoal) || EXPLICIT_SKILL_SLASH_RE.test(queryText)
   const enforceDomain = requireDomainSignal && !explicitQuery && !hasSlashSkill
@@ -948,7 +1068,15 @@ export async function buildSkillHubDispatchContext({
   const domainProbeText = cleanGoal || cleanTitle
   const uiDomainMatched = hasExplicitUiDomainSignal(domainProbeText)
   if (enforceDomain && !uiDomainMatched) {
-    return { ok: true, matched: [], promptBlock: '', engine: 'skipped_off_domain', latencyMs: 0 }
+    return {
+      ok: true,
+      matched: [],
+      promptBlock: '',
+      engine: 'skipped_off_domain',
+      latencyMs: 0,
+      blockedSkills: [],
+      securityAuditEvents: []
+    }
   }
 
   const recalled = await recallSkillHub({
@@ -956,8 +1084,13 @@ export async function buildSkillHubDispatchContext({
     limit,
     hubDir,
     memfwBin,
+    onSecurityAudit,
     execFileFn
   })
+  const blockedSkills = Array.isArray(recalled.blockedSkills) ? [...recalled.blockedSkills] : []
+  const securityAuditEvents = Array.isArray(recalled.securityAuditEvents) ? [...recalled.securityAuditEvents] : []
+  const seenBlockedIds = new Set(blockedSkills.map((b) => b.skillId))
+
   const rawPicked = (recalled.skills || []).slice(0, limit)
   const picked = enforceDomain && !uiDomainMatched ? rawPicked.filter((s) => !isFrontendUiSkill(s)) : rawPicked
   if (picked.length === 0) {
@@ -966,17 +1099,61 @@ export async function buildSkillHubDispatchContext({
       matched: [],
       promptBlock: '',
       engine: recalled.engine,
-      latencyMs: recalled.latencyMs
+      latencyMs: recalled.latencyMs,
+      blockedSkills,
+      securityAuditEvents
     }
   }
 
   const sections = []
+  const allowedMatched = []
   for (const s of picked) {
     const loaded = readSkillContent({ skillId: s.skillId, hubDir, maxChars: maxCharsPerSkill })
+    const rawContent = loaded.ok ? loaded.content : (s.description || '')
+    const scan = scanSkillContent(rawContent, { skillName: s.skillId, sourcePath: s.skillPath || '' })
+    if (scan.verdict === 'BLOCK') {
+      if (!seenBlockedIds.has(s.skillId)) {
+        seenBlockedIds.add(s.skillId)
+        const auditEvent = makeSkillBlockedAuditEvent(s, scan)
+        blockedSkills.push({
+          skillId: s.skillId,
+          name: s.name,
+          repo: s.repo || '',
+          verdict: scan.verdict,
+          riskScore: scan.riskScore,
+          findings: sanitizeFindingsForAudit(scan.findings),
+          auditEvent
+        })
+        if (auditEvent) securityAuditEvents.push(auditEvent)
+        try {
+          if (auditEvent) onSecurityAudit?.(auditEvent)
+        } catch {
+          // never fail dispatch context on audit callback error
+        }
+      }
+      continue
+    }
+
+    const securityWarning =
+      scan.verdict === 'WARN'
+        ? { verdict: scan.verdict, riskScore: scan.riskScore, findings: sanitizeFindingsForAudit(scan.findings) }
+        : s.securityWarning || null
+
     const body = loaded.ok ? parseSkillFrontmatter(loaded.content).body.trim() : s.description
+    allowedMatched.push({
+      skillId: s.skillId,
+      name: s.name,
+      repo: s.repo,
+      score: s.score,
+      skillPath: s.skillPath,
+      ...(securityWarning ? { securityWarning } : {})
+    })
     sections.push(
       [
         `### Skill: ${s.skillId} (${s.repo})`,
+        securityWarning
+          ? `- [SECURITY_WARNING] riskScore=${securityWarning.riskScore} (${(securityWarning.findings || []).map((f) => f.code).join(', ')})`
+          : null,
         `- Source SKILL.md (read full file if needed): ${s.skillPath}`,
         s.extraFiles?.length ? `- Companion references: ${s.extraFiles.join(', ')}` : null,
         '',
@@ -987,23 +1164,19 @@ export async function buildSkillHubDispatchContext({
     )
   }
 
-  const promptBlock = [
-    '[Skill Hub 按需召回规范 — 来自 memfw 检索引擎，仅本轮生效]',
-    ...sections
-  ].join('\n\n')
+  const promptBlock =
+    sections.length > 0
+      ? ['[Skill Hub 按需召回规范 — 来自 memfw 检索引擎，仅本轮生效]', ...sections].join('\n\n')
+      : ''
 
   return {
     ok: true,
     engine: recalled.engine,
     latencyMs: recalled.latencyMs,
-    matched: picked.map((s) => ({
-      skillId: s.skillId,
-      name: s.name,
-      repo: s.repo,
-      score: s.score,
-      skillPath: s.skillPath
-    })),
-    promptBlock
+    matched: allowedMatched,
+    promptBlock,
+    blockedSkills,
+    securityAuditEvents
   }
 }
 

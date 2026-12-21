@@ -9,7 +9,7 @@
 [**English**](README.md) · **简体中文**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.0.0"><img src="https://img.shields.io/badge/release-v12.0.0-2563EB?style=flat-square" alt="v12.0.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.1.0"><img src="https://img.shields.io/badge/release-v12.1.0-2563EB?style=flat-square" alt="v12.1.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -72,7 +72,7 @@
 
 ---
 
-## 核心能力（`v10.3` → `v12.0`）
+## 核心能力（`v10.3` → `v12.1`）
 
 ### 1. 四层独立验证工程（`v10.3` → `v11.0`）
 通过 [`worker/verification/`](extensions/orca-plugin/worker/verification) 与可执行 CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify) 彻底解耦“实现者”与“验证者”，输出带 `receiptSha256` 的防篡改回执：
@@ -172,11 +172,12 @@ chmod 600 ~/.conductor/fleet.json
 
 ## 变更记录与许可证
 
+- **上下文缓存前缀账本、安全防线、路由校准与反熵治理（`v12.1`）**：新增 SHA-256 批次冻结前缀账本（`prefix-ledger.mjs`）、零依赖 Skill/Repo Harness/记忆投毒防线（`security-guard.mjs` + 白名单脱敏遥测 + 串行化污点二次确认）、ECE/Brier 路由校准与 `DET-13` 轨迹审计（`router-calibration.mjs`），以及 fail-closed 仓库反熵扫描 CLI `bin/sa-entropy` 与 5 维 AND 技能回归门禁（`entropy-audit.mjs`）。
 - **Freehand Pure Dispatcher v2 与全栈模块化架构（`v12.0`）**：主管大脑升级为 6 个结构化纯调度原语（`dispatch_worker` / `dispatch_fleet` / 进程内零 Shell `board` & `memory` / `ask` / `reply`）；在严格五域 DAG 与行数守卫下彻底拆解 6 个后端巨石与 5 个前端巨石；引入 86/86 强类型 `supervisorApi.ts` 与全 4 插件统一 `PluginErrorBoundary.tsx`；新增 `scripts/check-shared-modules.mjs` 并根治 `DET-06` 重复事件与 `DET-07` 跨域 UI 技能误召回。
 - **自定义编辑器响应加固与面板消息合并（`v11.1.1`）**：新增 `createDeltaCoalescer`（`140ms`/`220ms`）与 `createPanelPostCoalescer`（通道 + `50ms` 全局 delta 节拍），在 `App.tsx` 引入 `requestAnimationFrame` 合批与 `docSession.dispose()` 清理，并用 `WorkbenchErrorBoundary` 兜底渲染异常，彻底消除 `orca.panels.post` 限流丢包与 iframe 卡死。
 - **配对级经验闭环自迭代、MemFW 确认卡双保险与单行底栏收口（`v11.1`）**：新增 `~/.conductor/pair-experience.jsonl` 跨厂 `(implement × review)` 贝叶斯+UCB 配对自迭代飞轮并接入 `assembleFuguTeam`，默认策略收敛为 `经验自动`（免常规配对确认、仍拦高危破坏动作）；补齐终局 `memoryProposals` JSON 契约与 Markdown「建议沉淀」兜底解析器确保必弹交互式 `MemoryProposalCard`；收口输入框底栏严格单行不折行（「短句自动优化」收纳进策略菜单）；并为无 `--output-file` 的 `async_wakeup` 补齐 `logPath` grounding 证据。
 - **滑动保活看门狗与 `zcode` 实时流式协议（`v10.8`）**：为 `zcode`（`glm-53`）启用 `--output-format stream-json`（`zcode-stream-json` 解析 + 缺失终态 `result` 拦截）；在 `cli-runner.mjs` 新增 POSIX 进程树 CPU 感知 `idleTimer`（`parsePsCpuSeconds`、`probeChildProcessTreeCpu`），沉默但在持续消耗 CPU 的子进程自动延期、零 CPU 真卡死立即终止；并在 `bin/sa-worker` 开启进展驱动的滑动 `timeoutMs` 延期（最高 7,200s 硬上限），消除 1800s 静默误杀。
 - **子 Agent 稳定性加固、故障切换纪律与遥测审计（`v10.7`）**：修复 P0-1..P0-4（`mcode` `minimax/` 模型名规范化、失败/切流/耗尽即时失效 `session-sticky` 与显式提示保护、`routing-policy.json` 持久化 `disabledVendors` + 逗号分隔 `--exclude-vendor` + 跨进程共享额度冷却 `~/.conductor/vendor-cooldowns.json`、`grok` 只读 `plan` 模式与 `PermissionCancelled` 识别、`pi`/`omp` `--mode json` 实时流式 JSONL 与 `zcode` stderr 噪声保活过滤）、P1-1..P1-3（补齐 `job.alive_extended` / `worker.failover` / `scheduler-cursor.json` 真实字段、实时注入 `[Active Background Jobs]` 到主管上下文、无事实声明回合 `judge.grounding` 返回 `SKIPPED` 与 6,000 字符头尾摘录预算）及 `DET-09`/`DET-10` 轨迹审计规则。
 - **统一五域后端架构（`v10.6`）**：全部后端模块整合为对称的 5 个领域桶（`runtime` / `decision` / `knowledge` / `verification` / `orchestrator`）与顶层门面 [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs)，合并调度器 [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs)，消除跨桶直连与循环依赖，并由 [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs) 永久守护。
-- 完整版本演进（`v6.0.0` → `v12.0.0`）：[CHANGELOG.md](CHANGELOG.md)
+- 完整版本演进（`v6.0.0` → `v12.1.0`）：[CHANGELOG.md](CHANGELOG.md)
 - 许可证：[LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

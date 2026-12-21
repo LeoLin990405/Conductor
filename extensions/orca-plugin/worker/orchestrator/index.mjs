@@ -8,6 +8,7 @@
  *   - `./chat-routing-helpers.mjs`: Batch dispatch evaluation, overrides & Hidden Cross-Worker Handoff Summary
  *   - `./freehand-slash.mjs`: Freehand `/slash` command discovery & preflight
  *   - `./freehand-runtime.mjs`: Freehand loop runtime, compaction, process-group liveness & bash classifier
+ *   - `./prefix-ledger.mjs`: Content-addressed prefix ledger & epoch compaction for LLM prompt-cache stability
  *   - `./roster-quota.mjs`: Multi-vendor roster, CodexBar quota clamping & routing policy load/save
  *   - `./worktree-briefs.mjs`: Worktree discovery, project matching & async project brief generation/caching
  *   - `./super-agent.mjs`: Mission planning & Super-Agent DAG manager
@@ -23,6 +24,7 @@ export * from './chat-store.mjs'
 export * from './chat-routing-helpers.mjs'
 export * from './freehand-slash.mjs'
 export * from './freehand-runtime.mjs'
+export * from './prefix-ledger.mjs'
 export * from './roster-quota.mjs'
 export * from './worktree-briefs.mjs'
 export * from './super-agent.mjs'

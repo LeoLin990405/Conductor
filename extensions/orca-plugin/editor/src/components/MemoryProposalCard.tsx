@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   BookmarkCheck,
@@ -6,6 +6,7 @@ import {
   Check,
   GitCompareArrows,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
   Trash2,
   X
@@ -72,7 +73,7 @@ function buildInitialDrafts(items: MemoryProposalItem[], defaultDomain = ''): Re
     map[it.id] = {
       id: it.id,
       destination,
-      selected: it.selected !== false,
+      selected: it.committed ? false : it.selected !== false,
       title: it.title || '',
       body: it.body || '',
       type: it.type || 'decision',
@@ -87,6 +88,46 @@ function buildInitialDrafts(items: MemoryProposalItem[], defaultDomain = ''): Re
   return map
 }
 
+function buildReviewDigest(proposalId: string, selectedDrafts: EditableDraft[]): string {
+  const normalized = selectedDrafts
+    .map((d) => ({
+      id: d.id,
+      destination: d.destination,
+      title: d.title,
+      body: d.body,
+      type: d.type,
+      privacy: d.privacy,
+      cue: d.cue,
+      evidence: d.evidence,
+      domain: d.domain,
+      action: d.action,
+      targetMemoryId: d.targetMemoryId
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id))
+  return `${proposalId}::${JSON.stringify(normalized)}`
+}
+
+const TAINT_SEVERITY_RANK: Record<string, number> = {
+  none: 0,
+  medium: 1,
+  high: 2,
+  critical: 3
+}
+
+function highestSeverityLabel(severities: Array<string | undefined>): string {
+  let best = 'high'
+  let bestRank = 0
+  for (const raw of severities) {
+    const norm = String(raw || '').trim().toLowerCase()
+    const rank = TAINT_SEVERITY_RANK[norm] ?? 0
+    if (rank > bestRank) {
+      best = norm
+      bestRank = rank
+    }
+  }
+  return best.toUpperCase()
+}
+
 export function MemoryProposalCard({
   proposal,
   busy = false,
@@ -97,7 +138,7 @@ export function MemoryProposalCard({
 }: {
   proposal: MemoryProposalPayload
   busy?: boolean
-  onConfirm: (items: EditableDraft[]) => void
+  onConfirm: (items: EditableDraft[], opts?: { allowTaintedConfirm?: boolean }) => void | Promise<any>
   onDismiss: () => void
   onUndoItem?: (memoryId: string) => void
   onReopen?: () => void
@@ -107,20 +148,90 @@ export function MemoryProposalCard({
   )
   const [confirmUndoId, setConfirmUndoId] = useState<string | null>(null)
   const [undoingId, setUndoingId] = useState<string | null>(null)
+  const [armedTaintedDigest, setArmedTaintedDigest] = useState<string | null>(null)
 
   useEffect(() => {
     setDrafts(buildInitialDrafts(proposal.items || [], proposal.defaultDomain || ''))
     setConfirmUndoId(null)
+    setArmedTaintedDigest(null)
   }, [proposal.id])
 
   const items = proposal.items || []
+
+  const committedResultByItem = useMemo(() => {
+    const map = new Map<string, { id?: string | null; destination?: string }>()
+    for (const r of proposal.results || []) {
+      if (r.ok && r.itemId) map.set(r.itemId, { id: r.id, destination: r.destination })
+    }
+    return map
+  }, [proposal.results])
+
+  const committedItemIds = useMemo(() => {
+    const set = new Set<string>()
+    for (const it of items) {
+      if (it.committed || committedResultByItem.has(it.id)) {
+        set.add(it.id)
+      }
+    }
+    return set
+  }, [items, committedResultByItem])
+
+  // Keep already-committed items deselected after a partial-batch commit without clobbering edits on pending items
+  useEffect(() => {
+    if (committedItemIds.size === 0) return
+    setDrafts((prev) => {
+      let changed = false
+      const next: Record<string, EditableDraft> = { ...prev }
+      for (const id of committedItemIds) {
+        if (next[id]?.selected) {
+          next[id] = { ...next[id], selected: false }
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [committedItemIds])
+
+  const blockedResultByItem = useMemo(() => {
+    const map = new Map<string, { severity?: string; error?: string | null }>()
+    for (const r of proposal.results || []) {
+      if (!r.ok && (r.blocked || r.errorCode === 'SECURITY_MEMORY_TAINTED' || r.tainted)) {
+        map.set(r.itemId, { severity: r.taintSeverity, error: r.error })
+      }
+    }
+    return map
+  }, [proposal.results])
+
+  const blockedIdsSet = useMemo(() => new Set(proposal.blockedTaintedIds || []), [proposal.blockedTaintedIds])
+
+  const isItemTainted = (it: MemoryProposalItem) =>
+    Boolean(it.tainted || blockedIdsSet.has(it.id) || blockedResultByItem.has(it.id))
+
   const draftList = items.map((it) => drafts[it.id]).filter(Boolean)
-  const selectedDrafts = draftList.filter((d) => d.selected)
+  const pendingItems = items.filter((it) => !committedItemIds.has(it.id))
+  const uncommittedDrafts = draftList.filter((d) => !committedItemIds.has(d.id))
+  const selectedDrafts = uncommittedDrafts.filter((d) => d.selected)
   const selectedCount = selectedDrafts.length
-  const allSelected = items.length > 0 && selectedCount === items.length
+  const committedCount = committedItemIds.size
+  const allSelected = pendingItems.length > 0 && selectedCount === pendingItems.length
   const hasNonMemfw = selectedDrafts.some((d) => d.destination !== 'memfw')
 
+  const itemById = useMemo(() => new Map(items.map((it) => [it.id, it])), [items])
+  const selectedTaintedItems = selectedDrafts
+    .map((d) => itemById.get(d.id))
+    .filter((it): it is MemoryProposalItem => Boolean(it && isItemTainted(it)))
+  const needsTaintedSecondConfirm = selectedTaintedItems.length > 0
+  const currentReviewDigest = useMemo(
+    () => buildReviewDigest(proposal.id, selectedDrafts),
+    [proposal.id, selectedDrafts]
+  )
+  const isSecondConfirmArmed = Boolean(
+    needsTaintedSecondConfirm && armedTaintedDigest && armedTaintedDigest === currentReviewDigest
+  )
+
   const updateDraft = (id: string, patch: Partial<EditableDraft>) => {
+    if (committedItemIds.has(id)) return
+    setArmedTaintedDigest(null)
     setDrafts((prev) => {
       const cur = prev[id]
       if (!cur) return prev
@@ -130,13 +241,29 @@ export function MemoryProposalCard({
 
   const toggleSelectAll = () => {
     const nextSel = !allSelected
+    setArmedTaintedDigest(null)
     setDrafts((prev) => {
       const next: Record<string, EditableDraft> = {}
       for (const [k, v] of Object.entries(prev)) {
-        next[k] = { ...v, selected: nextSel }
+        next[k] = committedItemIds.has(k) ? { ...v, selected: false } : { ...v, selected: nextSel }
       }
       return next
     })
+  }
+
+  const handlePrimaryConfirmClick = () => {
+    if (busy || selectedCount === 0) return
+    if (needsTaintedSecondConfirm) {
+      if (!isSecondConfirmArmed) {
+        setArmedTaintedDigest(currentReviewDigest)
+        return
+      }
+      setArmedTaintedDigest(null)
+      void onConfirm(uncommittedDrafts, { allowTaintedConfirm: true })
+      return
+    }
+    setArmedTaintedDigest(null)
+    void onConfirm(uncommittedDrafts, { allowTaintedConfirm: false })
   }
 
   // 1. Dismissed state
@@ -266,13 +393,16 @@ export function MemoryProposalCard({
             <span>{proposal.source === 'trajectory_evolution' ? '待确认进化 / 记忆沉淀' : '待确认写入 memfw'}</span>
           </span>
           <span className="fd-mem-meta">
-            已选 {selectedCount}/{items.length} 项 · {SOURCE_LABELS[proposal.source] || '记忆提案'}
+            {committedCount > 0
+              ? `已写入 ${committedCount} 项 · 待选 ${selectedCount}/${pendingItems.length} 项`
+              : `已选 ${selectedCount}/${items.length} 项`}{' '}
+            · {SOURCE_LABELS[proposal.source] || '记忆提案'}
           </span>
         </div>
         <div className="fd-row-gap">
-          {items.length > 1 && (
+          {pendingItems.length > 1 && (
             <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={busy} onClick={toggleSelectAll}>
-              {allSelected ? '取消全选' : '全选'}
+              {allSelected ? '取消全选' : '全选待处理'}
             </button>
           )}
           <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={busy} onClick={onDismiss} title="暂不写入">
@@ -282,26 +412,53 @@ export function MemoryProposalCard({
         </div>
       </div>
 
+      {proposal.partialCommit && committedCount > 0 && (
+        <div className="fd-mem-partial-banner" role="status">
+          <Check size={12} className="fd-mem-ok-ico" />
+          <span>
+            本批次已有 {committedCount} 条安全记忆写入成功（已锁定防重复提交）；其余受拦截条目需核对后二次确认。
+          </span>
+        </div>
+      )}
+
       <div className="fd-mem-items">
         {items.map((it) => {
           const d = drafts[it.id]
           if (!d) return null
+          const isCommitted = committedItemIds.has(it.id)
+          const committedMeta = committedResultByItem.get(it.id)
+          const committedId = it.committedMemoryId || committedMeta?.id || null
+          const tainted = !isCommitted && isItemTainted(it)
+          const taintSev = String(it.taintSeverity || blockedResultByItem.get(it.id)?.severity || 'high').toUpperCase()
+          const itemDisabled = busy || isCommitted
           const simList = it.similarMemories || []
           const firstSim = simList[0] || null
-          const itemErr = prevErrorsByItem.get(it.id)
+          const itemErr = isCommitted ? undefined : prevErrorsByItem.get(it.id)
           const gateProb =
             typeof it.memoryGate?.worthSavingProb === 'number'
               ? `${Math.round(it.memoryGate.worthSavingProb * 100)}%`
               : null
 
           return (
-            <div key={it.id} className={`fd-mem-item${d.selected ? ' is-selected' : ' is-unselected'}`}>
+            <div
+              key={it.id}
+              className={`fd-mem-item${
+                isCommitted
+                  ? ' is-committed'
+                  : d.selected
+                    ? ' is-selected'
+                    : ' is-unselected'
+              }${tainted ? ' is-tainted' : ''}`}
+              data-mem-item-id={it.id}
+              data-mem-tainted={tainted ? 'true' : undefined}
+              data-mem-committed={isCommitted ? 'true' : undefined}
+            >
               <div className="fd-mem-item-top">
-                <label className="fd-mem-check-wrap" title="勾选以确认沉淀">
+                <label className="fd-mem-check-wrap" title={isCommitted ? '已写入（不可重复提交）' : '勾选以确认沉淀'}>
                   <input
                     type="checkbox"
-                    checked={d.selected}
-                    disabled={busy}
+                    checked={isCommitted ? false : d.selected}
+                    disabled={itemDisabled}
                     onChange={(e) => updateDraft(it.id, { selected: e.target.checked })}
                   />
                 </label>
@@ -309,17 +466,23 @@ export function MemoryProposalCard({
                   type="text"
                   className="fd-mem-title-input"
                   value={d.title}
-                  disabled={busy}
+                  disabled={itemDisabled}
                   placeholder="标题（简明扼要）"
                   onChange={(e) => updateDraft(it.id, { title: e.target.value })}
                 />
+                {isCommitted && (
+                  <span className="fd-mem-tag is-committed">
+                    <Check size={10} />
+                    <span>已写入{committedId ? ` #${committedId.slice(0, 10)}` : ''}</span>
+                  </span>
+                )}
               </div>
 
               <div className="fd-mem-controls-row">
                 <select
                   className="fd-mem-select is-action"
                   value={d.destination}
-                  disabled={busy}
+                  disabled={itemDisabled}
                   onChange={(e) =>
                     updateDraft(it.id, {
                       destination:
@@ -337,7 +500,7 @@ export function MemoryProposalCard({
                 <select
                   className="fd-mem-select"
                   value={d.type}
-                  disabled={busy}
+                  disabled={itemDisabled}
                   onChange={(e) => updateDraft(it.id, { type: e.target.value })}
                   aria-label="条目类型"
                 >
@@ -351,7 +514,7 @@ export function MemoryProposalCard({
                   <select
                     className="fd-mem-select"
                     value={d.privacy}
-                    disabled={busy}
+                    disabled={itemDisabled}
                     onChange={(e) => updateDraft(it.id, { privacy: e.target.value })}
                     aria-label="隐私级别"
                   >
@@ -366,7 +529,7 @@ export function MemoryProposalCard({
                   <select
                     className="fd-mem-select is-action"
                     value={d.action}
-                    disabled={busy}
+                    disabled={itemDisabled}
                     onChange={(e) =>
                       updateDraft(it.id, {
                         action: e.target.value === 'supersede' ? 'supersede' : 'add',
@@ -379,6 +542,12 @@ export function MemoryProposalCard({
                     <option value="supersede">替换 #{(d.targetMemoryId || firstSim.id).slice(0, 10)}</option>
                   </select>
                 )}
+                {tainted && (
+                  <span className="fd-mem-tag is-danger">
+                    <ShieldAlert size={10} />
+                    <span>疑似污染 · {taintSev} · 需二次确认</span>
+                  </span>
+                )}
                 {d.destination === 'harness' && d.domain && (
                   <span className="fd-mem-tag is-sup">项目: {d.domain}</span>
                 )}
@@ -390,6 +559,13 @@ export function MemoryProposalCard({
                 )}
                 {gateProb && d.destination === 'memfw' && <span className="fd-mem-tag">Gate4 {gateProb}</span>}
               </div>
+
+              {tainted && Array.isArray(it.taintReasons) && it.taintReasons.length > 0 && (
+                <div className="fd-mem-taint-warn" role="alert">
+                  <ShieldAlert size={12} />
+                  <span>安全告警：{it.taintReasons.slice(0, 2).join('；')}</span>
+                </div>
+              )}
 
               {d.destination === 'memfw' && firstSim && (
                 <div className="fd-mem-similar">
@@ -406,7 +582,7 @@ export function MemoryProposalCard({
                     type="text"
                     className="fd-mem-sub-input"
                     value={d.cue}
-                    disabled={busy}
+                    disabled={itemDisabled}
                     placeholder="Cue（触发场景：什么报错/现象时启用此规则）"
                     onChange={(e) => updateDraft(it.id, { cue: e.target.value })}
                   />
@@ -414,7 +590,7 @@ export function MemoryProposalCard({
                     type="text"
                     className="fd-mem-sub-input"
                     value={d.evidence}
-                    disabled={busy}
+                    disabled={itemDisabled}
                     placeholder="Evidence（实证依据 · 必填：真实命令/测试输出/截图证明）"
                     onChange={(e) => updateDraft(it.id, { evidence: e.target.value })}
                   />
@@ -426,7 +602,7 @@ export function MemoryProposalCard({
                   type="text"
                   className="fd-mem-sub-input"
                   value={d.evidence}
-                  disabled={busy}
+                  disabled={itemDisabled}
                   placeholder="Evidence（变更依据：哪次轨迹/测试证明需要追加此项目规则）"
                   onChange={(e) => updateDraft(it.id, { evidence: e.target.value })}
                 />
@@ -436,7 +612,7 @@ export function MemoryProposalCard({
                 className="fd-mem-body-input"
                 rows={3}
                 value={d.body}
-                disabled={busy}
+                disabled={itemDisabled}
                 placeholder={
                   d.destination === 'skill'
                     ? 'Lesson（可执行做法/规避规则）'
@@ -458,23 +634,65 @@ export function MemoryProposalCard({
         })}
       </div>
 
+      {isSecondConfirmArmed && (
+        <div className="fd-mem-second-confirm" role="alert" data-mem-second-confirm="armed">
+          <div className="fd-mem-second-confirm-copy">
+            <ShieldAlert size={13} />
+            <span>
+              已选 {selectedTaintedItems.length} 条疑似污染提案（最高风险{' '}
+              {highestSeverityLabel(
+                selectedTaintedItems.map((it) => it.taintSeverity || blockedResultByItem.get(it.id)?.severity)
+              )}
+              ）。请核对上述内容后再次点击确认强制写入；若修改内容或勾选，二次确认将自动重置。
+            </span>
+          </div>
+          <div className="fd-row-gap">
+            <button
+              type="button"
+              className="fd-btn-ghost fd-btn-xs"
+              disabled={busy}
+              onClick={() => setArmedTaintedDigest(null)}
+            >
+              取消二次确认
+            </button>
+            <button
+              type="button"
+              className="fd-btn-danger fd-btn-sm"
+              disabled={busy || selectedCount === 0}
+              onClick={handlePrimaryConfirmClick}
+            >
+              <ShieldAlert size={12} />
+              <span>{busy ? '写入中…' : `确认风险并写入（${selectedCount} 项）`}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="fd-mem-foot">
-        <span className="fd-mem-hint">勾选并核对后才正式生效（支持 memfw / Skill Hub / 项目 Harness 一卡分流）</span>
-        <button
-          type="button"
-          className="fd-btn-primary fd-btn-sm"
-          disabled={busy || selectedCount === 0}
-          onClick={() => onConfirm(draftList)}
-        >
-          <BookmarkCheck size={12} />
-          <span>
-            {busy
-              ? '写入中…'
-              : hasNonMemfw
-                ? `确认沉淀所选（${selectedCount} 项）`
-                : `确认写入 memfw（${selectedCount} 条）`}
-          </span>
-        </button>
+        <span className="fd-mem-hint">
+          {needsTaintedSecondConfirm
+            ? '所选包含疑似污染项，需人工显式二次确认后才允许写入'
+            : '勾选并核对后才正式生效（支持 memfw / Skill Hub / 项目 Harness 一卡分流）'}
+        </span>
+        {!isSecondConfirmArmed && (
+          <button
+            type="button"
+            className="fd-btn-primary fd-btn-sm"
+            disabled={busy || selectedCount === 0}
+            onClick={handlePrimaryConfirmClick}
+          >
+            {needsTaintedSecondConfirm ? <ShieldAlert size={12} /> : <BookmarkCheck size={12} />}
+            <span>
+              {busy
+                ? '写入中…'
+                : needsTaintedSecondConfirm
+                  ? `核对风险并进入二次确认（${selectedCount} 项）`
+                  : hasNonMemfw
+                    ? `确认沉淀所选（${selectedCount} 项）`
+                    : `确认写入 memfw（${selectedCount} 条）`}
+            </span>
+          </button>
+        )}
       </div>
     </div>
   )

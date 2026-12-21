@@ -394,7 +394,8 @@ function registerSupervisorCoreHandlers(ctx) {
         threadId: input?.threadId || null,
         msgId: input?.msgId || null,
         proposalId: input?.proposalId || null,
-        items: Array.isArray(input?.items) ? input.items : null
+        items: Array.isArray(input?.items) ? input.items : null,
+        allowTaintedConfirm: input?.allowTaintedConfirm === true
       })
     )
   )

@@ -10,6 +10,7 @@
  * - `./session-blackboard.mjs` (Cross-worktree shared session blackboard with commit staleness & L2/L1/L0 briefs)
  * - `./aoci-adapter.mjs`       (Optional read-only AOCI-CODE FRAS + CodeGraph capability adapter)
  * - `./prompt-refiner.mjs`     (AlphaCN-aligned pre-send prompt refiner & emergent personal engineering profile)
+ * - `./security-guard.mjs`     (Deterministic Skill/Harness/Memory security scanner, repo-trust store & taint check)
  */
 
 export * from './memfw-briefs.mjs'
@@ -20,3 +21,4 @@ export * from './memory-proposal.mjs'
 export * from './session-blackboard.mjs'
 export * from './aoci-adapter.mjs'
 export * from './prompt-refiner.mjs'
+export * from './security-guard.mjs'

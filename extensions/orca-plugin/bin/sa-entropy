@@ -1,0 +1,126 @@
+#!/usr/bin/env node
+/**
+ * sa-entropy — Read-only Static Repo Entropy Audit CLI (Conductor v12.1)
+ *
+ * Scans ESM files deterministically across 4 entropy dimensions:
+ *   1. Unreferenced exports (cross-file repo-wide reference scan)
+ *   2. Oversized file hotspots (> --max-lines)
+ *   3. Duplicate normalized function bodies (SHA-256)
+ *   4. Large commented-out dead code blocks (>= 15 lines, excluding JSDoc)
+ */
+
+import path from 'node:path'
+
+import {
+  DEFAULT_ENTROPY_SCAN_DIRS,
+  DEFAULT_MAX_FILE_LINES,
+  auditRepoEntropy,
+  formatEntropyReport
+} from '../worker/verification/index.mjs'
+
+function printHelp() {
+  console.log(
+    [
+      'Usage: sa-entropy [--cwd <repo>] [--dir <relpath>]... [--max-lines <n>] [--ignore <glob>]... [--json]',
+      '',
+      'Options:',
+      '  --cwd <repo>        Repository root to audit (default: process.cwd())',
+      `  --dir <relpath>     Directory or file to scan, repeatable (default: ${DEFAULT_ENTROPY_SCAN_DIRS.join(', ')})`,
+      `  --max-lines <n>     Line threshold for oversized file hotspots (default: ${DEFAULT_MAX_FILE_LINES})`,
+      '  --ignore <glob>     Glob pattern to ignore, repeatable',
+      '  --json              Output deterministic JSON report',
+      '  --help, -h          Show this help message'
+    ].join('\n')
+  )
+}
+
+function parseCli(argv) {
+  const opts = {
+    cwd: process.cwd(),
+    scanDirs: [],
+    maxFileLines: DEFAULT_MAX_FILE_LINES,
+    ignorePatterns: [],
+    json: false,
+    help: false
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i]
+    const next = () => {
+      if (i + 1 >= argv.length) {
+        console.error(`[sa-entropy] Missing value for ${a}`)
+        process.exit(2)
+      }
+      i += 1
+      return argv[i]
+    }
+
+    if (a === '--help' || a === '-h') {
+      opts.help = true
+    } else if (a === '--cwd' || a === '-C') {
+      opts.cwd = path.resolve(next())
+    } else if (a.startsWith('--cwd=')) {
+      opts.cwd = path.resolve(a.slice('--cwd='.length))
+    } else if (a === '--dir' || a === '-d') {
+      opts.scanDirs.push(next())
+    } else if (a.startsWith('--dir=')) {
+      opts.scanDirs.push(a.slice('--dir='.length))
+    } else if (a === '--max-lines') {
+      const val = Number(next())
+      if (!Number.isFinite(val) || val <= 0) {
+        console.error('[sa-entropy] --max-lines must be a positive number')
+        process.exit(2)
+      }
+      opts.maxFileLines = Math.floor(val)
+    } else if (a.startsWith('--max-lines=')) {
+      const val = Number(a.slice('--max-lines='.length))
+      if (!Number.isFinite(val) || val <= 0) {
+        console.error('[sa-entropy] --max-lines must be a positive number')
+        process.exit(2)
+      }
+      opts.maxFileLines = Math.floor(val)
+    } else if (a === '--ignore') {
+      opts.ignorePatterns.push(next())
+    } else if (a.startsWith('--ignore=')) {
+      opts.ignorePatterns.push(a.slice('--ignore='.length))
+    } else if (a === '--json') {
+      opts.json = true
+    } else {
+      console.error(`[sa-entropy] Unknown argument: ${a}`)
+      process.exit(2)
+    }
+  }
+
+  if (opts.scanDirs.length === 0) {
+    opts.scanDirs = [...DEFAULT_ENTROPY_SCAN_DIRS]
+  }
+  return opts
+}
+
+const opts = parseCli(process.argv.slice(2))
+if (opts.help) {
+  printHelp()
+  process.exit(0)
+}
+
+const report = auditRepoEntropy({
+  cwd: opts.cwd,
+  scanDirs: opts.scanDirs,
+  maxFileLines: opts.maxFileLines,
+  ignorePatterns: opts.ignorePatterns
+})
+
+if (opts.json) {
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
+} else {
+  const formatted = `${formatEntropyReport(report)}\n`
+  if (report.ok) {
+    process.stdout.write(formatted)
+  } else {
+    process.stderr.write(formatted)
+  }
+}
+
+if (!report.ok) {
+  process.exitCode = 1
+}
