@@ -354,13 +354,13 @@ test('v12.4.1 (P2-3): real turn-step-dispatcher integration sends preserved cons
       remoteRepoName: 'sample-repo'
     }
 
-    // Scenario A: confirmMode=off + shadow guard + negated `--force` prompt + short historical constraint "只读，不要改代码"
+    // Scenario A: confirmMode=off + shadow guard + negated `--force` prompt + short historical constraint "禁止强推，不要跳过单测"
     const threadA = {
       id: 'th_v1241_a',
       title: '合并已审阅分支',
       messages: [
         { role: 'user', content: '请检查这个仓库的构建流程并整理一份详细的报告' },
-        { role: 'user', content: '只读，不要改代码' },
+        { role: 'user', content: '禁止强推，不要跳过单测' },
         { role: 'user', content: '请继续' }
       ],
       worktreePath: tmpDir
@@ -401,7 +401,7 @@ test('v12.4.1 (P2-3): real turn-step-dispatcher integration sends preserved cons
 
     assert.equal(capturedGuardRequests.length, 1, 'Gate 1 must have been called')
     const sentConstraint = String(capturedGuardRequests[0]?.state?.user_constraint || '')
-    assert.match(sentConstraint, /只读，不要改代码/, 'real dispatcher must forward short historical constraint to Gate 1')
+    assert.match(sentConstraint, /禁止强推，不要跳过单测/, 'real dispatcher must forward short historical constraint to Gate 1')
     assert.equal(msgA.status, 'delegating', 'shadow guard + negated --force must proceed to delegating rather than awaiting_dispatch')
     assert.equal(msgA.dispatchApproval, undefined)
     assert.equal(bashExecutedCount, 1, 'worker must execute directly without spurious confirmation')

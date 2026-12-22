@@ -27,9 +27,20 @@ import {
   buildAsyncWakeupPromptAndFact,
   buildAutoWakeupBreakerMessage,
   buildEndOfRunManifestBlock,
+  buildReadOnlyWakeupGuardLine,
   findUnansweredAttention,
+  hasActiveReadOnlyUserConstraint,
+  hasMutatingWorkerSpec,
   runWakeupSupervisionCheck
 } from './wakeup-supervision.mjs'
+import {
+  advanceWavePipelineOnSettlement,
+  cancelWavePipeline,
+  degradeWaveToBrainWakeup,
+  formatPendingWavesPromptBlock,
+  hasPendingWaves,
+  recordWaveDispatchResult
+} from './wave-pipeline.mjs'
 
 export function createAsyncJobPlane({
   getThreads,
@@ -45,6 +56,7 @@ export function createAsyncJobPlane({
   enqueueThreadBrainTurn,
   getEventScheduler,
   getRunTurnInBackground,
+  getDispatchAutoWave = null,
   onTriggerWakeup,
   activeAborts,
   activeJobs,
@@ -179,13 +191,16 @@ export function createAsyncJobPlane({
           : DEFAULT_MAX_CONSECUTIVE_AUTO_WAKEUPS
     const wakeCount = (consecutiveWakeupsByThread.get(th.id) || 0) + 1
     consecutiveWakeupsByThread.set(th.id, wakeCount)
-    const wakeupSucceeded = barrierEntries ? barrierAnyDone : job.status === 'done'
+    // Partial barrier failures MUST NOT reset the failed-wakeup streak; only all-done barriers do.
+    const wakeupSucceeded = barrierEntries ? barrierAllDone : job.status === 'done'
     const failCount = wakeupSucceeded ? 0 : (consecutiveFailedWakeupsByThread.get(th.id) || 0) + 1
     consecutiveFailedWakeupsByThread.set(th.id, failCount)
 
     const autopilotActive = Boolean(th.autopilotConfirmedAt)
+    // Preserve explicit configured policy limits (never silently inflate low configured caps)
+    const effectiveHealthyLimit = configuredLimit
     const hitFailureCap = failCount >= MAX_CONSECUTIVE_FAILED_WAKEUPS
-    const hitHealthyCap = !autopilotActive && configuredLimit > 0 && wakeCount > configuredLimit
+    const hitHealthyCap = !autopilotActive && effectiveHealthyLimit > 0 && wakeCount > effectiveHealthyLimit
     if (hitFailureCap || hitHealthyCap) {
       const now = Date.now()
       const pauseMsg = buildAutoWakeupBreakerMessage({
@@ -259,8 +274,327 @@ export function createAsyncJobPlane({
       const now = Date.now()
       const remainingActiveJobs = getRunningJobsForThread(liveThread.id).filter((j) => j.id !== job.id)
       const liveSiblingJobsBlock = buildLiveJobsContextBlock(liveThread.id, { excludeJobId: job.id })
+
+      // v12.5.0 First-Class Multi-Wave Pipeline advancement:
+      // Settle ONLY completions whose immutable `(pipelineId, waveIndex, dispatchAttemptId)` matches
+      // the active wave attempt. For `each` waves, membership tracking waits for every owned job.
+      let waveAdv = { handled: false, action: 'none' }
+      const eventOwnership = barrierRelease?.barrier?.pipelineOwnership || job.pipelineOwnership || null
+      if (liveThread.wavePipeline?.status === 'running' && eventOwnership) {
+        const settledStatus = barrierEntries
+          ? barrierAllDone
+            ? 'done'
+            : barrierAnyDone
+              ? 'partial'
+              : 'failed'
+          : isStallWakeup
+            ? 'failed'
+            : job.status || 'done'
+        const settledAllDone = barrierEntries ? barrierAllDone : !isStallWakeup && job.status === 'done'
+        waveAdv = advanceWavePipelineOnSettlement(liveThread, {
+          ownership: eventOwnership,
+          requireOwnership: true,
+          jobId: job.id,
+          status: settledStatus,
+          barrierId,
+          allDone: settledAllDone,
+          settledSummary: barrierEntries
+            ? `${barrierEntries.length} workers (${barrierAllDone ? 'all done' : 'partial/failed'})`
+            : `${p.title || job.id} (${settledStatus})`,
+          now
+        })
+        if (waveAdv.handled && waveAdv.action !== 'wave_still_running') {
+          recordThreadEvent(liveThread.id, {
+            turnId: job.turnId || null,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            type: 'wave.settled',
+            payload: {
+              pipelineId: waveAdv.pipeline?.pipelineId || null,
+              settledWaveIndex: waveAdv.settledWave?.index ?? null,
+              settledWaveLabel: waveAdv.settledWave?.label || '',
+              settledStatus: waveAdv.settledWave?.status || settledStatus,
+              nextAction: waveAdv.action,
+              nextWaveIndex: waveAdv.nextWave?.index ?? null,
+              nextWaveLabel: waveAdv.nextWave?.label || null
+            }
+          })
+        }
+      }
+
+      // Auto-advance static wave directly via normal `dispatchBashBatch` (zero Brain wait, full safety gates!)
+      if (waveAdv.action === 'auto_dispatch_next_wave' && waveAdv.nextWave) {
+        const nextWaveHasWrites = hasMutatingWorkerSpec(waveAdv.nextWave.workers || [])
+        const attemptOwnership = waveAdv.nextOwnership || null
+        const dispatchAutoWaveFn = typeof getDispatchAutoWave === 'function' ? getDispatchAutoWave() : null
+        if (nextWaveHasWrites && hasActiveReadOnlyUserConstraint(liveThread)) {
+          degradeWaveToBrainWakeup(liveThread, waveAdv.nextWave.index, {
+            ownership: attemptOwnership,
+            reason: 'read_only_user_constraint_requires_brain_confirmation',
+            now
+          })
+          recordThreadEvent(liveThread.id, {
+            turnId: job.turnId || null,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            type: 'wave.auto_dispatch_degraded',
+            payload: {
+              pipelineId: waveAdv.pipeline?.pipelineId || null,
+              waveIndex: waveAdv.nextWave.index,
+              waveLabel: waveAdv.nextWave.label,
+              reason: 'read_only_user_constraint_requires_brain_confirmation'
+            }
+          })
+          waveAdv = { ...waveAdv, action: 'wake_brain_for_next_wave' }
+        } else if (typeof dispatchAutoWaveFn === 'function') {
+          const autoMsg = {
+            id: `m_a_${now.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+            role: 'assistant',
+            status: 'thinking',
+            engine: 'freehand',
+            isAsyncWakeup: true,
+            wakeupJobId: job.id,
+            ...(barrierId ? { wakeupBarrierId: barrierId, wakeupBatchCount: barrierEntries.length } : {}),
+            wakeupJobTitle: `自动推进 Wave ${waveAdv.nextWave.index + 1} · ${waveAdv.nextWave.label}`,
+            wakeupJobStatus: 'done',
+            wakeupWorkerLabel: waveAdv.nextWave.label,
+            wakeupElapsedSec: barrierEntries ? barrierTotalSec : sec,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            intro: `Wave ${(waveAdv.settledWave?.index ?? 0) + 1} 已完成，正在自动派发下一波 Wave ${waveAdv.nextWave.index + 1}（${waveAdv.nextWave.label}）…`,
+            content: '',
+            delegations: [],
+            meter: null,
+            diffStat: '',
+            error: null,
+            createdAt: now,
+            finishedAt: null
+          }
+          liveThread.messages.push(autoMsg)
+          liveThread.updatedAt = now
+          setThreads([liveThread, ...getThreads().filter((t) => t.id !== liveThread.id)])
+          const ac = new AbortController()
+          activeAborts.set(liveThread.id, ac)
+          recordThreadEvent(liveThread.id, {
+            turnId: autoMsg.id,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            type: 'wave.auto_dispatch_attempted',
+            payload: {
+              pipelineId: waveAdv.pipeline?.pipelineId || null,
+              waveIndex: waveAdv.nextWave.index,
+              waveLabel: waveAdv.nextWave.label,
+              dispatchAttemptId: attemptOwnership?.dispatchAttemptId || null,
+              workerCount: waveAdv.nextWave.workers.length,
+              wakeupPolicy: waveAdv.nextWave.wakeupPolicy
+            }
+          })
+          persistAndNotify()
+          const findSpawnedForAttempt = () => {
+            if (!attemptOwnership) return []
+            return Array.from(activeJobs.values()).filter(
+              (j) =>
+                j.threadId === liveThread.id &&
+                j.pipelineOwnership?.pipelineId === attemptOwnership.pipelineId &&
+                j.pipelineOwnership?.waveIndex === attemptOwnership.waveIndex &&
+                j.pipelineOwnership?.dispatchAttemptId === attemptOwnership.dispatchAttemptId
+            )
+          }
+          try {
+            const autoRes = await dispatchAutoWaveFn({
+              thread: liveThread,
+              wave: waveAdv.nextWave,
+              settledWave: waveAdv.settledWave,
+              pipelineOwnership: attemptOwnership,
+              assistantMsg: autoMsg,
+              worktreeInfo,
+              brain,
+              hostId,
+              signal: ac.signal
+            })
+            if (autoRes?.awaitingApproval) {
+              recordThreadEvent(liveThread.id, {
+                turnId: autoMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: 'wave.auto_dispatch_awaiting_approval',
+                payload: {
+                  pipelineId: waveAdv.pipeline?.pipelineId || null,
+                  waveIndex: waveAdv.nextWave.index,
+                  waveLabel: waveAdv.nextWave.label,
+                  dispatchAttemptId: attemptOwnership?.dispatchAttemptId || null
+                }
+              })
+              return
+            }
+            const confirmedSpawnedIds =
+              Array.isArray(autoRes?.spawnedJobIds) && autoRes.spawnedJobIds.length > 0
+                ? autoRes.spawnedJobIds
+                : findSpawnedForAttempt().map((j) => j.id)
+            if (autoRes?.ok && autoRes?.dispatched && confirmedSpawnedIds.length > 0) {
+              recordThreadEvent(liveThread.id, {
+                turnId: autoMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: autoRes.partialFailure ? 'wave.auto_dispatch_partial_failure' : 'wave.auto_dispatched',
+                payload: {
+                  pipelineId: waveAdv.pipeline?.pipelineId || null,
+                  waveIndex: waveAdv.nextWave.index,
+                  waveLabel: waveAdv.nextWave.label,
+                  dispatchAttemptId: attemptOwnership?.dispatchAttemptId || null,
+                  expectedCount: autoRes.expectedCount ?? waveAdv.nextWave.workers.length,
+                  spawnedCount: confirmedSpawnedIds.length,
+                  preSpawnFailedCount: autoRes.preSpawnFailedCount || 0,
+                  spawnedJobIds: confirmedSpawnedIds,
+                  wakeupPolicy: waveAdv.nextWave.wakeupPolicy
+                }
+              })
+              return
+            }
+            const alreadyStarted = findSpawnedForAttempt()
+            if (alreadyStarted.length > 0) {
+              // Workers already launched before failure: reconcile state instead of duplicate-dispatching!
+              recordWaveDispatchResult(liveThread, attemptOwnership, {
+                barrierId: alreadyStarted.find((j) => j.batchBarrierId)?.batchBarrierId || null,
+                expectedCount: waveAdv.nextWave.workers.length,
+                spawnedJobIds: alreadyStarted.map((j) => j.id),
+                preSpawnFailedCount: Math.max(1, waveAdv.nextWave.workers.length - alreadyStarted.length)
+              })
+              autoMsg.status = 'done'
+              autoMsg.intro = ''
+              autoMsg.content = `Wave ${waveAdv.nextWave.index + 1}（${waveAdv.nextWave.label}）已启动 ${alreadyStarted.length}/${waveAdv.nextWave.workers.length} 个后台任务（部分启动异常：${autoRes?.error || 'partial_dispatch_error'}），将待已启动任务结束后统一唤醒处理。`
+              autoMsg.finishedAt = Date.now()
+              recordThreadEvent(liveThread.id, {
+                turnId: autoMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: 'wave.auto_dispatch_partial_failure',
+                payload: {
+                  pipelineId: waveAdv.pipeline?.pipelineId || null,
+                  waveIndex: waveAdv.nextWave.index,
+                  spawnedCount: alreadyStarted.length,
+                  expectedCount: waveAdv.nextWave.workers.length,
+                  error: autoRes?.error || 'partial_dispatch_error'
+                }
+              })
+              persistAndNotify()
+              return
+            }
+            // Zero jobs spawned: degrade cleanly to Brain wakeup
+            liveThread.messages = liveThread.messages.filter((m) => m.id !== autoMsg.id)
+            degradeWaveToBrainWakeup(liveThread, waveAdv.nextWave.index, {
+              ownership: attemptOwnership,
+              reason: autoRes?.error || 'auto_dispatch_failed',
+              now: Date.now()
+            })
+            recordThreadEvent(liveThread.id, {
+              turnId: job.turnId || null,
+              worktreePath: worktreeInfo.path,
+              worktreeName: worktreeInfo.displayName,
+              type: 'wave.auto_dispatch_failed',
+              payload: {
+                pipelineId: waveAdv.pipeline?.pipelineId || null,
+                waveIndex: waveAdv.nextWave.index,
+                waveLabel: waveAdv.nextWave.label,
+                error: autoRes?.error || 'auto_dispatch_failed'
+              }
+            })
+            waveAdv = { ...waveAdv, action: 'wake_brain_for_next_wave' }
+          } catch (err) {
+            const errMsg = String(err?.message || err).slice(0, 140)
+            const alreadyStarted = findSpawnedForAttempt()
+            if (alreadyStarted.length > 0) {
+              // Throw happened AFTER jobs were spawned: keep wave running & reconcile instead of duplicate dispatch!
+              recordWaveDispatchResult(liveThread, attemptOwnership, {
+                barrierId: alreadyStarted.find((j) => j.batchBarrierId)?.batchBarrierId || null,
+                expectedCount: waveAdv.nextWave.workers.length,
+                spawnedJobIds: alreadyStarted.map((j) => j.id),
+                preSpawnFailedCount: Math.max(1, waveAdv.nextWave.workers.length - alreadyStarted.length)
+              })
+              autoMsg.status = 'done'
+              autoMsg.intro = ''
+              autoMsg.content = `Wave ${waveAdv.nextWave.index + 1}（${waveAdv.nextWave.label}）已有 ${alreadyStarted.length} 个后台任务运行中（派发收尾异常：${errMsg}），避免重复派发，待完成后统一唤醒。`
+              autoMsg.finishedAt = Date.now()
+              recordThreadEvent(liveThread.id, {
+                turnId: autoMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: 'wave.auto_dispatch_partial_failure',
+                payload: {
+                  pipelineId: waveAdv.pipeline?.pipelineId || null,
+                  waveIndex: waveAdv.nextWave.index,
+                  spawnedCount: alreadyStarted.length,
+                  expectedCount: waveAdv.nextWave.workers.length,
+                  error: errMsg
+                }
+              })
+              persistAndNotify()
+              return
+            }
+            liveThread.messages = liveThread.messages.filter((m) => m.id !== autoMsg.id)
+            degradeWaveToBrainWakeup(liveThread, waveAdv.nextWave.index, {
+              ownership: attemptOwnership,
+              reason: errMsg,
+              now: Date.now()
+            })
+            recordThreadEvent(liveThread.id, {
+              turnId: job.turnId || null,
+              worktreePath: worktreeInfo.path,
+              worktreeName: worktreeInfo.displayName,
+              type: 'wave.auto_dispatch_failed',
+              payload: {
+                pipelineId: waveAdv.pipeline?.pipelineId || null,
+                waveIndex: waveAdv.nextWave.index,
+                waveLabel: waveAdv.nextWave.label,
+                error: errMsg
+              }
+            })
+            waveAdv = { ...waveAdv, action: 'wake_brain_for_next_wave' }
+          } finally {
+            if (activeAborts.get(liveThread.id) === ac) {
+              activeAborts.delete(liveThread.id)
+            }
+          }
+        } else {
+          degradeWaveToBrainWakeup(liveThread, waveAdv.nextWave.index, {
+            ownership: attemptOwnership,
+            reason: 'auto_wave_runner_unavailable',
+            now
+          })
+          recordThreadEvent(liveThread.id, {
+            turnId: job.turnId || null,
+            worktreePath: worktreeInfo.path,
+            worktreeName: worktreeInfo.displayName,
+            type: 'wave.auto_dispatch_degraded',
+            payload: {
+              pipelineId: waveAdv.pipeline?.pipelineId || null,
+              waveIndex: waveAdv.nextWave.index,
+              waveLabel: waveAdv.nextWave.label,
+              reason: 'auto_wave_runner_unavailable'
+            }
+          })
+          waveAdv = { ...waveAdv, action: 'wake_brain_for_next_wave' }
+        }
+      }
+
+      // Strictly separate authorized next-wave directive (`awaiting_brain`) from informational queue visibility
+      const authorizedNextWave =
+        waveAdv.action === 'wake_brain_for_next_wave' && waveAdv.nextWave?.status === 'awaiting_brain'
+      const pendingWavesDirective = authorizedNextWave
+        ? formatPendingWavesPromptBlock(liveThread, {
+            settledWave: waveAdv.settledWave,
+            nextWave: waveAdv.nextWave,
+            authorized: true
+          })
+        : ''
+      const pendingWavesStatusNote =
+        !pendingWavesDirective && hasPendingWaves(liveThread)
+          ? formatPendingWavesPromptBlock(liveThread, { authorized: false })
+          : ''
       const endOfRunManifestBlock =
-        remainingActiveJobs.length === 0 ? buildEndOfRunManifestBlock(liveThread, { completedJob: job }) : ''
+        remainingActiveJobs.length === 0 && !pendingWavesDirective && !pendingWavesStatusNote
+          ? buildEndOfRunManifestBlock(liveThread, { completedJob: job })
+          : ''
 
       let effectiveJobStatus
       let wakeupPrompt
@@ -271,12 +605,18 @@ export function createAsyncJobPlane({
           threadId: liveThread.id,
           barrierId
         })
-        wakeupPrompt = [consolidated, liveSiblingJobsBlock || null, endOfRunManifestBlock || null]
-          .filter(Boolean)
-          .join('\n\n')
         const builtFact = buildBarrierWakeupFact({ entries: barrierEntries, barrierId })
         effectiveJobStatus = builtFact.effectiveStatus
         wakeupFact = builtFact.wakeupFact
+        const barrierReadOnlyGuardLine = buildReadOnlyWakeupGuardLine(liveThread, p, effectiveJobStatus)
+        wakeupPrompt = [
+          consolidated,
+          barrierReadOnlyGuardLine,
+          liveSiblingJobsBlock || null,
+          pendingWavesDirective || pendingWavesStatusNote || endOfRunManifestBlock || null
+        ]
+          .filter(Boolean)
+          .join('\n\n')
       } else {
         const single = buildAsyncWakeupPromptAndFact({
           job,
@@ -286,6 +626,8 @@ export function createAsyncJobPlane({
           liveThread,
           liveSiblingJobsBlock,
           endOfRunManifestBlock,
+          pendingWavesBlock: pendingWavesDirective,
+          pendingWavesStatusNote,
           extractReadableFn: extractReadableOutput,
           formatModelIdentityFn: formatModelIdentity,
           formatCleanWakeupWorkerLabelFn: formatCleanWakeupWorkerLabel
@@ -401,6 +743,7 @@ export function createAsyncJobPlane({
             threadId: th.id,
             turnId: dropRes.barrier?.turnId || null,
             batchBarrierId: dropRes.barrier.barrierId,
+            ...(dropRes.barrier?.pipelineOwnership ? { pipelineOwnership: dropRes.barrier.pipelineOwnership } : {}),
             status: opts.status === 'failed' ? 'failed' : 'cancelled',
             worktreeInfo: dropRes.barrier?.worktreePath
               ? { path: dropRes.barrier.worktreePath, displayName: th.worktreeName || '' }
@@ -458,6 +801,7 @@ export function createAsyncJobPlane({
             threadId: th.id,
             turnId: failRes.barrier?.turnId || null,
             batchBarrierId: failRes.barrier.barrierId,
+            ...(failRes.barrier?.pipelineOwnership ? { pipelineOwnership: failRes.barrier.pipelineOwnership } : {}),
             status: 'failed',
             worktreeInfo: failRes.barrier?.worktreePath
               ? { path: failRes.barrier.worktreePath, displayName: th.worktreeName || '' }
@@ -586,7 +930,7 @@ export function createAsyncJobPlane({
   function spawnAsyncBackgroundJob(
     entry,
     runOneEntryFn,
-    { thread, assistantMsg, worktreeInfo, brainId, targetHost, ws, jobId: presetJobId = null, batchBarrierId = null }
+    { thread, assistantMsg, worktreeInfo, brainId, targetHost, ws, jobId: presetJobId = null, batchBarrierId = null, pipelineOwnership = null }
   ) {
     const jobId = presetJobId || `job_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`
     const jobAc = new AbortController()
@@ -612,6 +956,7 @@ export function createAsyncJobPlane({
       targetHost,
       ws,
       ...(batchBarrierId ? { batchBarrierId } : {}),
+      ...(pipelineOwnership ? { pipelineOwnership: Object.freeze({ ...pipelineOwnership }) } : {}),
       status: 'running',
       phase: startsWaitingLock ? 'queued' : 'running',
       waitingLock: startsWaitingLock,
@@ -747,6 +1092,8 @@ export function createAsyncJobPlane({
     }
     for (const tid of affectedThreads) {
       batchBarriers.clearThreadBarriers(tid)
+      const th = threads.find((t) => t.id === tid)
+      if (th) cancelWavePipeline(th, 'user_cancelled_all_jobs')
     }
     if (cancelledIds.length > 0) persistAndNotify()
     return { ok: true, cancelledCount: cancelledIds.length, cancelledIds, snapshot: getSnapshot(targetTid) }

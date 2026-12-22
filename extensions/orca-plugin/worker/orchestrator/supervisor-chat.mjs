@@ -115,6 +115,7 @@ import {
 import { DEEPSEEK_FALLBACK_MODEL, DEEPSEEK_PLANNER_MODEL } from './super-agent.mjs'
 import { createThreadLifecycle } from './thread-lifecycle.mjs'
 import { createTurnExecutor } from './turn-executor.mjs'
+import { cancelWavePipeline, markAwaitingWaveRunning } from './wave-pipeline.mjs'
 
 export {
   DEFAULT_THREADS_PATH,
@@ -291,7 +292,7 @@ export function createSupervisorChatManager({
   const recentInfraFailures = new Map()
   const activeExtenders = new Map()
   const pendingDispatches = new Map()
-  const DEFAULT_MAX_CONSECUTIVE_AUTO_WAKEUPS = 5
+  const DEFAULT_MAX_CONSECUTIVE_AUTO_WAKEUPS = 12
   const MAX_CONSECUTIVE_FAILED_WAKEUPS = 3
   const INFRA_COOLDOWN_WINDOW_MS = 10 * 60 * 1000
 
@@ -495,6 +496,7 @@ export function createSupervisorChatManager({
     enqueueThreadBrainTurn,
     getEventScheduler: () => eventScheduler,
     getRunTurnInBackground: () => turnExecutor.runTurnInBackground,
+    getDispatchAutoWave: () => turnExecutor.dispatchAutoWave,
     onTriggerWakeup: triggerAsyncJobWakeup,
     activeAborts,
     activeJobs,
@@ -744,7 +746,11 @@ export function createSupervisorChatManager({
       thread.title = cleanTitle ? cleanTitle.slice(0, 64) : extractCleanThreadTitle(clean, { maxChars: 32 })
     }
 
+    const supersededPending = pendingDispatches.get(thread.id) || null
     pendingDispatches.delete(thread.id)
+    if (supersededPending?.pipelineOwnership) {
+      cancelWavePipeline(thread, 'superseded_by_user_message', { ownership: supersededPending.pipelineOwnership })
+    }
     let resolvedAttention = false
     for (let i = thread.messages.length - 1; i >= 0; i -= 1) {
       const prev = thread.messages[i]
@@ -959,6 +965,9 @@ export function createSupervisorChatManager({
       pending.assistantMsg.dispatchApproval.status = 'approved'
     }
     pending.assistantMsg.status = 'delegating'
+    if (pending.pipelineOwnership) {
+      markAwaitingWaveRunning(pending.thread, { ownership: pending.pipelineOwnership })
+    }
     pending.thread.updatedAt = Date.now()
 
     const startConfirmedTurn = async () => {
@@ -992,6 +1001,11 @@ export function createSupervisorChatManager({
     const pending = pendingDispatches.get(threadId)
     if (pending) pendingDispatches.delete(threadId)
     const th = (threadId ? threads.find((t) => t.id === threadId) : null) || threads[0]
+    if (th && pending?.pipelineOwnership) {
+      cancelWavePipeline(th, reason || 'dispatch_rejected', { ownership: pending.pipelineOwnership })
+    } else if (th && !pending && th.wavePipeline?.status === 'running') {
+      cancelWavePipeline(th, reason || 'dispatch_rejected')
+    }
     if (th && Array.isArray(th.messages)) {
       for (let i = th.messages.length - 1; i >= 0; i -= 1) {
         const m = th.messages[i]

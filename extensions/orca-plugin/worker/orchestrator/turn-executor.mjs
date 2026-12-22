@@ -59,7 +59,19 @@ import {
   collectRecentThreadVendors,
   createTurnStepDispatcher
 } from './turn-step-dispatcher.mjs'
-import { buildGroundingExecutionFacts } from './wakeup-supervision.mjs'
+import {
+  attachWavePipelineToThread,
+  createAutoWaveDispatcher,
+  degradeWaveToBrainWakeup,
+  makeWaveOwnership,
+  markAwaitingWaveRunning,
+  markWaveAwaitingApproval
+} from './wave-pipeline.mjs'
+import {
+  buildGroundingExecutionFacts,
+  hasActiveReadOnlyUserConstraint,
+  hasMutatingWorkerSpec
+} from './wakeup-supervision.mjs'
 
 export {
   appendInitialMeterToLoopMessages,
@@ -615,6 +627,58 @@ export function createTurnExecutor({
         const bashActions = normalizedDispatches
         const parsed = bashActions[0] || parsedActions[0] || null
 
+        let stepPipelineOwnership = null
+        if (bashActions.length > 0) {
+          const attachedPlan = parsedActions.find((a) => a?._pipelinePlan)?._pipelinePlan || null
+          if (attachedPlan) {
+            if (!isThreadAsyncEnabled(thread)) {
+              const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
+              loopMessages.push({ role: 'assistant', content: String(raw || '').slice(0, 2000) })
+              loopMessages.push({
+                role: 'user',
+                content: `[DISPATCH_ERROR] dispatch_pipeline / nextWaves requires asynchronous worker execution (asyncWorkers=true), which is currently disabled on this thread. Either execute one step directly without a multi-wave pipeline or ask the user to enable async mode.\n\n${nextMeter}`
+              })
+              prefixTracker.compactLoopAndTrackPrefix()
+              continue
+            }
+            const pipe = attachWavePipelineToThread(thread, {
+              ...attachedPlan,
+              turnId: assistantMsg.id
+            })
+            if (pipe && pipe.waves?.[0]?.dispatchAttemptId) {
+              stepPipelineOwnership = makeWaveOwnership(pipe.pipelineId, 0, pipe.waves[0].dispatchAttemptId)
+              recordThreadEvent(thread.id, {
+                turnId: assistantMsg.id,
+                worktreePath: worktreeInfo.path,
+                worktreeName: worktreeInfo.displayName,
+                type: 'wave.pipeline_started',
+                payload: {
+                  pipelineId: pipe.pipelineId,
+                  title: pipe.title,
+                  totalWaves: pipe.waves.length,
+                  waves: pipe.waves.map((w) => ({
+                    index: w.index,
+                    label: w.label,
+                    advanceMode: w.advanceMode,
+                    wakeupPolicy: w.wakeupPolicy,
+                    workerCount: w.workers.length
+                  }))
+                }
+              })
+            }
+          } else if (resumeState?.pipelineOwnership && step === resumeState.step) {
+            stepPipelineOwnership = resumeState.pipelineOwnership
+          } else if (isThreadAsyncEnabled(thread)) {
+            const promoted = markAwaitingWaveRunning(thread, {
+              allowAwaitingBrain: true,
+              expectedJobCount: bashActions.length
+            })
+            if (promoted?.ownership) {
+              stepPipelineOwnership = promoted.ownership
+            }
+          }
+        }
+
         // Guard against malformed protocol JSON or leaked DSML/XML tool tags appearing in the chat bubble
         if (parsedActions.length === 0 && turnState.formatRetries < 2 && looksLikeMalformedProtocolOutput(raw)) {
           turnState.formatRetries += 1
@@ -1123,12 +1187,25 @@ export function createTurnExecutor({
             maxSteps,
             skipConfirmThisStep,
             bashActions,
+            pipelineOwnership: stepPipelineOwnership,
             turnState,
             prefixTracker,
             updateMeter
           })
 
-          if (batchRes?.outcome === 'awaiting_dispatch') return
+          if (batchRes?.outcome === 'awaiting_dispatch') {
+            if (stepPipelineOwnership) {
+              markWaveAwaitingApproval(thread, stepPipelineOwnership.waveIndex, { ownership: stepPipelineOwnership })
+              persistAndNotify()
+            }
+            return
+          }
+          if (batchRes?.outcome === 'dispatch_failed' && stepPipelineOwnership) {
+            degradeWaveToBrainWakeup(thread, stepPipelineOwnership.waveIndex, {
+              ownership: stepPipelineOwnership,
+              reason: 'wave_pre_spawn_failed'
+            })
+          }
           if (batchRes?.outcome === 'async_dispatched') continue
           if (batchRes?.outcome === 'loop_guard_break') {
             turnState.trippedLoopGuard = true
@@ -1262,8 +1339,26 @@ export function createTurnExecutor({
     }
   }
 
+  const dispatchAutoWave = createAutoWaveDispatcher({
+    threadsBaseDir,
+    superAgent,
+    isThreadAsyncEnabled,
+    ensureThreadWorkspace,
+    compileStructuredDispatchToBash,
+    ensureThreadPrefixLedger,
+    createTurnPrefixTracker,
+    createTurnMeterUpdater,
+    DEFAULT_FREEHAND_MAX_STEPS,
+    hasActiveReadOnlyUserConstraint,
+    hasMutatingWorkerSpec,
+    stepDispatcher,
+    recordThreadEvent,
+    persistAndNotify
+  })
+
   return {
     runOfflineSaWorkerFallback,
-    runTurnInBackground
+    runTurnInBackground,
+    dispatchAutoWave
   }
 }

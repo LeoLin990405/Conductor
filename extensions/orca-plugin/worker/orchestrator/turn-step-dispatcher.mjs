@@ -38,6 +38,7 @@ import {
   resolveEffectiveModelLabel
 } from '../runtime/index.mjs'
 import { buildAsyncDispatchFeedback, spawnAsyncBatchWithOptionalBarrier } from './batch-wakeup-barrier.mjs'
+import { recordWaveDispatchResult } from './wave-pipeline.mjs'
 import {
   diffChangedFiles,
   mergeChangedFileLists,
@@ -71,6 +72,8 @@ import {
   detectVerifiedTestPass,
   emitWorkerProgressEvents,
   formatAwaitingDispatchSummary,
+  hasActiveReadOnlyUserConstraint,
+  hasMutatingWorkerSpec,
   mergeLivePillTraces,
   persistFailedStepLogFallback,
   prepareWorkerBlackboardContext,
@@ -323,6 +326,8 @@ export function createTurnStepDispatcher({
     maxSteps,
     skipConfirmThisStep,
     bashActions,
+    pipelineOwnership = null,
+    isAutoWave = false,
     turnState,
     prefixTracker,
     updateMeter
@@ -479,7 +484,11 @@ export function createTurnStepDispatcher({
             return verdict && verdict.status !== 'SKIPPED' ? verdict : null
           })
         )
-    const guardForcedConfirm = !skipConfirmThisStep && guardResults.some((g) => Boolean(g?.shouldBlock))
+    const readOnlyForcedConfirm =
+      !skipConfirmThisStep &&
+      hasActiveReadOnlyUserConstraint(thread) &&
+      hasMutatingWorkerSpec(parsedSpecs)
+    const guardForcedConfirm = !skipConfirmThisStep && (guardResults.some((g) => Boolean(g?.shouldBlock)) || readOnlyForcedConfirm)
     const destructiveSnippets = bashActions
       .map((act) => detectDestructiveCommandMatch(act?.command || ''))
       .filter(Boolean)
@@ -529,6 +538,7 @@ export function createTurnStepDispatcher({
           confirmMode,
           learningMode,
           guardTriggered: guardForcedConfirm,
+          readOnlyTriggered: readOnlyForcedConfirm,
           destructiveTriggered: hasDestructiveAction,
           ...(destructiveReason ? { destructiveReason } : {}),
           createdAt: Date.now(),
@@ -557,6 +567,7 @@ export function createTurnStepDispatcher({
           formatRetries: turnState.formatRetries,
           prefixTurnStats: prefixTracker.getTurnStats(),
           bashActions,
+          ...(pipelineOwnership ? { pipelineOwnership } : {}),
           approvalItems
         })
         updateMeter(step)
@@ -1259,15 +1270,18 @@ export function createTurnStepDispatcher({
         const { spawnedJobs, preSpawnFailures, allPreSpawnFailed } = spawnAsyncBatchWithOptionalBarrier({
           asyncEntries, isParallelBatch, runOneEntry, spawnAsyncBackgroundJob,
           registerBatchBarrier, failPreSpawnJobInBarrier, dropJobFromBarrier,
-          thread, assistantMsg, worktreeInfo, brainId, targetHost, ws, recordThreadEvent
+          thread, assistantMsg, worktreeInfo, brainId, targetHost, ws, recordThreadEvent, pipelineOwnership
         })
+        const waveBarrierId = spawnedJobs.find((j) => j?.batchBarrierId)?.batchBarrierId || null
+        const spawnedJobIds = spawnedJobs.map((j) => j?.id).filter(Boolean)
+        if (pipelineOwnership) recordWaveDispatchResult(thread, pipelineOwnership, { barrierId: waveBarrierId, expectedCount: asyncEntries.length, spawnedJobIds, preSpawnFailedCount: preSpawnFailures.length })
         const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
         const fb = buildAsyncDispatchFeedback({ batchEntries, syncSettled, spawnedJobs, preSpawnFailures, nextMeter })
         loopMessages.push({ role: 'assistant', content: fb.assistantContent })
         loopMessages.push({ role: 'user', content: fb.userContent })
         prefixTracker.compactLoopAndTrackPrefix()
         persistAndNotify()
-        return allPreSpawnFailed ? { outcome: 'dispatch_failed', preSpawnFailures } : { outcome: fb.outcome }
+        return { outcome: allPreSpawnFailed ? 'dispatch_failed' : fb.outcome, spawnedJobIds, expectedCount: asyncEntries.length, preSpawnFailedCount: preSpawnFailures.length, partialFailure: spawnedJobIds.length > 0 && preSpawnFailures.length > 0, barrierId: waveBarrierId, preSpawnFailures }
       }
     }
 

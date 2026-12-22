@@ -82,6 +82,7 @@ function snapshotBarrier(barrier) {
     settledCount: barrier.settled.size,
     remainingCount: Math.max(0, barrier.expectedCount - barrier.settled.size),
     released: barrier.released,
+    ...(barrier.pipelineOwnership ? { pipelineOwnership: barrier.pipelineOwnership } : {}),
     jobIds: [...barrier.jobOrder],
     settledJobIds: Array.from(barrier.settled.keys())
   }
@@ -108,6 +109,7 @@ export function createBatchWakeupBarrierStore() {
     turnId = null,
     jobIds = [],
     worktreePath = null,
+    pipelineOwnership = null,
     createdAt = Date.now()
   } = {}) {
     const cleanJobIds = Array.from(
@@ -127,6 +129,7 @@ export function createBatchWakeupBarrierStore() {
       threadId: tid,
       turnId: turnId || null,
       worktreePath: worktreePath || null,
+      ...(pipelineOwnership ? { pipelineOwnership: Object.freeze({ ...pipelineOwnership }) } : {}),
       createdAt: Number(createdAt) || Date.now(),
       expectedJobIds: new Set(cleanJobIds),
       expectedCount: cleanJobIds.length,
@@ -544,7 +547,8 @@ export function spawnAsyncBatchWithOptionalBarrier({
   brainId,
   targetHost,
   ws,
-  recordThreadEvent = null
+  recordThreadEvent = null,
+  pipelineOwnership = null
 }) {
   const registerFn =
     typeof registerBatchBarrier === 'function'
@@ -603,7 +607,8 @@ export function spawnAsyncBatchWithOptionalBarrier({
       threadId: thread.id,
       turnId: assistantMsg.id,
       jobIds,
-      worktreePath: worktreeInfo?.path || null
+      worktreePath: worktreeInfo?.path || null,
+      ...(pipelineOwnership ? { pipelineOwnership } : {})
     })
     barrierIds.push(barrierId)
     barrierLiveCount.set(barrierId, 0)
@@ -638,7 +643,8 @@ export function spawnAsyncBatchWithOptionalBarrier({
         targetHost,
         ws,
         ...(presetJobId ? { jobId: presetJobId } : {}),
-        ...(entryBarrierId ? { batchBarrierId: entryBarrierId } : {})
+        ...(entryBarrierId ? { batchBarrierId: entryBarrierId } : {}),
+        ...(pipelineOwnership ? { pipelineOwnership } : {})
       })
       if (job && entryBarrierId && !job.batchBarrierId) {
         job.batchBarrierId = entryBarrierId

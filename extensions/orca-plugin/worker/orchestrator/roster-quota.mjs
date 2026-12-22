@@ -253,7 +253,7 @@ export const DEFAULT_ROUTING_POLICY = {
   autoPaused: false,
   maxConcurrentWorkers: 4,
   maxAutoFailoverRetries: 1,
-  maxConsecutiveAutoWakeups: 5,
+  maxConsecutiveAutoWakeups: 12,
   autoFixOnReviewReject: false,
   maxAutoRemediateRounds: 1,
   isolateParallelWorktrees: true,

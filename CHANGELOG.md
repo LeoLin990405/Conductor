@@ -2,6 +2,20 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.5.0] — 2026-12-22
+
+### Added
+- **First-Class Multi-Wave Pipeline Queue (`worker/orchestrator/wave-pipeline.mjs`, `freehand-protocol.mjs`, `turn-executor.mjs`, `async-job-plane.mjs`)**:
+  - Added `dispatch_pipeline` (and optional `nextWaves` on `dispatch_batch`) supporting 1–6 waves with strict fail-closed validation and default `wakeupPolicy: "barrier"` for multi-worker pipeline waves.
+  - Supports both `advanceMode: "auto"` (zero-Brain-wait automatic Wave N+1 dispatch routed through `dispatchBashBatch` with full FuguNano/Decision routing, Gate 1 Guard, destructive-command detection, skills/MCP grants, worktree isolation, and Barrier binding) and `advanceMode: "brain"` (wakes Super-Agent with `[MULTI_WAVE_PIPELINE — NEXT_WAVE_PENDING]` while suppressing premature End-of-Run termination).
+  - Enforces chronological read-only degradation for `auto` build waves, `each`-mode sibling failure tracking (`recordRunningWaveFailure`), and clean cancellation across `cancelAllJobs`, `/stop`, and `rejectDispatch`.
+
+### Fixed
+- **Multi-Wave Continuation Brakes Removed (`wakeup-supervision.mjs`, `async-job-plane.mjs`, `roster-quota.mjs`, `turn-context-builder.mjs`)**:
+  - Replaced unconditional End-of-Run termination wording on wave settlement with conditional next-wave continuation (`plan→implement→cross-vendor review→fix→merge`), only outputting the final delivery ledger when all planned stages are complete.
+  - Narrowed `buildReadOnlyWakeupGuardLine` via `hasActiveReadOnlyUserConstraint` so intermediate `--mode plan` / `--role review` workers no longer forbid auto-dispatching subsequent `--mode build` waves unless the user's active chronological thread constraint explicitly requires read-only.
+  - Raised default `maxConsecutiveAutoWakeups` from `5` to `12` (keeping `MAX_CONSECUTIVE_FAILED_WAKEUPS = 3` and `POLICY_SCHEMA_VERSION = 2`) and fixed `turn-context-builder.mjs` `isAsyncWakeup` recognition for `[ASYNC_JOB_EVENT` wakeups.
+
 ## [12.4.1] — 2026-12-22
 
 ### Fixed

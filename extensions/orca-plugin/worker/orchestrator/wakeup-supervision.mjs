@@ -11,7 +11,7 @@ import {
   writeBlackboardBriefFile
 } from '../knowledge/index.mjs'
 import { extractReadableOutput, getLocalHostId } from '../runtime/index.mjs'
-import { lookupRosterEntry, resolveSubstantiveTaskGoal } from './dispatch-planner.mjs'
+import { lookupRosterEntry, resolveGuardUserConstraint, resolveSubstantiveTaskGoal } from './dispatch-planner.mjs'
 import { computeTicketStage, extractStructuredTraceEvents } from './freehand-runtime.mjs'
 import {
   FREEHAND_ORCHESTRATE_COMMANDS,
@@ -190,24 +190,143 @@ export function resolveChatSlashPreflight({ text = '', roster = [], cwd = '', ho
   return resolveFreehandSlashPreflight({ text, roster, cwd, homeDir, hubDir })
 }
 
+// Closed whole-message positive-grammar evaluation for active read-only user constraints (v12.5.0 R7):
+//   - Revocation (strict closed ^...$ grammar evaluated across the ENTIRE user message):
+//     Revoking an existing read-only restriction requires the ENTIRE user message to match an
+//     unambiguous, presently effective, complete authorization utterance (or explicit contrastive
+//     reversal such as "之前只读，现在允许改代码" / "Read-only, but now you may edit."), anchored at
+//     BOTH start (^) and end ($). Because both ends are closed and no arbitrary trailing text or
+//     paragraph-separated conditional prefixes are accepted, unrecognized qualifiers
+//     ("You may edit only with my approval.", "可以修改代码的前提是我批准。"), negated/prohibited
+//     continuations ("Read-only, edits are forbidden."), questions, and multiline/blank-line
+//     conditionals ("If I approve,\n\nproceed to implement.") structurally CANNOT revoke read-only.
+//   - Activation (fail-closed): when a message is NOT a closed positive revocation, every
+//     newline/sentence/comma clause is scanned for explicit prohibitions so standalone or mixed
+//     restrictions ("Read-only\nCan you explain the plan?", "只读，如果发现问题请告诉我。")
+//     always activate read-only.
+const EN_PREFIX = '(?:(?:ok|okay|yes|sure|good|alright|approved|confirmed|now|please)[,.\\s]+)*'
+const EN_AUTH_CORE =
+  '(?:' +
+  '(?:lift|exit|disable|cancel|end)\\s+read[- ]?only(?:\\s+mode)?(?:\\s+and\\s+(?:proceed\\s+to\\s+implement|you\\s+may\\s+(?:now\\s+)?(?:edit|modify|write|implement)|go\\s+ahead\\s+and\\s+(?:edit|modify|write|implement)|edit|modify|write|implement))?' +
+  '|proceed\\s+to\\s+implement' +
+  '|you\\s+may\\s+(?:now\\s+)?(?:edit|modify|write|implement)' +
+  '|go\\s+ahead\\s+and\\s+(?:edit|modify|write|implement)' +
+  '|allow(?:ed)?\\s+to\\s+(?:edit|modify|write|implement)' +
+  '|allow\\s+(?:code\\s+)?(?:edits?|writes?|modifications?)' +
+  ')'
+const EN_BENIGN_TAIL = '(?:\\s+(?:now|please|the\\s+(?:code|files?|changes?|fix|plan|patch)))?'
+
+const CN_PREFIX = '(?:(?:好|好的|行|可以了|同意|已确认|已批准|现在|请|直接)[，,、\\s]*)*'
+const CN_AUTH_CORE =
+  '(?:(?:解除|取消|退出|结束)只读(?:模式)?|放开修改|(?:可以|允许)(?:直接)?(?:修改|改代码|写代码|编辑|改|写)(?:代码|文件)?)(?:了)?'
+const CN_BENIGN_OBJECT = '(?:(?:这个|该|这些|上述|当前)?(?:P[0-3]|bug|缺陷|问题|代码|文件|改动|补丁|方案|它))'
+const CN_BENIGN_TAIL =
+  `(?:[，,、\\s]*(?:直接|请|开始|继续)?(?:把\\s*${CN_BENIGN_OBJECT}\\s*(?:修掉|修复|改掉|改完|实现)|(?:修掉|修复|实现|修改|改代码|写代码|继续)(?:${CN_BENIGN_OBJECT})?))?`
+
+const CLOSED_DIRECT_REVOCATION_RE = new RegExp(
+  [
+    `^\\s*${EN_PREFIX}${EN_AUTH_CORE}${EN_BENIGN_TAIL}[.!\\s]*$`,
+    `^\\s*${CN_PREFIX}${CN_AUTH_CORE}${CN_BENIGN_TAIL}[。！!\\s]*$`
+  ].join('|'),
+  'i'
+)
+
+const CLOSED_CONTRASTIVE_REVOCATION_RE = new RegExp(
+  [
+    `^\\s*(?:(?:之前|以前|刚才|前面|本来|原先)(?:是|为)?(?:严格)?)?只读(?:模式)?[，,。\\s]+(?:(?:但|但是|不过|现在|改|改为|改成|已经|已|请|直接)[，,\\s]*)*${CN_AUTH_CORE}${CN_BENIGN_TAIL}[。！!\\s]*$`,
+    `^\\s*(?:(?:previously|earlier|was)\\s+)?read[- ]?only(?:\\s+mode)?[,.:;\\s]+(?:(?:but|however|now|please)[,\\s]+)*${EN_AUTH_CORE}${EN_BENIGN_TAIL}[.!\\s]*$`
+  ].join('|'),
+  'i'
+)
+
+const CLAUSE_INTERROGATIVE_RE = new RegExp(
+  [
+    '[?？]\\s*$',
+    '(?:是否|能否|能不能|可不可以|要不要|需不需要|请问|是不是)',
+    '(?:吗|么|呢)\\s*[，,。！!；;]?\\s*$',
+    '^\\s*(?:can|could|may|might|should|shall|would|will|are|is|do|does|did)\\s+(?:i|we|you|it|they|this|that)\\b'
+  ].join('|'),
+  'i'
+)
+
+const PROHIBITION_CLAUSE_RE = new RegExp(
+  [
+    '(?:不|别|勿|未|非|无|禁止|严禁|绝不)(?:能|可|可以|准|得|要|允许|应该|应)?\\s*(?:解除|取消|退出|结束|放开)只读',
+    '(?:不|别|勿|未|非|无|禁止|严禁|绝不)(?:能|可|可以|准|得|要|允许|应该|应)?\\s*(?:允许|可以)?\\s*(?:改|修改|写|编辑|动)(?:任何)?(?:代码|文件|写操作)?',
+    '(?:不|别|勿|未|非|无|禁止|严禁|绝不)(?:能|可|可以|准|得|要|允许|应该|应)?\\s*(?:继续|开始)?(?:实现|开发)',
+    '禁止修改任何文件',
+    '禁止[^，。；\\n]{0,12}写操作',
+    '\\b(?:do\\s+not|don[\'’]t|never|not|cannot|can[\'’]t|no)\\s+(?:lift|exit|disable|cancel|end)\\s+read[- ]?only\\b',
+    '\\b(?:do\\s+not|don[\'’]t|never|not|cannot|can[\'’]t|no)\\s+(?:proceed\\s+to\\s+implement|implement|make\\s+(?:any\\s+)?(?:edits?|changes?))\\b',
+    '\\b(?:do\\s+not|don[\'’]t|never|not|cannot|can[\'’]t|no)\\s+(?:allow(?:ed)?\\s+(?:to\\s+)?)?(?:code\\s+)?(?:edits?|writes?|modif(?:y|ications?)|changes?)\\b',
+    '\\b(?:edits?|writes?|modifications?)\\s+(?:are|is)\\s+(?:forbidden|prohibited|disallowed|not\\s+allowed)\\b',
+    '\\bstrict(?:ly)?\\s+read[- ]?only\\b',
+    '(?<!(?:lift|exit|disable|cancel|end)\\s+)\\bread[- ]?only\\b',
+    '\\breadonly\\b',
+    '(?<!(?:解除|取消|退出|结束))只读',
+    '(?:仅|只)(?:做|进行)?(?:只读)?(?:审查|审阅|检查|分析|排查|调研)(?:[，,、\\s]*(?:不|别|勿|禁止)(?:改|修改|写))?'
+  ].join('|'),
+  'i'
+)
+
 /**
- * Build compact execution-fact records for SystemOne Gate 3 (`evaluateResponseGrounding`),
- * combining async wakeup job facts (`_wakeupFact`) with settled turn delegations and
- * retaining head+tail excerpts (up to 1,400 chars) so long digest summaries are verified accurately.
+ * Determine whether the user's ACTIVE chronological safety constraints forbid code edits.
+ *   1. Revocation requires the ENTIRE user message (normalized across line breaks) to match a
+ *      closed ^...$ unambiguous positive authorization grammar, preventing trailing qualifiers,
+ *      negations, questions, or blank-line-separated conditionals from revoking read-only state.
+ *   2. Any non-revoking message scans every sentence/newline/comma clause for explicit
+ *      prohibitions (fail-closed).
  */
-export function buildReadOnlyWakeupGuardLine(thread, pill, effectiveJobStatus) {
-  if (effectiveJobStatus !== 'done') return null
-  const origUserPrompt =
-    (thread?.messages || []).find((m) => m?.role === 'user' && String(m.content || '').trim())?.content || ''
-  const isReadOnly =
-    pill?.execMode === 'plan' ||
-    pill?.role === 'review' ||
-    /(?:只读|禁止修改任何文件|禁止.*写操作|strict(?:ly)?\s+read[- ]?only|read[- ]?only\s+review)/i.test(
-      `${origUserPrompt.slice(0, 600)}\n${pill?.title || ''}`
-    )
-  return isReadOnly
-    ? 'Read-only / review constraint: This job ran in read-only/review mode. Summarize the full findings clearly for the user via {"action":"reply",...}. Do NOT auto-dispatch code-modifying --mode build workers without asking the user first via {"action":"ask",...}.'
-    : null
+export function hasActiveReadOnlyUserConstraint(thread) {
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : []
+  const userTexts = msgs
+    .filter((m) => m?.role === 'user' && String(m.content || '').trim())
+    .map((m) => String(m.content || '').trim())
+  if (userTexts.length === 0) return false
+
+  let readOnlyActive = false
+  for (const text of userTexts) {
+    const wholeMessage = text.replace(/\s*\r?\n\s*/g, ' ').trim()
+    if (
+      !/[?？]/.test(wholeMessage) &&
+      (CLOSED_DIRECT_REVOCATION_RE.test(wholeMessage) || CLOSED_CONTRASTIVE_REVOCATION_RE.test(wholeMessage))
+    ) {
+      readOnlyActive = false
+      continue
+    }
+
+    // Non-revoking message: preserve sentence, single-newline, comma, colon, dash, hyphen, and paren boundaries for fail-closed activation
+    const clauses = text
+      .split(/(?<=[。！？!?;；])|(?<=\.)(?=\s|$)|[，,\r\n：:|()（）]+|\s*(?:—+|–+|--+)\s*|\s+[-/]\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean)
+    for (const clause of clauses) {
+      if (!CLAUSE_INTERROGATIVE_RE.test(clause) && PROHIBITION_CLAUSE_RE.test(clause)) {
+        readOnlyActive = true
+      }
+    }
+  }
+  return readOnlyActive
+}
+
+export function hasMutatingWorkerSpec(specs = []) {
+  return (Array.isArray(specs) ? specs : []).some(
+    (spec) =>
+      spec &&
+      (String(spec.mode || '').toLowerCase() === 'build' ||
+        ['implement', 'architect', 'debug'].includes(String(spec.role || '').toLowerCase()))
+  )
+}
+
+/**
+ * Build an explicit read-only guard line ONLY when the user's active thread constraint forbids
+ * code modification (never solely because an intermediate planning/review worker used `--mode plan`).
+ * Preserved across done, partial, failed, barrier, and single-worker wakeups.
+ */
+export function buildReadOnlyWakeupGuardLine(thread, _pill, _effectiveJobStatus) {
+  if (!hasActiveReadOnlyUserConstraint(thread)) return null
+  const constraintSummary = resolveGuardUserConstraint(thread)
+  return `Read-only user constraint active: The user explicitly restricted this thread to read-only (${constraintSummary.slice(0, 180)}). Summarize findings via {"action":"reply",...} and do NOT auto-dispatch code-modifying --mode build workers without asking first via {"action":"ask",...}.`
 }
 
 export function formatAwaitingDispatchSummary(assistantMsg, approvalItems = []) {
@@ -290,7 +409,7 @@ export function buildEndOfRunManifestBlock(thread, { completedJob = null } = {})
     `[End-of-Run Full Manifest — ALL background jobs finished (${workers.length} total: ${doneCount} done, ${failedCount} failed, sumElapsed=${totalElapsedSec}s)]`,
     ...rows,
     `All Changed Files (${uniqueFiles.length}): ${uniqueFiles.length > 0 ? uniqueFiles.slice(0, 40).join(', ') : 'none'}`,
-    'End-of-Run Delivery Instruction: All background workers for this run have finished. Output ONE complete, structured Chinese Markdown delivery ledger via {"action":"reply","content":"...","memoryProposals":[...]} covering: (1) 子任务完成矩阵（切片/厂商模型/耗时/状态/分支与合入结果）, (2) 改动文件全清单与核心变更摘要, (3) 验证与门禁结果（命令/退出码/通过与未覆盖项）, (4) 遗留风险与待拍板高危项, (5) 如有高价值跨会话经验，必须放到 JSON 顶层字段 "memoryProposals": [{"title":"简短标题","body":"完整事实或坑点","type":"pitfall|decision|preference|fact","tags":["repo"]}] 中，才能在界面弹出实时 memfw 选择确认卡供用户勾选入库（不要只写在 Markdown 正文里）。'
+    'Wave Settlement & Delivery Instruction: All currently active workers have settled. FIRST check whether the user goal still requires a follow-up wave (e.g. research/architect -> implement, implement -> cross-vendor review, review REQUEST_CHANGES/P0/P1 -> fix & re-review, parallel branches -> merge & verify). If a next wave is needed, DO NOT stop on `reply` — immediately dispatch the next wave via {"action":"dispatch_batch","wakeupPolicy":"barrier",...} or {"action":"dispatch_worker",...}. ONLY when all planned phases & verification gates for the user goal are genuinely complete (or blocked on a high-risk/ambiguous decision requiring {"action":"ask",...}), output ONE complete, structured Chinese Markdown delivery ledger via {"action":"reply","content":"...","memoryProposals":[...]} covering: (1) 子任务完成矩阵（切片/厂商模型/耗时/状态/分支与合入结果）, (2) 改动文件全清单与核心变更摘要, (3) 验证与门禁结果（命令/退出码/通过与未覆盖项）, (4) 遗留风险与待拍板高危项, (5) 如有高价值跨会话经验，必须放到 JSON 顶层字段 "memoryProposals": [{"title":"简短标题","body":"完整事实或坑点","type":"pitfall|decision|preference|fact","tags":["repo"]}] 中，才能在界面弹出实时 memfw 选择确认卡供用户勾选入库（不要只写在 Markdown 正文里）。'
   ].join('\n')
 }
 
@@ -302,6 +421,8 @@ export function buildAsyncWakeupPromptAndFact({
   liveThread = null,
   liveSiblingJobsBlock = '',
   endOfRunManifestBlock = '',
+  pendingWavesBlock = '',
+  pendingWavesStatusNote = '',
   extractReadableFn = (s) => String(s || ''),
   formatModelIdentityFn = (s) => String(s || ''),
   formatCleanWakeupWorkerLabelFn = (l, id) => l || id || 'worker'
@@ -339,12 +460,16 @@ export function buildAsyncWakeupPromptAndFact({
     eventDirective,
     readOnlyGuardLine,
     liveSiblingJobsBlock || null,
-    endOfRunManifestBlock || null,
+    pendingWavesBlock || pendingWavesStatusNote || endOfRunManifestBlock || null,
     `Output excerpt:\n${sliceReportExcerpt(readableExcerpt, 3200)}`,
     '',
-    endOfRunManifestBlock
-      ? 'Instruction: The final background worker just finished and no active jobs remain. Follow the End-of-Run Delivery Instruction above to output ONE complete structured delivery ledger via {"action":"reply",...}.'
-      : 'Instruction: A background worker event just woke you up. Summarize concisely in Chinese and act on the event (auto-retry with another vendor if instructed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}).'
+    pendingWavesBlock
+      ? 'Instruction: Subsequent waves are queued in [MULTI_WAVE_PIPELINE — NEXT_WAVE_PENDING] above. Do NOT stop on `reply`; immediately dispatch the next wave (or fix wave if P0/P1 findings require remediation).'
+      : pendingWavesStatusNote
+        ? 'Instruction: Active pipeline workers or a pending human approval card have NOT settled yet (see [MULTI_WAVE_PIPELINE — QUEUE_STATUS] above). Summarize this progress concisely in Chinese without prematurely dispatching the next queued wave.'
+        : endOfRunManifestBlock
+          ? 'Instruction: No active jobs remain for this wave. If the user goal still has unexecuted next waves (e.g. plan->implement, implement->cross-vendor review, review REQUEST_CHANGES->fix, branches->merge/verify), IMMEDIATELY dispatch the next wave via dispatch_batch (prefer wakeupPolicy:"barrier") or dispatch_worker. Otherwise follow the Delivery Instruction above to output ONE complete structured delivery ledger via {"action":"reply",...}.'
+          : 'Instruction: A background worker event just woke you up. Summarize concisely in Chinese and act on the event (auto-retry with another vendor if instructed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or conclude via {"action":"reply",...}).'
   ]
     .filter((x) => x !== null)
     .join('\n')

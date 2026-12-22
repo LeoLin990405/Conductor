@@ -32,6 +32,7 @@ import {
   createPrefixLedgerState
 } from './prefix-ledger.mjs'
 import { SUPER_AGENT_ROSTER } from './super-agent.mjs'
+import { MAX_PIPELINE_WAVES, VALID_WAVE_ADVANCE_MODES } from './wave-pipeline.mjs'
 
 export const DEFAULT_FREEHAND_MAX_STEPS = 15
 export const MAX_ADAPTIVE_TIMEOUT_SEC = 7200
@@ -40,6 +41,7 @@ export const MAX_DISPATCH_BATCH_WORKERS = 8
 export const FREEHAND_V2_ACTIONS = Object.freeze([
   'dispatch_worker',
   'dispatch_batch',
+  'dispatch_pipeline',
   'dispatch_fleet',
   'board',
   'memory',
@@ -345,16 +347,17 @@ export function buildFreehandSystemPrompt({
     'You are the single-pane Super-Agent Router in Orca (dsh-superagent; PURE DISPATCHER v2). Reply ONLY with a single JSON object (or one JSON per line / `dispatch_batch` for parallel dispatches; no prose/XML/DSML):',
     '1) {"action":"dispatch_worker","role":"research|architect|implement|review|debug","label":"<中文短标题>","brief":"<任务说明>","mode":"plan|build","effort":"low|medium|high|max","agent":"auto","subagents":"auto","model":"","excludeVendors":[],"skills":[],"mcps":[],"outputFile":"","withMemory":false,"timeoutSec":"auto"}',
     '2) {"action":"dispatch_batch","wakeupPolicy":"each|barrier","workers":[{"role":"...","label":"<中文短标题>","brief":"<独立切片>","mode":"plan|build","effort":"medium|high|max","agent":"auto","subagents":"auto","skills":[],"mcps":[],"outputFile":""}]}',
-    '3) {"action":"dispatch_fleet","host":"<node>","hosts":[],"label":"<中文短标题>","command":"<remote cmd>","ego":false,"timeoutSec":"auto"}',
-    '4) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":4000}',
-    '5) {"action":"memory","op":"read|append|replace|search_memfw","content":"","query":"","limit":6}',
-    '6) {"action":"ask","question":"<中文问题>","options":["<opt1>","<opt2>"],"context":"<1-2 facts>"}',
-    '7) {"action":"reply","content":"<中文Markdown总结>","memoryProposals":[]}',
+    '3) {"action":"dispatch_pipeline","title":"<多波次任务>","waves":[{"label":"Wave1","wakeupPolicy":"barrier","workers":[...]},{"label":"Wave2","advanceMode":"brain|auto","goalHint":"<下一波目标>","workers":[]}]}',
+    '4) {"action":"dispatch_fleet","host":"<node>","hosts":[],"label":"<中文短标题>","command":"<remote cmd>","ego":false,"timeoutSec":"auto"}',
+    '5) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":4000}',
+    '6) {"action":"memory","op":"read|append|replace|search_memfw","content":"","query":"","limit":6}',
+    '7) {"action":"ask","question":"<中文问题>","options":["<opt1>","<opt2>"],"context":"<1-2 facts>"}',
+    '8) {"action":"reply","content":"<中文Markdown总结>","memoryProposals":[]}',
     '',
     'Runtime:',
     `- Workspace: ${worktreeName || 'default'} (${worktreePath || os.homedir()})`,
-    `- Memory ($SA_MEMORY_FILE): ${memoryFile} | Scratch ($SA_SCRATCH_DIR): ${scratchDir}`,
-    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, delegate planning to `--role architect` + blackboard (`$SA_BLACKBOARD_BRIEF_FILE`); use `dispatch_batch` (or multi-line `dispatch_worker`) to spawn parallel L1 workers in one turn, and set `subagents:"auto"|N` for multi-file/multi-angle L2 sub-agents; parallel `build` auto-isolates worktrees.',
+    `- Memory ($SA_MEMORY_FILE): ${memoryFile} | Scratch ($SA_SCRATCH_DIR): ${scratchDir} | Blackboard ($SA_BLACKBOARD_BRIEF_FILE)`,
+    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, `dispatch_batch` (`wakeupPolicy:"barrier"`) or `dispatch_pipeline` for multi-wave work, `--role architect` for planning, `subagents:"auto"|N`; parallel `build` auto-isolates worktrees.',
     `- Fleet (${fleetHosts.length} nodes${blockedNote}; sa-fleet): use \`dispatch_fleet\` for remote hosts/ego.`
   ]
   if (cleanHost === 'auto') {
@@ -381,7 +384,7 @@ export function buildFreehandSystemPrompt({
     'Rules (enforced at runtime):',
     '- NEVER run raw shell commands (`git`/`ls`/`cat`/`rg`/`ps`) or `{"action":"bash"}` (blocked); use `dispatch_worker`, `dispatch_fleet`, `board`, and `memory` instead.',
     '- Live job status is auto-injected in `[Active Background Jobs]`; never poll workers.',
-    '- Verify unfamiliar frameworks via fast `research` worker; after `implement`, run cross-vendor `review` with `excludeVendors`.',
+    '- Multi-wave autonomy: when a wave finishes and next stages remain (plan→implement→cross-vendor review→fix→merge), immediately dispatch the next wave instead of stopping on `reply`.',
     '- Name workers by real model/brand (e.g. `MiniMax-M4`, `豆包 2.2`, `GLM-5.3`), not legacy IDs.',
     '- A live [METER] accompanies every step.'
   )
@@ -782,6 +785,199 @@ function parseWorkersArray(raw) {
   return null
 }
 
+function expandWorkerListWithBatchRules(rawWorkers, containerObj, { prefix, defaultWakeupPolicy = 'each' }) {
+  const errors = []
+  if (!Array.isArray(rawWorkers) || rawWorkers.length === 0) {
+    errors.push(`${prefix}: "workers" must be a non-empty array`)
+    return { ok: false, workers: [], wakeupPolicy: defaultWakeupPolicy, errors }
+  }
+  if (rawWorkers.length > MAX_DISPATCH_BATCH_WORKERS) {
+    errors.push(
+      `${prefix}: workers count (${rawWorkers.length}) exceeds maximum of ${MAX_DISPATCH_BATCH_WORKERS}; split into smaller batches`
+    )
+  }
+
+  const batchFieldCheck = validateDispatchWorkerFields(containerObj, { requireBrief: false, prefix })
+  if (!batchFieldCheck.ok) {
+    errors.push(...batchFieldCheck.errors)
+  }
+
+  let wakeupPolicy = defaultWakeupPolicy
+  if (hasExplicitProp(containerObj, 'wakeupPolicy')) {
+    if (typeof containerObj.wakeupPolicy !== 'string') {
+      errors.push(`${prefix}: invalid "wakeupPolicy" ${formatDiagnosticValue(containerObj.wakeupPolicy)} (allowed: each, barrier)`)
+    } else {
+      const normPolicy = containerObj.wakeupPolicy.trim().toLowerCase()
+      if (!VALID_WAKEUP_POLICIES.has(normPolicy)) {
+        errors.push(`${prefix}: invalid "wakeupPolicy" ${formatDiagnosticValue(containerObj.wakeupPolicy)} (allowed: each, barrier)`)
+      } else {
+        wakeupPolicy = normPolicy
+      }
+    }
+  }
+
+  const inherited = { ...batchFieldCheck.fields }
+  for (const key of ['model', 'context', 'excludeVendors', 'exclude_vendors', 'withMemory', 'with_memory', 'timeoutSec', 'timeout_s']) {
+    if (containerObj[key] !== undefined && containerObj[key] !== null && containerObj[key] !== '') {
+      inherited[key] = containerObj[key]
+    }
+  }
+
+  const expanded = []
+  for (let i = 0; i < rawWorkers.length; i += 1) {
+    const item = rawWorkers[i]
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push(`${prefix}: workers[${i}]: worker entry must be a JSON object`)
+      continue
+    }
+    const itemCheck = validateDispatchWorkerFields(item, {
+      requireBrief: true,
+      prefix: `${prefix}: workers[${i}]`
+    })
+    if (!itemCheck.ok) {
+      errors.push(...itemCheck.errors)
+      continue
+    }
+    const merged = { ...inherited, ...item, ...itemCheck.fields, action: 'dispatch_worker' }
+    delete merged.maxSubagents
+    delete merged.max_subagents
+    if (itemCheck.fields.subagents !== undefined) {
+      merged.subagents = itemCheck.fields.subagents
+    } else if (batchFieldCheck.fields.subagents !== undefined) {
+      merged.subagents = batchFieldCheck.fields.subagents
+    } else {
+      delete merged.subagents
+    }
+    if (itemCheck.fields.skills !== undefined) {
+      merged.skills = itemCheck.fields.skills
+    } else if (batchFieldCheck.fields.skills !== undefined) {
+      merged.skills = batchFieldCheck.fields.skills
+    } else {
+      delete merged.skills
+    }
+    if (itemCheck.fields.mcps !== undefined) {
+      merged.mcps = itemCheck.fields.mcps
+    } else if (batchFieldCheck.fields.mcps !== undefined) {
+      merged.mcps = batchFieldCheck.fields.mcps
+    } else {
+      delete merged.mcps
+    }
+    const normalized = normalizeFreehandActionObject(merged)
+    if (!normalized) {
+      errors.push(`${prefix}: workers[${i}]: invalid worker entry`)
+      continue
+    }
+    expanded.push(normalized)
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, workers: [], wakeupPolicy, errors }
+  }
+  return { ok: true, workers: expanded, wakeupPolicy, errors: [] }
+}
+
+function validateRawWaveMetadata(rawW, { prefix }) {
+  const errors = []
+  for (const labelKey of ['label', 'title']) {
+    if (hasExplicitProp(rawW, labelKey) && typeof rawW[labelKey] !== 'string') {
+      errors.push(`${prefix}: "${labelKey}" must be a string (got ${formatDiagnosticValue(rawW[labelKey])})`)
+    }
+  }
+  for (const hintKey of ['goalHint', 'goal', 'brief', 'instruction']) {
+    if (hasExplicitProp(rawW, hintKey) && typeof rawW[hintKey] !== 'string') {
+      errors.push(`${prefix}: "${hintKey}" must be a string (got ${formatDiagnosticValue(rawW[hintKey])})`)
+    }
+  }
+  const explicitLabel = (typeof rawW.label === 'string' ? rawW.label : typeof rawW.title === 'string' ? rawW.title : '').trim()
+  const goalHint = (
+    typeof rawW.goalHint === 'string'
+      ? rawW.goalHint
+      : typeof rawW.goal === 'string'
+        ? rawW.goal
+        : typeof rawW.brief === 'string'
+          ? rawW.brief
+          : typeof rawW.instruction === 'string'
+            ? rawW.instruction
+            : ''
+  ).trim()
+  return { ok: errors.length === 0, explicitLabel, goalHint, errors }
+}
+
+function validateSubsequentPipelineWaves(rawSubsequentWaves, { prefix, startIndex = 1 }) {
+  const errors = []
+  const waves = []
+  if (!Array.isArray(rawSubsequentWaves)) {
+    errors.push(`${prefix}: subsequent waves must be an array`)
+    return { ok: false, waves: [], errors }
+  }
+  for (let i = 0; i < rawSubsequentWaves.length; i += 1) {
+    const waveIdx = startIndex + i
+    const rawW = rawSubsequentWaves[i]
+    const wPrefix = `${prefix}: waves[${waveIdx}]`
+    if (!rawW || typeof rawW !== 'object' || Array.isArray(rawW)) {
+      errors.push(`${wPrefix}: wave entry must be a JSON object`)
+      continue
+    }
+    let advanceMode = 'brain'
+    if (hasExplicitProp(rawW, 'advanceMode')) {
+      if (typeof rawW.advanceMode !== 'string' || !VALID_WAVE_ADVANCE_MODES.has(rawW.advanceMode.trim().toLowerCase())) {
+        errors.push(`${wPrefix}: invalid "advanceMode" ${formatDiagnosticValue(rawW.advanceMode)} (allowed: brain, auto)`)
+        continue
+      }
+      advanceMode = rawW.advanceMode.trim().toLowerCase()
+    }
+    const metaRes = validateRawWaveMetadata(rawW, { prefix: wPrefix })
+    if (!metaRes.ok) {
+      errors.push(...metaRes.errors)
+      continue
+    }
+    const { explicitLabel, goalHint } = metaRes
+    const hasWorkersProp = hasExplicitProp(rawW, 'workers')
+    let normalizedWorkers = []
+    let wakeupPolicy = 'barrier'
+
+    if (hasWorkersProp) {
+      const parsedW = parseWorkersArray(rawW.workers)
+      if (!parsedW || parsedW.length === 0) {
+        errors.push(`${wPrefix}: "workers" must be a non-empty array of valid worker objects`)
+        continue
+      }
+      const defaultWp = parsedW.length >= 2 ? 'barrier' : 'each'
+      const res = expandWorkerListWithBatchRules(parsedW, rawW, { prefix: wPrefix, defaultWakeupPolicy: defaultWp })
+      if (!res.ok) {
+        errors.push(...res.errors)
+        continue
+      }
+      normalizedWorkers = res.workers
+      wakeupPolicy = res.wakeupPolicy
+    } else if (advanceMode === 'auto') {
+      errors.push(`${wPrefix}: advanceMode="auto" requires a non-empty "workers" array`)
+      continue
+    } else if (!goalHint) {
+      errors.push(`${wPrefix}: brain-guided wave requires a non-empty "goalHint" (or valid "workers")`)
+      continue
+    }
+
+    if (hasExplicitProp(rawW, 'wakeupPolicy') && !hasWorkersProp) {
+      if (typeof rawW.wakeupPolicy !== 'string' || !VALID_WAKEUP_POLICIES.has(rawW.wakeupPolicy.trim().toLowerCase())) {
+        errors.push(`${wPrefix}: invalid "wakeupPolicy" ${formatDiagnosticValue(rawW.wakeupPolicy)} (allowed: each, barrier)`)
+        continue
+      }
+      wakeupPolicy = rawW.wakeupPolicy.trim().toLowerCase()
+    }
+
+    const label = explicitLabel || `Wave ${waveIdx + 1}`
+    waves.push({
+      label,
+      advanceMode,
+      wakeupPolicy,
+      goalHint,
+      workers: normalizedWorkers
+    })
+  }
+  return { ok: errors.length === 0, waves, errors }
+}
+
 function expandFreehandActionObject(obj, { nextBatchGroupId = null } = {}) {
   const empty = { actions: [], structuredErrors: [], batchErrors: [] }
   if (!obj || typeof obj !== 'object') return empty
@@ -790,110 +986,132 @@ function expandFreehandActionObject(obj, { nextBatchGroupId = null } = {}) {
     Object.prototype.hasOwnProperty.call(obj, 'workers') &&
     obj.workers !== undefined &&
     obj.workers !== null
+  const isPipelineAction = rawAction === 'dispatch_pipeline'
   const isBatchAction = rawAction === 'dispatch_batch' || (rawAction === 'dispatch_worker' && hasWorkersProp)
 
-  if (isBatchAction) {
+  if (isPipelineAction) {
     const errors = []
+    if (!Array.isArray(obj.waves) || obj.waves.length === 0) {
+      errors.push('dispatch_pipeline: "waves" must be a non-empty array')
+      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+    }
+    if (obj.waves.length > MAX_PIPELINE_WAVES) {
+      errors.push(`dispatch_pipeline: waves count (${obj.waves.length}) exceeds maximum of ${MAX_PIPELINE_WAVES}`)
+      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+    }
+    const rawWave0 = obj.waves[0]
+    if (!rawWave0 || typeof rawWave0 !== 'object' || Array.isArray(rawWave0)) {
+      errors.push('dispatch_pipeline: waves[0] must be a JSON object')
+      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+    }
+    for (const topKey of ['title', 'label']) {
+      if (hasExplicitProp(obj, topKey) && typeof obj[topKey] !== 'string') {
+        errors.push(`dispatch_pipeline: "${topKey}" must be a string (got ${formatDiagnosticValue(obj[topKey])})`)
+      }
+    }
+    const w0Meta = validateRawWaveMetadata(rawWave0, { prefix: 'dispatch_pipeline: waves[0]' })
+    if (!w0Meta.ok) {
+      errors.push(...w0Meta.errors)
+    }
+    const rawW0Workers = parseWorkersArray(rawWave0.workers)
+    const defaultW0Policy = Array.isArray(rawW0Workers) && rawW0Workers.length >= 2 ? 'barrier' : 'each'
+    const w0Res = expandWorkerListWithBatchRules(rawW0Workers, rawWave0, {
+      prefix: 'dispatch_pipeline: waves[0]',
+      defaultWakeupPolicy: defaultW0Policy
+    })
+    if (!w0Res.ok) {
+      errors.push(...w0Res.errors)
+    }
+
+    const subRes =
+      obj.waves.length > 1
+        ? validateSubsequentPipelineWaves(obj.waves.slice(1), { prefix: 'dispatch_pipeline', startIndex: 1 })
+        : { ok: true, waves: [], errors: [] }
+    if (!subRes.ok) {
+      errors.push(...subRes.errors)
+    }
+    if (errors.length > 0) {
+      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+    }
+
+    const wave0Entry = {
+      label: w0Meta.explicitLabel || 'Wave 1',
+      advanceMode: 'auto',
+      wakeupPolicy: w0Res.wakeupPolicy,
+      goalHint: w0Meta.goalHint,
+      workers: w0Res.workers
+    }
+    const topTitle = (typeof obj.title === 'string' ? obj.title : typeof obj.label === 'string' ? obj.label : '').trim()
+    const pipelinePlan = {
+      title: topTitle || wave0Entry.label || '多波次流水线',
+      waves: [wave0Entry, ...subRes.waves]
+    }
+    const batchSize = w0Res.workers.length
+    const batchGroupId = typeof nextBatchGroupId === 'function' ? nextBatchGroupId() : 'bg_0'
+    const tagged = w0Res.workers.map((w, idx) => ({
+      ...w,
+      _batchSize: batchSize,
+      _batchIndex: idx,
+      _batchGroupId: batchGroupId,
+      ...(w0Res.wakeupPolicy === 'barrier' ? { _wakeupPolicy: 'barrier' } : {}),
+      ...(idx === 0 ? { _pipelinePlan: pipelinePlan } : {})
+    }))
+    return { actions: tagged, structuredErrors: [], batchErrors: [] }
+  }
+
+  if (isBatchAction) {
     const rawWorkers = parseWorkersArray(obj.workers)
     if (!rawWorkers) {
-      errors.push(`${rawAction}: "workers" must be a non-empty array`)
-      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+      const err = `${rawAction}: "workers" must be a non-empty array`
+      return { actions: [], structuredErrors: [err], batchErrors: [err] }
     }
-    if (rawWorkers.length === 0) {
-      errors.push(`${rawAction}: "workers" array must not be empty`)
-      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
-    }
-    if (rawWorkers.length > MAX_DISPATCH_BATCH_WORKERS) {
-      errors.push(
-        `${rawAction}: workers count (${rawWorkers.length}) exceeds maximum of ${MAX_DISPATCH_BATCH_WORKERS}; split into smaller batches`
-      )
-    }
+    const batchRes = expandWorkerListWithBatchRules(rawWorkers, obj, {
+      prefix: rawAction,
+      defaultWakeupPolicy: 'each'
+    })
+    const errors = [...batchRes.errors]
 
-    const batchFieldCheck = validateDispatchWorkerFields(obj, { requireBrief: false, prefix: rawAction })
-    if (!batchFieldCheck.ok) {
-      errors.push(...batchFieldCheck.errors)
-    }
-
-    let wakeupPolicy = 'each'
-    if (hasExplicitProp(obj, 'wakeupPolicy')) {
-      if (typeof obj.wakeupPolicy !== 'string') {
-        errors.push(`${rawAction}: invalid "wakeupPolicy" ${formatDiagnosticValue(obj.wakeupPolicy)} (allowed: each, barrier)`)
+    let pipelinePlan = null
+    if (hasExplicitProp(obj, 'nextWaves') && obj.nextWaves !== null) {
+      if (!Array.isArray(obj.nextWaves) || obj.nextWaves.length === 0) {
+        errors.push(`${rawAction}: "nextWaves" must be a non-empty array when provided`)
+      } else if (obj.nextWaves.length + 1 > MAX_PIPELINE_WAVES) {
+        errors.push(`${rawAction}: total waves (${obj.nextWaves.length + 1}) exceeds maximum of ${MAX_PIPELINE_WAVES}`)
       } else {
-        const normPolicy = obj.wakeupPolicy.trim().toLowerCase()
-        if (!VALID_WAKEUP_POLICIES.has(normPolicy)) {
-          errors.push(`${rawAction}: invalid "wakeupPolicy" ${formatDiagnosticValue(obj.wakeupPolicy)} (allowed: each, barrier)`)
-        } else {
-          wakeupPolicy = normPolicy
+        const subRes = validateSubsequentPipelineWaves(obj.nextWaves, { prefix: rawAction, startIndex: 1 })
+        if (!subRes.ok) {
+          errors.push(...subRes.errors)
+        } else if (batchRes.ok) {
+          pipelinePlan = {
+            title: String(obj.title || obj.label || '多波次任务').trim() || '多波次任务',
+            waves: [
+              {
+                label: String(obj.label || 'Wave 1').trim() || 'Wave 1',
+                advanceMode: 'auto',
+                wakeupPolicy: batchRes.wakeupPolicy,
+                goalHint: '',
+                workers: batchRes.workers
+              },
+              ...subRes.waves
+            ]
+          }
         }
       }
-    }
-
-    const inherited = { ...batchFieldCheck.fields }
-    for (const key of ['model', 'context', 'excludeVendors', 'exclude_vendors', 'withMemory', 'with_memory', 'timeoutSec', 'timeout_s']) {
-      if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') {
-        inherited[key] = obj[key]
-      }
-    }
-
-    const expanded = []
-    for (let i = 0; i < rawWorkers.length; i += 1) {
-      const item = rawWorkers[i]
-      if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        errors.push(`${rawAction}: workers[${i}]: worker entry must be a JSON object`)
-        continue
-      }
-      const itemCheck = validateDispatchWorkerFields(item, {
-        requireBrief: true,
-        prefix: `${rawAction}: workers[${i}]`
-      })
-      if (!itemCheck.ok) {
-        errors.push(...itemCheck.errors)
-        continue
-      }
-      const merged = { ...inherited, ...item, ...itemCheck.fields, action: 'dispatch_worker' }
-      delete merged.maxSubagents
-      delete merged.max_subagents
-      if (itemCheck.fields.subagents !== undefined) {
-        merged.subagents = itemCheck.fields.subagents
-      } else if (batchFieldCheck.fields.subagents !== undefined) {
-        merged.subagents = batchFieldCheck.fields.subagents
-      } else {
-        delete merged.subagents
-      }
-      if (itemCheck.fields.skills !== undefined) {
-        merged.skills = itemCheck.fields.skills
-      } else if (batchFieldCheck.fields.skills !== undefined) {
-        merged.skills = batchFieldCheck.fields.skills
-      } else {
-        delete merged.skills
-      }
-      if (itemCheck.fields.mcps !== undefined) {
-        merged.mcps = itemCheck.fields.mcps
-      } else if (batchFieldCheck.fields.mcps !== undefined) {
-        merged.mcps = batchFieldCheck.fields.mcps
-      } else {
-        delete merged.mcps
-      }
-      const normalized = normalizeFreehandActionObject(merged)
-      if (!normalized) {
-        errors.push(`${rawAction}: workers[${i}]: invalid worker entry`)
-        continue
-      }
-      expanded.push(normalized)
     }
 
     if (errors.length > 0) {
       return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
     }
 
-    const batchSize = expanded.length
+    const batchSize = batchRes.workers.length
     const batchGroupId = typeof nextBatchGroupId === 'function' ? nextBatchGroupId() : 'bg_0'
-    const tagged = expanded.map((w, idx) => ({
+    const tagged = batchRes.workers.map((w, idx) => ({
       ...w,
       _batchSize: batchSize,
       _batchIndex: idx,
       _batchGroupId: batchGroupId,
-      ...(wakeupPolicy === 'barrier' ? { _wakeupPolicy: 'barrier' } : {})
+      ...(batchRes.wakeupPolicy === 'barrier' ? { _wakeupPolicy: 'barrier' } : {}),
+      ...(pipelinePlan && idx === 0 ? { _pipelinePlan: pipelinePlan } : {})
     }))
     return { actions: tagged, structuredErrors: [], batchErrors: [] }
   }
@@ -1103,7 +1321,7 @@ export function parseFreehandActions(rawText) {
   if (
     !txt.startsWith('{') &&
     !txt.startsWith('[') &&
-    !/"action"\s*:\s*"(?:dispatch_worker|dispatch_batch|dispatch_fleet|board|memory|bash|ask|reply)"/.test(txt) &&
+    !/"action"\s*:\s*"(?:dispatch_worker|dispatch_batch|dispatch_pipeline|dispatch_fleet|board|memory|bash|ask|reply)"/.test(txt) &&
     !looksLikeMalformedProtocolOutput(txt)
   ) {
     return attachParseDiagnostics([{ action: 'reply', content: txt }], [], [])
@@ -1634,7 +1852,7 @@ export function extractPartialReplyStream(rawAccum) {
   )
   if (dsmlIdx >= 0) {
     const tail = trimmed.slice(dsmlIdx)
-    const isDispatchInvoke = /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?(?:dispatch_worker|dispatch_batch|dispatch_fleet|bash|shell|run_shell|action)["']?/i.test(tail)
+    const isDispatchInvoke = /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?(?:dispatch_worker|dispatch_batch|dispatch_pipeline|dispatch_fleet|bash|shell|run_shell|action)["']?/i.test(tail)
     return { phase: isDispatchInvoke ? 'planning_bash' : 'thinking', content: '' }
   }
   const partialDsmlIdx = trimmed.search(/<\s*(?:[｜|]+\s*(?:D(?:S(?:M(?:L)?)?)?)?|(?:\/?\s*)?(?:invoke|calls|function_calls)\b)/i)
@@ -1656,7 +1874,13 @@ export function extractPartialReplyStream(rawAccum) {
   const actionMatch = trimmed.match(/"action"\s*:\s*"([a-zA-Z_]+)"/)
   const action = actionMatch ? actionMatch[1].toLowerCase() : null
 
-  if (action === 'bash' || action === 'dispatch_worker' || action === 'dispatch_batch' || action === 'dispatch_fleet') {
+  if (
+    action === 'bash' ||
+    action === 'dispatch_worker' ||
+    action === 'dispatch_batch' ||
+    action === 'dispatch_pipeline' ||
+    action === 'dispatch_fleet'
+  ) {
     const labelMatch = trimmed.match(/"label"\s*:\s*"((?:[^"\\]|\\.)*)"/)
     let label = ''
     if (labelMatch) {

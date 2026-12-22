@@ -365,10 +365,17 @@ export async function assembleTurnContext({
     }
 
     let recalledMemoryItems = []
+    const rawUserPrefix = String(userText || '')
+    const isAsyncWakeupTurn =
+      Boolean(assistantMsg?.isAsyncWakeup) ||
+      rawUserPrefix.startsWith('[异步完成唤醒]') ||
+      rawUserPrefix.startsWith('[ASYNC_JOB_EVENT') ||
+      rawUserPrefix.startsWith('[停滞自愈唤醒]') ||
+      rawUserPrefix.startsWith('[MULTI_WAVE_PIPELINE')
     const memRecallPlan = decideMemoryRecallPlan({
       thread,
       userText,
-      isAsyncWakeup: String(userText || '').startsWith('[异步完成唤醒]'),
+      isAsyncWakeup: isAsyncWakeupTurn,
       memoryGate: initialEffectivePolicy?.memoryGate || saSnap?.policy?.memoryGate || null
     })
     assistantMsg._memoryGatePlan = memRecallPlan

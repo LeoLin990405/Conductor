@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { getRoutingExperienceSnapshot } from '../decision/index.mjs'
+import { cancelWavePipeline } from './wave-pipeline.mjs'
 import {
   CLI_CAPABILITIES,
   CONTEXT_PRESETS,
@@ -756,6 +757,7 @@ export function createThreadLifecycle({
       activeAborts.delete(threadId)
     }
     const th = threads.find((t) => t.id === threadId)
+    if (th) cancelWavePipeline(th, 'user_cancelled')
     markThreadInProgressMessagesCancelled(th, { reason: 'user_cancelled', cancelledJobIds, recordThreadEvent })
     persistAndNotify()
     return { ok: true, cancelledJobIds, snapshot: getSnapshot(threadId) }
