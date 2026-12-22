@@ -2,10 +2,15 @@
 /**
  * scripts/check-shared-modules.mjs — Deterministic Shared-Module Parity Guard (v12.0)
  *
- * Orca installs each extension directory (`extensions/orca-toolkit`, `extensions/orca-workspace-views`,
- * etc.) as a standalone plugin bundle, so cross-plugin symlinks or relative `../other-plugin` imports
- * cannot be used safely. Instead, shared worker modules are kept as standalone regular files with a
- * single canonical source, and this deterministic parity check enforces byte-for-byte identity.
+ * Orca installs each extension directory (`extensions/orca-plugin`, `extensions/orca-toolkit`,
+ * `extensions/orca-codexbar-status`) as a standalone plugin bundle, so cross-plugin symlinks or
+ * relative `../other-plugin` imports cannot be used safely. Instead, any mirrored shared worker
+ * modules are kept as standalone regular files with a single canonical source, and this
+ * deterministic parity check enforces byte-for-byte identity.
+ *
+ * Since v12.8.0 (`orca-workspace-views` merged into `orca-toolkit`), `workbench-opener.mjs`
+ * lives as a single canonical file inside `extensions/orca-toolkit/worker/workbench-opener.mjs`
+ * with zero cross-plugin duplicates (`SHARED_MODULE_PAIRS` is empty until another pair is needed).
  *
  * Usage:
  *   node scripts/check-shared-modules.mjs          # verify byte-identical parity (exit 0 / 1)
@@ -20,15 +25,7 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const REPO_ROOT = path.resolve(__dirname, '..')
 
-export const SHARED_MODULE_PAIRS = Object.freeze([
-  Object.freeze({
-    id: 'workbench-opener',
-    canonical: 'extensions/orca-toolkit/worker/workbench-opener.mjs',
-    mirrors: Object.freeze([
-      'extensions/orca-workspace-views/worker/workbench-opener.mjs'
-    ])
-  })
-])
+export const SHARED_MODULE_PAIRS = Object.freeze([])
 
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex')
@@ -118,6 +115,9 @@ if (isMain) {
       console.error(`FAIL: ${err}`)
     }
     process.exit(1)
+  }
+  if (report.results.length === 0) {
+    console.log('OK: 0 cross-plugin mirrored module pairs (all shared modules consolidated)')
   }
   for (const r of report.results) {
     console.log(

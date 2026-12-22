@@ -10,9 +10,9 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.7.0"><img src="https://img.shields.io/badge/release-v12.7.0-2563EB?style=flat-square" alt="Release v12.7.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.8.0"><img src="https://img.shields.io/badge/release-v12.8.0-2563EB?style=flat-square" alt="Release v12.8.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
-  <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 个 Orca 插件"></a>
+  <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 个 Orca 插件"></a>
   <a href="#3-独立验证工程与反熵治理"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 四层验证"></a>
 </p>
 
@@ -60,7 +60,7 @@
 git clone https://github.com/LeoLin990405/Conductor.git
 cd Conductor
 
-# 2. 运行全部 4 个插件测试套件
+# 2. 运行全部 3 个插件测试套件
 npm test
 
 # 3. 运行离线 EDD（Evaluation-Driven Development）轨迹回归检查
@@ -73,23 +73,21 @@ npm run validate:all
 npm run install:conductor
 npm run install:toolkit
 npm run install:codexbar
-npm run install:views
 ```
 
-> **提示**：仓库已内置构建好的前端面板产物。仅在修改 React/TypeScript 源码后才需要执行 `npm install && npm run build:panels && npm run build:views`。
+> **提示**：仓库已内置构建好的前端面板产物。仅在修改 React/TypeScript 源码后才需要执行 `npm install && npm run build:panels`。
 
 ---
 
 ## 包含的插件
 
-Conductor 包含 **4 个原生 Orca Desktop 插件**，可全部安装或按需启用：
+Conductor 包含 **3 个原生 Orca Desktop 插件**，可全部安装或按需启用：
 
 | 插件 ID | 目录 | 职责说明 |
 |---|---|---|
 | `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent 编排主管** — 事件驱动主管工作台、Pure Dispatcher 结构化原语、统一决策平面、Model Radar 与热启动评测场、四层验证（`sa-verify`）、反熵扫描（`sa-entropy`）、实时 Worker 日志轨迹流与交互式 `memfw` 记忆闭环。 |
-| `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent 工具箱** — 忙会话保护的 CLI 自动升级器、记忆与项目中心检索、候选记忆审核，以及跨机浏览器调度。 |
-| `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar 状态栏** — 在 Orca 底部状态栏实时展示多厂商额度遥测（由零外部依赖的 [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py) 驱动）。 |
-| `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **工作区视图** — 紧凑右侧工作区导航、不打断运行中 Agent 的一键专注视图、色标项目分组、活跃/脏仓库过滤与空闲自动整理（[插件说明](extensions/orca-workspace-views/README.md)）。 |
+| `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent 工具箱与项目导航（二合一）** — 单进程托管两个独立右侧栏图标：`项目导航`（不打断运行中 Agent 的一键专注视图、色标项目分组、Worktree/终端/Automations/历史会话管理）与 `工具箱`（忙会话保护 CLI 自动升级、`:8093` 模型桥接、`.memhub` 记忆全景大屏、Blurt 语音队列与机队巡检）（[插件说明](extensions/orca-toolkit/README.md)）。 |
+| `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar 状态栏** — 在 Orca 底部状态栏独立展示 7 个厂商矢量品牌图标与实时额度变色遥测（由零外部依赖的 [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py) 驱动）。 |
 
 ---
 
@@ -265,24 +263,23 @@ chmod 600 ~/.conductor/fleet.json
 Conductor/
 ├── extensions/
 │   ├── orca-plugin/              # local.conductor — 五域 worker/、bin/、editor/、tests/
-│   ├── orca-toolkit/             # local.agent-toolkit
-│   ├── orca-codexbar-status/     # local.codexbar-status
-│   ├── orca-workspace-views/     # local.workspace-views
+│   ├── orca-toolkit/             # local.agent-toolkit — 工具箱 + 项目导航二合一插件
+│   ├── orca-codexbar-status/     # local.codexbar-status — 7 厂商独立底栏状态插件
 │   └── shared-ui/                # 跨插件共享 UI 组件
 ├── scripts/                      # 面板构建、共享模块一致性校验、CodexBar 采集脚本
 ├── DESIGN.md                     # 架构与设计文档
-├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v12.7.0）
+├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v12.8.0）
 └── package.json
 ```
 
 ### 开发常用命令
 
 ```bash
-npm test                                    # 运行全部 4 个插件测试（含五域架构守卫）
+npm test                                    # 运行全部 3 个插件测试（含五域架构守卫）
 npm run eval:edd                            # 运行离线 EDD 轨迹回归评估（DET-01..13）
-node scripts/check-shared-modules.mjs       # 校验跨插件共享模块一致性
-npm run build:panels && npm run build:views # 重新构建前端面板产物（需先 npm install）
-npm run validate:all                        # 校验全部 4 个 Orca 插件清单
+node scripts/check-shared-modules.mjs       # 校验跨插件共享模块无漂移
+npm run build:panels                        # 重新构建全部前端面板产物（需先 npm install）
+npm run validate:all                        # 校验全部 3 个 Orca 插件清单
 ```
 
 *（早期 v1 Python/FastAPI/Web/Desktop 架构只读归档于 git tag `archive/legacy-v1-python`。）*
@@ -291,5 +288,5 @@ npm run validate:all                        # 校验全部 4 个 Orca 插件清�
 
 ## 变更记录与许可证
 
-- **变更记录**：完整版本演进（`v6.0.0` → `v12.7.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
+- **变更记录**：完整版本演进（`v6.0.0` → `v12.8.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
 - **许可证**：[MIT License](LICENSE) · 第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

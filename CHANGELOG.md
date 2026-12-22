@@ -2,6 +2,14 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.8.0] — 2026-12-22
+
+### Changed
+- **Consolidated Companion Plugin (`local.workspace-views` merged into `local.agent-toolkit` v4.0.0)**:
+  - Merged `extensions/orca-workspace-views` into `extensions/orca-toolkit` (`worker/views-service.mjs`, `worker/views-store.mjs`, `worker/git-probe.mjs`, `views-panel/`), consolidating the repository from 4 plugins to **3 native Orca plugins** (`local.conductor`, unified `local.agent-toolkit`, and standalone `local.codexbar-status` preserving all 7 independent vendor status bar tones).
+  - Preserved two independent sidebar icons inside `local.agent-toolkit` (`views`: `项目导航` + `toolkit`: `工具箱`), kept `Mod+Alt+V` Focus Views switching, routed `views:snapshot` pushes explicitly to `{ panel: 'views' }`, and eliminated the cross-plugin duplicate copy of `workbench-opener.mjs`.
+  - Consolidated panel bundling into `npm run build:panels`, updated CI/test scripts (`npm test`, `npm run validate:all`), and removed redundant `extensions/orca-workspace-views/` and `scripts/build-workspace-views.mjs`.
+
 ## [12.7.0] — 2026-12-22
 
 ### Added

@@ -264,31 +264,42 @@ test('v12.0 createPanelPostCoalescer coalesces bursts, supports postImmediate, a
   assert.equal(coalescer.pendingCount(), 0)
 })
 
-test('v12.0 shared-module parity guard verifies workbench-opener.mjs byte-identity and catches drift', async () => {
-  // 1. Live repo parity check via API & CLI
+test('v12.0 shared-module parity guard verifies live repo parity and catches drift on isolated pairs', async () => {
+  // 1. Live repo parity check via API & CLI (0 duplicate mirrors after v12.8.0 workspace-views merge)
   const live = checkSharedModules({ rootDir: REPO_ROOT })
   assert.equal(live.ok, true, `Shared module parity check failed: ${live.errors.join('; ')}`)
   assert.equal(live.checkedPairs, SHARED_MODULE_PAIRS.reduce((n, p) => n + p.mirrors.length, 0))
-  assert.equal(live.results[0].identical, true)
+  assert.equal(
+    fs.existsSync(path.join(REPO_ROOT, 'extensions', 'orca-toolkit', 'worker', 'workbench-opener.mjs')),
+    true,
+    'canonical workbench-opener.mjs must exist inside consolidated orca-toolkit'
+  )
 
   const { stdout } = await execFileAsync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'check-shared-modules.mjs')])
-  assert.match(stdout, /OK: \[workbench-opener\]/)
+  assert.match(stdout, /^OK:/m)
 
   // 2. Drift detection + --sync recovery on an isolated temp workspace
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-mod-parity-'))
   try {
-    const canRel = SHARED_MODULE_PAIRS[0].canonical
-    const mirRel = SHARED_MODULE_PAIRS[0].mirrors[0]
+    const testPairs = [
+      {
+        id: 'workbench-opener',
+        canonical: 'pkg-a/worker/workbench-opener.mjs',
+        mirrors: ['pkg-b/worker/workbench-opener.mjs']
+      }
+    ]
+    const canRel = testPairs[0].canonical
+    const mirRel = testPairs[0].mirrors[0]
     fs.mkdirSync(path.dirname(path.join(tmpDir, canRel)), { recursive: true })
     fs.mkdirSync(path.dirname(path.join(tmpDir, mirRel)), { recursive: true })
     fs.writeFileSync(path.join(tmpDir, canRel), 'export const v = 1\n', 'utf8')
     fs.writeFileSync(path.join(tmpDir, mirRel), 'export const v = 2\n', 'utf8')
 
-    const drifted = checkSharedModules({ rootDir: tmpDir })
+    const drifted = checkSharedModules({ rootDir: tmpDir, pairs: testPairs })
     assert.equal(drifted.ok, false)
     assert.ok(drifted.errors.some((e) => /drift detected/.test(e)))
 
-    const synced = checkSharedModules({ rootDir: tmpDir, sync: true })
+    const synced = checkSharedModules({ rootDir: tmpDir, pairs: testPairs, sync: true })
     assert.equal(synced.ok, true)
     assert.equal(
       fs.readFileSync(path.join(tmpDir, mirRel), 'utf8'),

@@ -20,5 +20,3 @@ jobs:
         run: npm run test:toolkit
       - name: Run local.codexbar-status tests
         run: npm run test:codexbar
-      - name: Run local.workspace-views tests
-        run: npm run test:views

@@ -767,7 +767,7 @@ test('v9.6 E2E [3/3]: All 4 plugins dark mode guards, zero transition: all, and 
   ]
   const standaloneEditorCss = 'extensions/orca-toolkit/editor/styles.css'
   const panelConsumerFiles = [
-    'extensions/orca-workspace-views/panel/src/styles.css',
+    'extensions/orca-toolkit/views-panel/src/styles.css',
     'extensions/orca-toolkit/panel/src/styles.css'
   ]
   const allCheckedCssFiles = [
@@ -811,10 +811,10 @@ test('v9.6 E2E [3/3]: All 4 plugins dark mode guards, zero transition: all, and 
     assert.match(css, /--primary-solid:\s*#D97757/i, `${standaloneEditorCss} --primary-solid must use Claude terracotta #D97757`)
   }
 
-  // 3. Verify panel build script bundles shared-ui/tokens.css into workspace-views & toolkit panels
+  // 3. Verify panel build script bundles shared-ui/tokens.css into toolkit & workspace-views panels
   const buildPanelsScript = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'build-panels.mjs'), 'utf8')
-  assert.match(buildPanelsScript, /orca-workspace-views[\s\S]*sharedDesignSystem:\s*true/)
-  assert.match(buildPanelsScript, /orca-toolkit[\s\S]*sharedDesignSystem:\s*true/)
+  assert.match(buildPanelsScript, /orca-toolkit\/views-panel[\s\S]*sharedDesignSystem:\s*true/)
+  assert.match(buildPanelsScript, /orca-toolkit\/panel[\s\S]*sharedDesignSystem:\s*true/)
 
   // 4. Across ALL 7 CSS files: zero `transition: all`, zero unguarded dark media `:root {`, zero `#2563EB` leaks
   for (const relPath of allCheckedCssFiles) {

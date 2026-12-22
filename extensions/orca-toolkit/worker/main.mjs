@@ -50,6 +50,7 @@ import {
   checkFleetEgoNode,
   probeHomelabFleet
 } from './homelab-service.mjs'
+import { registerWorkspaceViews } from './views-service.mjs'
 
 const MAX_PANEL_POST_BYTES = 200 * 1024
 
@@ -949,6 +950,14 @@ export default async function activate(orca) {
     }
   })
 
+  // Register integrated Workspace Views (项目导航) sidebar, commands, events & status bar
+  let viewsLifecycle = null
+  try {
+    viewsLifecycle = await registerWorkspaceViews(orca)
+  } catch (err) {
+    console.error('[agent-toolkit] failed to initialize workspace views:', String(err?.message || err))
+  }
+
   // Start loopback OpenAI-compatible agent bridge (StepFun OAuth + Custom CLI)
   try {
     const cfg = await getConfig()
@@ -964,6 +973,11 @@ export default async function activate(orca) {
 
   return {
     async deactivate() {
+      if (viewsLifecycle && typeof viewsLifecycle.deactivate === 'function') {
+        const vl = viewsLifecycle
+        viewsLifecycle = null
+        await vl.deactivate()
+      }
       if (logFlushTimer) {
         clearTimeout(logFlushTimer)
         logFlushTimer = null

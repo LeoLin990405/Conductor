@@ -2,10 +2,11 @@
   "manifestVersion": 2,
   "execution": "trusted-worker",
   "id": "agent-toolkit",
-  "name": "Agent Toolkit (CLI · Bridge · Memory · Blurt)",
-  "version": "3.0.3",
+  "name": "Agent Toolkit & Workspace Views",
+  "version": "4.0.0",
   "icon": "images/memory-hub-icon.png",
-  "description": "Unified Orca-native workbench combining compact batch Agent CLI upgrading, 5-provider local model bridge (DeepSeek-1214 / StepFun / MiniMax / Kimi / Manus + Custom CLI), visual Memory Hub center-pane dashboard & HA500 candidate review, and Blurt voice-to-issue queue.",
+  "description": "Unified Orca-native companion workbench combining right-side Workspace Views (project groups, Focus Views, worktree/terminal/automation/session navigation), batch Agent CLI upgrading, 5-provider local model bridge (DeepSeek-1214 / StepFun / MiniMax / Kimi / Manus + Custom CLI), visual Memory Hub center-pane dashboard & candidate review, and Blurt voice-to-issue queue.",
+  "license": "MIT",
   "engines": {
     "orca": ">=1.4.300"
   },
@@ -13,6 +14,14 @@
   "main": "worker/main.mjs",
   "contributes": {
     "panels": [
+      {
+        "id": "views",
+        "title": "项目导航",
+        "icon": "folder",
+        "entry": "views-panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      },
       {
         "id": "toolkit",
         "title": "工具箱",
@@ -68,9 +77,48 @@
       {
         "id": "toolkit.archiveTopics",
         "title": "Toolkit: Incremental Non-Dev Topic Archive"
+      },
+      {
+        "id": "views.cycleFocus",
+        "title": "Workspace Views: 切换项目场景视图"
+      },
+      {
+        "id": "views.showActiveOnly",
+        "title": "Workspace Views: 仅看运行中 / 活跃项目"
+      },
+      {
+        "id": "views.showAll",
+        "title": "Workspace Views: 恢复显示全部项目"
+      },
+      {
+        "id": "views.autoTidy",
+        "title": "Workspace Views: 自动收起闲置项目"
+      },
+      {
+        "id": "views.toggleLeftSidebar",
+        "title": "Workspace Views: 折叠 / 展开原生左侧栏"
+      },
+      {
+        "id": "views.refresh",
+        "title": "Workspace Views: 刷新项目与 Git 状态"
+      }
+    ],
+    "keybindings": [
+      {
+        "key": "Mod+Alt+V",
+        "command": "views.cycleFocus"
       }
     ],
     "statusBarItems": [
+      {
+        "id": "focus-view",
+        "text": "视图: 全部",
+        "icon": "folder",
+        "tone": "neutral",
+        "tooltip": "点击循环切换左侧栏项目场景视图（仅切换显示，不中断后台 Agent）",
+        "alignment": "left",
+        "command": "views.cycleFocus"
+      },
       {
         "id": "cli-updates",
         "text": "CLI 检查中",
@@ -79,6 +127,20 @@
         "tooltip": "点击刷新本机 Agent CLI 更新状态；打开侧栏「工具箱」可一键升级全部",
         "alignment": "right",
         "command": "toolkit.checkClis"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      },
+      {
+        "on": "agent.status.changed"
       }
     ],
     "settings": [
@@ -116,6 +178,41 @@
         "title": "Local Agent Bridge Port",
         "description": "Loopback HTTP port (127.0.0.1) for StepFun OAuth & Custom CLI OpenAI-compatible bridge.",
         "default": 8093
+      },
+      {
+        "key": "configPath",
+        "type": "string",
+        "title": "Workspace Views Config Path",
+        "description": "Local JSON file storing your project groups, focus views, pins, and visual badges.",
+        "default": "~/.conductor/workspace-views.json"
+      },
+      {
+        "key": "protectActiveAgents",
+        "type": "boolean",
+        "title": "Protect Running Agents",
+        "description": "Never hide a project from the native sidebar while it has an agent actively working or waiting for permission.",
+        "default": true
+      },
+      {
+        "key": "respectArchived",
+        "type": "boolean",
+        "title": "Keep Archived Projects Hidden",
+        "description": "Keep projects marked as archived hidden even when switching to the All view.",
+        "default": true
+      },
+      {
+        "key": "activeWindowHours",
+        "type": "number",
+        "title": "Active Window (hours)",
+        "description": "Hours since last workspace activity for a project to appear in the dynamic Active view.",
+        "default": 24
+      },
+      {
+        "key": "idleDays",
+        "type": "number",
+        "title": "Auto-Tidy Idle Threshold (days)",
+        "description": "Hide projects with no active agents and no activity for at least this many days when running Auto-Tidy.",
+        "default": 3
       }
     ]
   },
@@ -125,6 +222,30 @@
     },
     {
       "kind": "workspace:write"
+    },
+    {
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "history:read"
+    },
+    {
+      "kind": "automation:read"
+    },
+    {
+      "kind": "automation:write"
+    },
+    {
+      "kind": "storage:own"
     },
     {
       "kind": "settings:own"

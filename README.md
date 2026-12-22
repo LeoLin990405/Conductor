@@ -10,9 +10,9 @@ Coordinate parallel coding agents across isolated git worktrees, route tasks wit
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.7.0"><img src="https://img.shields.io/badge/release-v12.7.0-2563EB?style=flat-square" alt="Release v12.7.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.8.0"><img src="https://img.shields.io/badge/release-v12.8.0-2563EB?style=flat-square" alt="Release v12.8.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
-  <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca Plugins"></a>
+  <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 Orca Plugins"></a>
   <a href="#3-verification-engineering-and-anti-entropy"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
 </p>
 
@@ -60,7 +60,7 @@ Most multi-agent wrappers blur planning, execution, routing, and verification in
 git clone https://github.com/LeoLin990405/Conductor.git
 cd Conductor
 
-# 2. Run all 4 plugin test suites
+# 2. Run all 3 plugin test suites
 npm test
 
 # 3. Run offline Evaluation-Driven Development (EDD) trajectory checks
@@ -73,23 +73,21 @@ npm run validate:all
 npm run install:conductor
 npm run install:toolkit
 npm run install:codexbar
-npm run install:views
 ```
 
-> **Note:** Pre-built UI bundles are included in the repository. Only run `npm install && npm run build:panels && npm run build:views` when modifying React/TypeScript panel source files.
+> **Note:** Pre-built UI bundles are included in the repository. Only run `npm install && npm run build:panels` when modifying React/TypeScript panel source files.
 
 ---
 
 ## Included Plugins
 
-Conductor ships as a cohesive suite of **4 native Orca Desktop plugins**:
+Conductor ships as a cohesive suite of **3 native Orca Desktop plugins**:
 
 | Plugin ID | Directory | Purpose |
 |---|---|---|
 | `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent Orchestrator** — Event-driven supervisor workbench, Pure Dispatcher primitives, Unified Decision Plane, Model Radar & Warm-Start Arena, 4-layer verification (`sa-verify`), anti-entropy scanner (`sa-entropy`), live worker telemetry, and interactive `memfw` memory loop. |
-| `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent Toolkit** — Busy-session-safe CLI auto-updater, memory & project search hub, candidate review queue, and remote browser fleet dispatch. |
-| `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar Status Bar** — Live multi-provider quota telemetry in the Orca status bar (backed by stdlib-only [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py)). |
-| `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **Workspace Views** — Compact right-side workspace navigator, one-click non-disruptive Focus Views, color-coded project groups, live agent/dirty filters, and idle auto-tidy ([plugin docs](extensions/orca-workspace-views/README.md)). |
+| `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent Toolkit & Workspace Views** — Unified companion plugin hosting two independent sidebar panels (`项目导航` Workspace Views with non-disruptive Focus Views, color-coded project groups, worktree/terminal/automation/session navigation; plus `工具箱` with busy-session-safe CLI auto-updater, `:8093` model bridge, `.memhub` Memory Hub, and Blurt queue) ([plugin docs](extensions/orca-toolkit/README.md)). |
+| `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar Status Bar** — Live multi-provider quota telemetry with 7 independent brand logos & status tones in the Orca status bar (backed by stdlib-only [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py)). |
 
 ---
 
@@ -265,24 +263,23 @@ chmod 600 ~/.conductor/fleet.json
 Conductor/
 ├── extensions/
 │   ├── orca-plugin/              # local.conductor — 5-domain worker/, bin/, editor/, tests/
-│   ├── orca-toolkit/             # local.agent-toolkit
-│   ├── orca-codexbar-status/     # local.codexbar-status
-│   ├── orca-workspace-views/     # local.workspace-views
+│   ├── orca-toolkit/             # local.agent-toolkit — unified Toolkit + Workspace Views
+│   ├── orca-codexbar-status/     # local.codexbar-status — 7-vendor bottom status bar
 │   └── shared-ui/                # Shared UI primitives synced across plugins
 ├── scripts/                      # Panel bundlers, parity checks, CodexBar snapshot script
 ├── DESIGN.md                     # Architecture & design notes
-├── CHANGELOG.md                  # Full release history (v6.0.0 → v12.7.0)
+├── CHANGELOG.md                  # Full release history (v6.0.0 → v12.8.0)
 └── package.json
 ```
 
 ### Development Commands
 
 ```bash
-npm test                                   # Run all 4 plugin test suites (including architecture guards)
+npm test                                   # Run all 3 plugin test suites (including architecture guards)
 npm run eval:edd                           # Run offline EDD trajectory regression suite (DET-01..13)
-node scripts/check-shared-modules.mjs      # Verify shared UI/module parity across plugins
-npm run build:panels && npm run build:views # Rebuild React/TypeScript panel bundles (after npm install)
-npm run validate:all                       # Validate all 4 Orca plugin manifests
+node scripts/check-shared-modules.mjs      # Verify zero drifted shared modules across plugins
+npm run build:panels                       # Rebuild all React/TypeScript panel bundles (after npm install)
+npm run validate:all                       # Validate all 3 Orca plugin manifests
 ```
 
 *(The legacy v1 Python/FastAPI/Web/Desktop implementation is preserved read-only at git tag `archive/legacy-v1-python`.)*
@@ -291,5 +288,5 @@ npm run validate:all                       # Validate all 4 Orca plugin manifest
 
 ## Changelog & License
 
-- **Changelog**: Full version-by-version release history (`v6.0.0` → `v12.7.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
+- **Changelog**: Full version-by-version release history (`v6.0.0` → `v12.8.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
 - **License**: [MIT License](LICENSE) · Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

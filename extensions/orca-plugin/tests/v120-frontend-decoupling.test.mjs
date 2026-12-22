@@ -95,7 +95,7 @@ test('v12.0.0: all 4 plugin main.tsx files wrap <App /> with shared PluginErrorB
       boundaryPattern: /<PluginErrorBoundary[\s\S]*<App \/>[\s\S]*<\/PluginErrorBoundary>/
     },
     {
-      rel: 'extensions/orca-workspace-views/panel/src/main.tsx',
+      rel: 'extensions/orca-toolkit/views-panel/src/main.tsx',
       boundaryPattern: /<PluginErrorBoundary[\s\S]*<App \/>[\s\S]*<\/PluginErrorBoundary>/
     }
   ]
@@ -175,7 +175,7 @@ test('v12.0.0: all 4 plugin production bundles exist and editor/dist/styles.css 
     'extensions/orca-plugin/editor/dist/styles.css',
     'extensions/orca-plugin/panel/dist/app.js',
     'extensions/orca-toolkit/panel/dist/app.js',
-    'extensions/orca-workspace-views/panel/dist/app.js'
+    'extensions/orca-toolkit/views-panel/dist/app.js'
   ]
   for (const rel of bundles) {
     const abs = path.join(REPO_ROOT, rel)

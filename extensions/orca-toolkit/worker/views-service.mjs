@@ -252,7 +252,7 @@ export function buildViewSnapshot({
   }
 }
 
-export default async function activate(orca) {
+export default async function registerWorkspaceViews(orca) {
   const gitCache = createGitProbeCache()
   let lastSnapshot = null
   let refreshTimer = null
@@ -342,7 +342,7 @@ export default async function activate(orca) {
     try {
       const { snap } = await collectSnapshot({ forceGit })
       try {
-        orca.panels.post('views:snapshot', snap)
+        orca.panels.post('views:snapshot', snap, { panel: 'views' })
       } catch {
         // No open panel
       }
@@ -823,4 +823,4 @@ export default async function activate(orca) {
   }
 }
 
-export { activate }
+export { registerWorkspaceViews, registerWorkspaceViews as activate }

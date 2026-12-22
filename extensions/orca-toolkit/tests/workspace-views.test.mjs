@@ -18,7 +18,7 @@ import {
   upsertGroup
 } from '../worker/views-store.mjs'
 import { parseGitPorcelainV1 } from '../worker/git-probe.mjs'
-import activateDefault, { activate, buildOrcaCliEnv, buildViewSnapshot, resolveOrcaCli } from '../worker/main.mjs'
+import activateDefault, { activate, buildOrcaCliEnv, buildViewSnapshot, registerWorkspaceViews, resolveOrcaCli } from '../worker/views-service.mjs'
 
 function makeSampleProjects() {
   return [
@@ -196,6 +196,7 @@ test('worker activate wires panel RPCs, status bar updates, and minimal project.
   const handlers = new Map()
   const commands = new Map()
 
+  const panelPosts = []
   const mockOrca = {
     host: {
       async call(method, params) {
@@ -252,7 +253,7 @@ test('worker activate wires panel RPCs, status bar updates, and minimal project.
     },
     panels: {
       handle(name, fn) { handlers.set(name, fn) },
-      post() {}
+      post(event, payload, opts) { panelPosts.push({ event, payload, opts }) }
     },
     commands: {
       register(id, fn) { commands.set(id, fn) }
@@ -313,30 +314,38 @@ test('worker activate wires panel RPCs, status bar updates, and minimal project.
 
     const resume = await handlers.get('views.resumeSession')({ workspaceId: 'ws-1', agent: 'claude', sessionId: 's-1' })
     assert.equal(resume.ok, true)
+
+    // Verify snapshot pushes target the dedicated 'views' panel so they don't wake toolkit/memory-hub
+    assert.ok(panelPosts.some((p) => p.event === 'views:snapshot' && p.opts?.panel === 'views'))
   } finally {
     if (lifecycle) await lifecycle.deactivate()
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
 
-test('orca-plugin.json manifest is valid v2 with required capabilities', () => {
+test('merged orca-plugin.json manifest is valid v2 with Workspace Views + Toolkit contributions', () => {
   const manifestPath = new URL('../orca-plugin.json', import.meta.url)
   const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
   assert.equal(m.manifestVersion, 2)
-  assert.equal(m.id, 'workspace-views')
-  assert.equal(m.version, '3.0.0')
+  assert.equal(m.id, 'agent-toolkit')
+  assert.equal(m.version, '4.0.0')
+  assert.ok(fs.existsSync(new URL('../views-panel/dist/app.js', import.meta.url)), 'views-panel/dist/app.js bundle must exist')
+  assert.ok(fs.existsSync(new URL('../views-panel/dist/styles.css', import.meta.url)), 'views-panel/dist/styles.css must exist')
   assert.ok(fs.existsSync(new URL('../panel/dist/app.js', import.meta.url)), 'panel/dist/app.js bundle must exist')
   assert.ok(fs.existsSync(new URL('../panel/dist/styles.css', import.meta.url)), 'panel/dist/styles.css must exist')
   assert.equal(m.execution, 'trusted-worker')
   const capKinds = m.capabilities.map((c) => c.kind)
-  for (const required of ['workspace:read', 'workspace:write', 'workspace:create', 'terminal:send', 'agent:read', 'agent:launch', 'history:read', 'automation:read', 'automation:write']) {
+  for (const required of ['workspace:read', 'workspace:write', 'workspace:create', 'terminal:send', 'agent:read', 'agent:launch', 'history:read', 'automation:read', 'automation:write', 'storage:own', 'settings:own', 'notifications:show']) {
     assert.ok(capKinds.includes(required), `missing capability ${required}`)
   }
-  assert.equal(m.contributes.panels.length, 1)
-  assert.equal(m.contributes.statusBarItems.length, 1)
+  assert.equal(m.contributes.panels.length, 2)
+  assert.deepEqual(m.contributes.panels.map((p) => p.id), ['views', 'toolkit'])
+  assert.equal(m.contributes.statusBarItems.length, 2)
+  assert.deepEqual(m.contributes.statusBarItems.map((s) => s.id), ['focus-view', 'cli-updates'])
 
   assert.equal(typeof activateDefault, 'function')
   assert.equal(activateDefault, activate)
+  assert.equal(activateDefault, registerWorkspaceViews)
   // buildViewSnapshot smoke check
   const snap = buildViewSnapshot({ projects: makeSampleProjects(), workspaces: [], config: createEmptyConfig() })
   assert.equal(snap.stats.total, 5)
