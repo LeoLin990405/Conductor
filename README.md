@@ -2,108 +2,229 @@
 
 # Conductor
 
-**Event-Driven, Verification-Engineered Super-Agent Plugin Suite for [Orca Desktop](https://github.com/stablyai/orca)**
+**Event-driven, verification-engineered multi-agent orchestrator suite for [Orca Desktop](https://github.com/stablyai/orca)**
 
-Zero runtime npm dependencies · Pure Node.js ESM · 4 native Orca plugins · **Pure Dispatcher v2** (6-primitive zero-shell `board`/`memory` + structured `dispatch_worker`/`dispatch_fleet`) · **Unified Decision Plane & 3-Tier Warm-Start FuguNano** (`decideDispatch` + 5-role `warmstart-v1` + external JSONL importer + live ECE `calibrationTemperatures`) · Full modular backend & frontend architecture (typed 88-RPC layer) · AlphaCN-aligned pre-send Prompt Refiner & Autopilot · Realtime live log/trace streaming · Cross-worktree Session Blackboard + AOCI/CodeGraph adapter · Jev Cost-to-Outcome `model@effort` routing · 4-layer Verification Engineering (`sa-verify` + `DET-01..13`) · Sigma delayed memory gate · Real-time `memfw` memory loop.
+Coordinate parallel coding agents across isolated git worktrees, route tasks with evidence-calibrated model selection, and enforce independent 4-layer verification — with zero runtime npm dependencies.
 
 **English** · [**简体中文**](README.zh-CN.md)
 
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.7.0"><img src="https://img.shields.io/badge/release-v12.7.0-2563EB?style=flat-square" alt="v12.7.0"></a>
-<a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
-<a href="#included-orca-plugins"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
-<a href="#verification-engineering-v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.7.0"><img src="https://img.shields.io/badge/release-v12.7.0-2563EB?style=flat-square" alt="Release v12.7.0"></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
+  <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca Plugins"></a>
+  <a href="#3-verification-engineering-and-anti-entropy"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
+</p>
+
+<p>
+  <a href="#why-conductor">Why Conductor</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#included-plugins">Plugins</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#core-capabilities">Capabilities</a> ·
+  <a href="#cli-reference">CLI</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#security-model">Security</a>
+</p>
 
 </div>
 
-*(The legacy v1 Python/FastAPI/Web/Desktop architecture is preserved read-only at git tag `archive/legacy-v1-python`.)*
+---
+
+## Why Conductor?
+
+Most multi-agent wrappers blur planning, execution, routing, and verification into one fragile shell loop. Conductor separates them into deterministic, auditable layers:
+
+| Challenge | How Conductor Solves It |
+|---|---|
+| **Orchestrators bloat context & stall on long runs** | Event-driven **Pure Dispatcher** architecture: the supervisor delegates via typed primitives into isolated git worktrees, sleeps between async wakeups, and chains multi-wave pipelines automatically. |
+| **Agents self-certify broken changes** | **Implementer ≠ Verifier**: independent cross-vendor review plus `sa-verify` 4-layer verification (scope/tamper guard, isolated oracle, red-green differential proof, and `DET-01..13` trajectory audit). |
+| **Static model routing wastes quota or underperforms** | **Unified Decision Plane (`decideDispatch`)**: combines live model discovery, preemptible idle benchmarking, 3-tier warm-start priors, 4D cost-to-outcome utility, and live ECE confidence calibration. |
+| **Long sessions thrash prompt caches & lose findings** | **SHA-256 Prefix Ledger** freezes history in immutable epochs, **Sigma Delayed Memory Gate** skips redundant recalls, and a per-thread **Session Blackboard** shares findings across worktrees. |
+| **Heavy runtimes & opaque cloud state** | **Pure Node.js 20+ ESM** with zero runtime npm dependencies; all runtime ledgers, trust stores, and fleet configs live locally under `~/.conductor/` (`0600`). |
 
 ---
 
-## Architecture Overview
+## Quick Start
+
+### Prerequisites
+
+- **Node.js 20+** (zero runtime npm dependencies; `devDependencies` are only needed if you rebuild React UI panels)
+- **Git** (used for isolated worker worktrees and differential verification)
+- **[Orca Desktop](https://github.com/stablyai/orca)** (required for installing plugins and using the desktop UI panels)
+
+### Install & Verify
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/LeoLin990405/Conductor.git
+cd Conductor
+
+# 2. Run all 4 plugin test suites
+npm test
+
+# 3. Run offline Evaluation-Driven Development (EDD) trajectory checks
+npm run eval:edd
+
+# 4. Validate all plugin manifests with Orca CLI
+npm run validate:all
+
+# 5. Hot-install plugins into a running Orca Desktop instance
+npm run install:conductor
+npm run install:toolkit
+npm run install:codexbar
+npm run install:views
+```
+
+> **Note:** Pre-built UI bundles are included in the repository. Only run `npm install && npm run build:panels && npm run build:views` when modifying React/TypeScript panel source files.
+
+---
+
+## Included Plugins
+
+Conductor ships as a cohesive suite of **4 native Orca Desktop plugins**:
+
+| Plugin ID | Directory | Purpose |
+|---|---|---|
+| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent Orchestrator** — Event-driven supervisor workbench, Pure Dispatcher primitives, Unified Decision Plane, Model Radar & Warm-Start Arena, 4-layer verification (`sa-verify`), anti-entropy scanner (`sa-entropy`), live worker telemetry, and interactive `memfw` memory loop. |
+| `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent Toolkit** — Busy-session-safe CLI auto-updater, memory & project search hub, candidate review queue, and remote browser fleet dispatch. |
+| `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar Status Bar** — Live multi-provider quota telemetry in the Orca status bar (backed by stdlib-only [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py)). |
+| `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **Workspace Views** — Compact right-side workspace navigator, one-click non-disruptive Focus Views, color-coded project groups, live agent/dirty filters, and idle auto-tidy ([plugin docs](extensions/orca-workspace-views/README.md)). |
+
+---
+
+## Architecture
+
+### End-to-End Execution Flow
 
 ```text
-User / Slash Command (/plan /review /security /probe)
+User Prompt / Slash Command (/plan /review /security /probe)
         │
         ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Super-Agent Pure Dispatcher v2 (Event-Driven Async Wakeup · Autopilot) │
-│   ├─ Structured Primitives (v12.0–v12.5) ──► dispatch_worker / batch /  │
-│   │   dispatch_pipeline (Multi-Wave Auto-Advance) / fleet / board / mem │
-│   ├─ Prompt Refiner (v11.0) ──► Pre-send card + emergent profile        │
-│   ├─ Session Blackboard + Event Index + AOCI/CodeGraph ──► L2/L1/L0     │
-│   ├─ Prefix Ledger (v12.1) + Sigma Delayed Memory Gate ──► Cache-safe   │
-│   ├─ Security Guard (v12.1) + HCP 3-Tier Harness + Per-Worker Skills/MCP│
-│   └─ Unified Decision Plane & 3-Tier Warm-Start FuguNano (v12.6–v12.7)  │
-│         ├─ decideDispatch Kernel: P1 human-locked trusted priority      │
+│  Super-Agent Pure Dispatcher (Event-Driven Async Wakeup · Autopilot)    │
+│   ├─ Prompt Refiner ──► Pre-send confirmation card & emergent profile   │
+│   ├─ Typed Primitives ──► dispatch_worker / batch / pipeline / fleet    │
+│   │                       in-process zero-shell board & memory          │
+│   ├─ Context Hygiene ──► SHA-256 Prefix Ledger · Sigma Delayed Gate     │
+│   │                      Session Blackboard · Event Index · AOCI/CG     │
+│   └─ Unified Decision Plane (`decideDispatch`)                          │
+│         ├─ Human-locked `trusted` hard priority + `avoidRoles` reroute  │
 │         ├─ 3-Tier Evidence: real (1.0x) > warmstart (0.6x) > prior(0.25)│
-│         ├─ Model Radar + Idle Arena + 5-Role Warm-Start Suite (`sa-models`)│
-│         ├─ Jev 4D Budget Router + Live ECE `calibrationTemperatures`    │
-│         └─ Bayesian+UCB Pair Flywheel + Pre-softmax unhealthy masking   │
+│         ├─ Model Radar + 5-Gate Preemptible Idle Arena (`sa-models`)    │
+│         └─ Jev 4D Utility Router + Live ECE `calibrationTemperatures`   │
 └───────────────┬─────────────────────────────────────────┬───────────────┘
-                │ structured dispatch (`sa-worker`/`fleet`)│ MoL hidden handoff
-                ▼ (Barrier / Wave Queue / L1×L2 Fan-Out)  ▼ (phase / failover only)
-   Isolated Worktree Workers                 Cross-Vendor Reviewer
-   (Codex / Claude / Step-5 / GLM-5.3 /      (generation ≠ review)
-    MiniMax-M4 / Qwen / Local Qwen)
+                │ Isolated Worktrees + Skills/MCP Grants  │ MoL Hidden Handoff
+                ▼ (Barrier / Multi-Wave / L1×L2 Fan-Out)  ▼ (Phase / Failover)
+   Parallel Execution Workers                 Cross-Vendor Independent Review
+   (Codex / Claude / Step-5 / GLM /           (Implementer ≠ Reviewer)
+    MiniMax / Qwen / Local Models)
                 │
                 ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Independent 4-Layer Verification Engineering (`bin/sa-verify`, v10.3+) │
-│   L1 Scope & Test-Tamper Guard   L2 Isolated Deterministic Oracle       │
-│   L3 Red-Green Differential      L4 DET-01..13 Trajectory Audit         │
+│  4-Layer Verification Engineering (`sa-verify`) & Anti-Entropy          │
+│   L1 Scope & Test-Tamper Guard     L2 Isolated Deterministic Oracle     │
+│   L3 Red-Green Differential Proof  L4 DET-01..13 Trajectory Audit       │
 │   └─ Tamper-evident VerificationReceipt (`receiptSha256`) + `sa-entropy`│
 └─────────────────────────────────────────────────────────────────────────┘
                 │
                 ▼
-   memfw Real-Time Memory Confirmation Cards & Cold-Storage Skill Hub
+   Interactive Memory Confirmation (`memfw`) & Scanned Skill Hub
 ```
 
----
+### 5-Domain Acyclic Backend
 
-## Included Orca Plugins
+All core orchestrator backend code under [`extensions/orca-plugin/worker/`](extensions/orca-plugin/worker) follows a strict 5-domain acyclic dependency graph permanently enforced by [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs):
 
-| Plugin Key | Path | Role |
+| Domain | Allowed Imports | Responsibilities |
 |---|---|---|
-| `local.conductor` | [`extensions/orca-plugin`](extensions/orca-plugin) | **Super-Agent Orchestrator**: Event-driven async wakeup supervisor with entry-confirmed Autopilot, Multi-Wave Pipelines (`dispatch_pipeline`), Batch Barrier wakeups, L1×L2 multi-agent sub-agent fan-out, and per-worker Skills/MCP grants; Unified Decision Plane (`decideDispatch`) + Model Radar & Idle Benchmark Arena + 3-Tier Warm-Start FuguNano (`warmstart-v1` + external JSONL importer + live ECE calibration); AlphaCN-aligned Pre-Send Prompt Refiner, Cross-worktree Session Blackboard + Event Index (`sa-events`) + AOCI/CodeGraph adapter, SHA-256 Prefix Ledger, zero-dependency Security Guard, 4-layer Verification Engineering (`sa-verify` + `DET-01..13` + `sa-entropy`), Realtime Worker Live Computer, interactive `memfw` confirmation cards, cold-storage Skill Hub, multi-vendor CLI delegation (`sa-worker`), SSH/Ego-lite fleet (`sa-fleet`), and Auto-Scheduler. |
-| `local.agent-toolkit` | [`extensions/orca-toolkit`](extensions/orca-toolkit) | **Agent Toolkit**: Safe CLI auto-updater (busy-session guard), Memory & Project Hub search, authoritative candidate review, and Ego-lite / CrossDesk browser fleet dispatch. |
-| `local.codexbar-status` | [`extensions/orca-codexbar-status`](extensions/orca-codexbar-status) | **CodexBar Status Bar**: Live multi-provider quota telemetry in the Orca status bar (powered by standalone stdlib [`scripts/codexbar_snapshot.py`](scripts/codexbar_snapshot.py)). |
-| `local.workspace-views` | [`extensions/orca-workspace-views`](extensions/orca-workspace-views) | **Workspace Views**: One-click native left-sidebar Focus Views (via `project.setHidden` without interrupting running agents), collapsible color-coded project groups, live agent & git-dirty filters, worktree quick-jump/rename, and idle auto-tidy. |
+| `runtime/` | `[]` | Headless CLI execution, process-tree watchdogs, git worktree isolation, MCP isolation, fleet transport |
+| `decision/` | `[]` | `decideDispatch` kernel, FuguNano 3-tier experience ledger, Model Radar, 5-role Warm-Start suite, Jev budget router, ECE calibration, `DET-01..13` audit |
+| `knowledge/` | `decision` | Security guard, `.conductor/harness.json` resolution, Session Blackboard, Prompt Refiner, memory proposals, per-worker Skill/MCP grants, AOCI/CodeGraph adapter |
+| `verification/` | `decision` | 4-layer `sa-verify` runner & tamper guard, `sa-entropy` static repo health scanner, 5-dimension AND skill regression gate |
+| `orchestrator/` | `runtime`, `decision`, `knowledge` | Pure Dispatcher protocol, turn executor, multi-wave pipeline & batch barrier, Prefix Ledger, cross-thread event index, typed 88-RPC registry |
+
+Cross-domain imports must pass through each domain's `index.mjs` barrel, and all 88 backend RPC handlers are matched 1:1 by [`supervisorApi.ts`](extensions/orca-plugin/editor/src/lib/supervisorApi.ts).
 
 ---
 
-## Key Capabilities (`v10.3` → `v12.7`)
+## Core Capabilities
 
-### 1. Verification Engineering (`v10.3` → `v11.0`)
-Conductor strictly separates **Implementer** from **Verifier** via [`worker/verification/`](extensions/orca-plugin/worker/verification) and CLI [`bin/sa-verify`](extensions/orca-plugin/bin/sa-verify), producing a tamper-evident `VerificationReceipt` with `receiptSha256`:
+### 1. Event-Driven Orchestration & Multi-Wave Pipelines
+- **Structured Pure Dispatcher**: Replaces fragile shell-string assembly with typed actions (`dispatch_worker`, `dispatch_batch`, `dispatch_pipeline`, `dispatch_fleet`, in-process `board` and `memory`, `ask`, `reply`) compiled deterministically with zero shell-injection surface.
+- **L1 × L2 Parallel Fan-Out & Multi-Wave Queues**: Dispatch up to 8 parallel L1 workers in a single batch with a bounded `M × N ≤ 18` L2 sub-agent budget; chain 1–6 waves (`plan → implement → cross-vendor review → fix → merge`) automatically via `dispatch_pipeline` and single-wakeup `wakeupPolicy: "barrier"`.
+- **Per-Worker Capability Grants**: Assign specific `skills` and allowlisted `mcps` per worker with fail-closed static scanning and ephemeral `0700`/`0600` configs; isolate headless `claude -p` workers with `--strict-mcp-config` by default.
+- **Pre-Send Prompt Refiner, Autopilot & Live Telemetry**: Refine ambiguous requests with an emergent local profile (`~/.conductor/personal-profile.json`), confirm once at entry to enable mid-run Autopilot (gating only genuinely destructive actions), monitor 2s live worker logs/traces/diffs, and receive one consolidated delivery ledger at completion.
 
-- **L1 — Scope & Test-Tamper Guard** ([`contract.mjs`](extensions/orca-plugin/worker/verification/contract.mjs)): Enforces `allowedPaths` / `protectedPaths` (with explicit `allowProtectedMutations`), blocks newly added `skip` / `xfail` / `.only` / `assert True` and assertion deletions, while permitting legitimate removal of obsolete `@pytest.mark.xfail` markers.
-- **L2 — Isolated Deterministic Oracle** ([`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)): Runs frozen checks under a fresh `HOME` / `TMPDIR` sandbox, unsets `MEMFW_HOME` / `SA_MEMFW_VAULT`, and auto-prepends worktree `src/` & `packages/*/src` to `PYTHONPATH` to prevent editable-venv cross-worktree leakage.
-- **L3 — Red-Green Differential Proof** ([`runner.mjs`](extensions/orca-plugin/worker/verification/runner.mjs)): Checks out `baseRef` in a temporary detached worktree, overlays **only** the changed test files from `headRef`, and proves tests **FAIL (Red)** on base and **PASS (Green)** on head — eliminating vacuous always-green tests.
-- **L4 — Trajectory Audit (`DET-01..13`)** ([`eval-regression.mjs`](extensions/orca-plugin/worker/decision/eval-regression.mjs), [`det-rules.mjs`](extensions/orca-plugin/worker/decision/det-rules.mjs)): Deterministically flags shell prompt injection (`DET-05`), duplicate `turn.started` / `worker.runtime` emissions (`DET-06`), off-domain UI skill recalls (`DET-07`), read-only wakeup build escalations (`DET-08`), swapped/excluded-vendor failovers (`DET-09`), incomplete scheduler telemetry (`DET-10`), unclosed turns or queued `step.serialized` stall kills (`DET-11`), `shadow`-mode blocking attention or unisolated parallel `--mode build` workers (`DET-12`), and unblocked security bypasses or multi-turn prefix cache thrashing (`DET-13`).
+### 2. Unified Decision Plane, Model Radar & Warm-Start FuguNano
+- **Single Dispatch Kernel (`decideDispatch`)**: Evaluates human-locked FuguNano `trusted` rules (strict hard priority with non-blocking warnings if a verified capability card flags `avoidRoles`), automatic `avoidRoles` rerouting for unpinned dispatches, Jev 4D cost-to-outcome `model@effort` utility (`economy` / `balanced` / `quality`), pre-softmax cooldown masking, session-sticky locking, and live ECE temperature scaling (`calibrationTemperatures`).
+- **3-Tier Evidence Hierarchy**: Eliminates cold-start guesswork without letting synthetic benchmarks override production truth:
+  - **Tier 1 (`1.0x`)** — Real verified production runs (`sa-verify` / approved review; the **only** tier permitted to auto-promote to `trusted`)
+  - **Tier 2 (`0.6x`)** — Built-in 5-role anti-contamination `warmstart-v1` suite (`implement`, `debug`, `review`, `architect`, `research`) or safely imported external JSONL datasets (`--dataset`)
+  - **Tier 3 (`0.25x`)** — Weak-Beta priors mapped from public benchmark profiles
+- **Model Radar & Preemptible Idle Arena**: Automatically discovers new models from local ACP, `pi --list-models`, and localhost bridges, and benchmarks them only when Conductor is completely idle (5-gate admission + `AbortController` preemption on user activity) inside read-only Node `--permission` sandboxes.
+
+### 3. Verification Engineering and Anti-Entropy
+- **4-Layer Independent Verification (`bin/sa-verify`)**:
+  - **L1 Scope & Test-Tamper Guard**: Enforces `allowedPaths` / `protectedPaths` and blocks newly introduced `skip`, `xfail`, `.only`, `assert True`, or deleted assertions.
+  - **L2 Isolated Deterministic Oracle**: Runs frozen lint/test commands in a clean temporary `HOME`/`TMPDIR` with isolated `PYTHONPATH`.
+  - **L3 Red-Green Differential Proof**: Overlays only changed test files onto `baseRef` to prove tests fail on base (Red) and pass on head (Green).
+  - **L4 Trajectory Audit (`DET-01..13`)**: Deterministically checks session traces for injection, duplicate lifecycle events, off-domain skill recalls, failover violations, stall misclassifications, security bypasses, and prefix cache thrashing.
+- **Repository Anti-Entropy & Skill Regression Gate (`bin/sa-entropy`)**: Deterministic `0–100` static ESM health score across unreferenced exports, oversized files, duplicate functions, and dead commented blocks, paired with a fail-closed 5-dimension AND skill regression gate.
+
+### 4. Context Cache Hygiene, Session Blackboard & Memory Loop
+- **Content-Addressed Prefix Ledger**: Batches tool-result compaction into SHA-256-indexed immutable epochs so historical message prefixes remain byte-identical between epochs, preserving upstream Prompt Cache hits while retaining structured verification anchors (`exitCode`, `receiptSha256`, `logPath`).
+- **Sigma Delayed Memory Gate & MoL Hidden Handoffs**: Skips heavy memory retrieval on fresh short turns, auto-escalates after compaction or cross-session resume, and injects redacted handoff summaries only across phase or failover boundaries.
+- **Cross-Worktree Session Blackboard & Event Index**: Shares `claim_lock` and commit-aware findings across parallel worktrees via `SA_BLACKBOARD_BRIEF_FILE` (strictly separated from permanent memory), pairs with optional read-only AOCI/CodeGraph context, indexes cross-thread `events.jsonl` incrementally via `bin/sa-events`, and surfaces end-of-run learnings as interactive `memfw` confirmation cards.
+
+---
+
+## CLI Reference
+
+All standalone CLIs live in [`extensions/orca-plugin/bin/`](extensions/orca-plugin/bin) and require only Node.js 20+:
+
+| CLI | Purpose |
+|---|---|
+| `sa-worker` | Silent multi-vendor headless worker runner with worktree isolation, failover, provenance & MCP isolation |
+| `sa-verify` | 4-layer independent verification runner emitting tamper-evident `VerificationReceipt` JSON |
+| `sa-models` | Model Radar discovery, 5-role Warm-Start benchmarking (`--full` / `--dataset`), and live ECE calibration |
+| `sa-entropy` | Deterministic repository anti-entropy health scanner (`0–100` score + evidence-backed hotspots) |
+| `sa-events` | Pure-Node incremental cross-thread `events.jsonl` index and query tool |
+| `sa-mem` | Cross-worktree Session Blackboard CLI (`board-put`, `board-claim`, `board-list`, `board-brief`) |
+| `sa-advisor` | Restart-recoverable `interrupt_id` HITL checkpoint & mid-run blackboard advisor |
+| `sa-fleet` | Optional multi-machine SSH / browser fleet dispatcher |
+| `sa-harness-profile` | Inspect and dry-run 3-tier `.conductor/harness.json` resolution |
+| `sa-skill-hub` | On-demand scanned cold-storage skill lookup and auditing |
+| `sa-ctl` | Local supervisor health ping (`activeJobsCount`, `busy`) and control utility |
+
+### Common CLI Examples
 
 ```bash
+# Independent 4-layer verification with Red-Green differential proof
 extensions/orca-plugin/bin/sa-verify \
   --cwd /path/to/repo --base main --head HEAD \
-  --cmd "lint::ruff check src tests" \
-  --cmd "test::pytest -q tests/test_feature.py" \
-  --red-green-test tests/test_feature.py \
-  --red-green-cmd "pytest -q tests/test_feature.py" \
+  --cmd "test::npm test" \
+  --red-green-test tests/feature.test.mjs \
+  --red-green-cmd "node --test tests/feature.test.mjs" \
   --out /tmp/verification-receipt.json --json
+
+# Model Radar status, 5-role Warm-Start, external JSONL import, and ECE calibration
+extensions/orca-plugin/bin/sa-models status
+extensions/orca-plugin/bin/sa-models warmstart --full --model claude/sonnet
+extensions/orca-plugin/bin/sa-models warmstart --dataset /path/to/eval.jsonl --model codex/gpt-5.4
+extensions/orca-plugin/bin/sa-models calibrate --json
+
+# Repository anti-entropy baseline scan
+extensions/orca-plugin/bin/sa-entropy --cwd . --json
 ```
 
-### 2. Jev Cost-to-Outcome Budget Router (`v10.4`)
-Implemented in [`worker/decision/budget-router.mjs`](extensions/orca-plugin/worker/decision/budget-router.mjs):
+---
 
-- **Joint `model@effort` Action Arms**: Evaluates `(agentId, model, effort)` jointly by semantic task difficulty (not raw text length) while respecting per-CLI effort constraints (e.g., `glm-53` `low|high`, `claude` `sonnet` vs `opus`).
-- **4D Utility Weights & Pre-Softmax Unhealthy Masking**: Switch presets at inference time without retraining — `economy` (`27/47/16/10`), `balanced` (`48/22/16/14`), `quality` (`72/4/20/4`), or custom weights (`quality`, `cost`, `latency`, `stability`). Depleted or cooldown nodes are masked **before** softmax so conditional probabilities re-normalize cleanly over healthy survivors.
-- **Session-Level Sticky Routing (`session-sticky`)**: Locks chosen `model@effort` per thread & phase across multi-turn / `async_wakeup` loops to preserve prompt cache and tool conventions, yielding automatically on explicit user override, cross-vendor `review`, parallel `/swarm` fan-out, or upstream failure.
-- **Low-Confidence Escalation & Zero-Training `memfw` Flywheel**: Arm-count-invariant normalized-entropy confidence escalates uncertain non-trivial tasks (never wasting flagship on trivial chores) and distills verified `sa-verify` / `approved` flagship wins into `requiresUserConfirm: true` `memfw` experience drafts.
+## Configuration
 
-### 3. Sigma Delayed Memory Gate, MoL Hidden Handoffs & HCP Repo Harness (`v10.5`)
-- **Delayed Memory Read Gate** ([`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)): In `delayed` mode, skips heavy `memfw` recall on fresh uncompacted short turns, wakes `fast` on explicit history cues, and automatically escalates to `deep` (`balanced` / `accurate` + 1-hop SAG) once `compactFreehandLoopMessages` triggers context compaction or on cross-session resume.
-- **Hidden Cross-Worker Handoff Summary** ([`chat-routing-helpers.mjs`](extensions/orca-plugin/worker/orchestrator/chat-routing-helpers.mjs)): Builds compact, secret-redacted internal handoff records on `thread.hiddenHandoffs` (capped at 6) and injects them **only** across phase transitions (`implement → review`) or failover model switches, preserving byte-identical prefixes for same-worker KV/Prompt Cache reuse.
-- **Repo-Declarative `.conductor/harness.json` & Dry-Run** ([`harness-profile.mjs`](extensions/orca-plugin/worker/knowledge/harness-profile.mjs)): Strict 3-tier `omitted-is-inherited` merge (`global → repo → local`) with symlink/size/secret rejection and `dryRunHarnessResolution` per-field provenance inspection:
+### Repository Harness (`.conductor/harness.json`)
+
+Place an optional `.conductor/harness.json` at any repository root to declare routing presets, memory gate policy, and verification rules. Conductor applies a strict `omitted-is-inherited` 3-tier merge (`global → repo → local`) where local user overrides always win:
 
 ```json
 {
@@ -112,76 +233,15 @@ Implemented in [`worker/decision/budget-router.mjs`](extensions/orca-plugin/work
   "memoryGate": { "mode": "delayed", "compactTriggerChars": 12000 },
   "verification": {
     "mode": "enforce",
-    "protectedPaths": ["vault.yaml"],
-    "commands": [{ "name": "lint", "cmd": "ruff check src tests" }]
+    "protectedPaths": ["package-lock.json"],
+    "commands": [{ "name": "test", "cmd": "npm test" }]
   }
 }
 ```
 
-### 4. Realtime Streaming, Session Blackboard, AOCI/CodeGraph & Prompt Refiner (`v11.0`)
-- **Realtime Running Log & Trace Viewer** ([`RightRail.tsx`](extensions/orca-plugin/editor/src/components/RightRail.tsx), [`chat-store.mjs`](extensions/orca-plugin/worker/orchestrator/chat-store.mjs), [`cli-runner.mjs`](extensions/orca-plugin/worker/runtime/cli-runner.mjs)): Coalesces `zcode`/`pi-jsonl` token deltas to eliminate 1-char spam, normalizes `tool.updated` actions (`⚡ Bash`, `📖 Read`, `✏️ Edit`, `🔌 MCP`), streams live 120KB `metaLogPath` logs & enriched `traceEvents` every 2s with auto-follow / scroll-pause, and guarantees `step-*.log` persistence on failure or watchdog timeout.
-- **Cross-Worktree Shared Session Blackboard** ([`session-blackboard.mjs`](extensions/orca-plugin/worker/knowledge/session-blackboard.mjs), [`bin/sa-mem`](extensions/orca-plugin/bin/sa-mem)): Atomic `0600` per-thread store (strictly separated from `memfw`) with commit-aware staleness, `claim_lock` / `finding` sharing across parallel worktrees & failovers, and prompt-cache-ordered L2/L1/L0 briefs injected via `SA_BLACKBOARD_BRIEF_FILE`.
-- **Optional Read-Only AOCI-CODE + CodeGraph Adapter** ([`aoci-adapter.mjs`](extensions/orca-plugin/worker/knowledge/aoci-adapter.mjs)): Detects `aoci.txt`/`aoci.code.txt` and `.codegraph/` without external coupling, injects relevant FRAS entries before blind scans, and forbids editing `aoci.*.txt` inside parallel worktrees.
-- **AlphaCN-Aligned Pre-Send Prompt Refiner, Autopilot & End-of-Run Manifest** ([`prompt-refiner.mjs`](extensions/orca-plugin/worker/knowledge/prompt-refiner.mjs), [`PromptRefinerCard.tsx`](extensions/orca-plugin/editor/src/components/PromptRefinerCard.tsx)): Zero-preset emergent personal engineering profile (`~/.conductor/personal-profile.json`), instant client-side dimension toggles + 1-line tweak re-refine; confirming once at entry (`entryConfirmed: true`) enables mid-run Autopilot (gating only genuinely destructive actions/enforce guards) and produces ONE complete `[End-of-Run Full Manifest]` delivery ledger when the final background worker settles.
-- **12+ Live-Run Reliability Fixes**: Eliminated false `same_scratch_file` serialization and queued `job.stalled` kills, isolated parallel `--role research --mode build` worktrees, added Chinese quota reset-time cooldown parsing (`[1308]` / `parseQuotaResetMs`), fixed `async_wakeup` grounding with 8KB on-disk artifact facts, upgraded EN/ZH `reviewVerdict` parsing, fixed dual-key restart recovery, and prevented `shadow` supervision false breakers.
+### Optional Multi-Machine Fleet (`~/.conductor/fleet.json`)
 
-### 5. Freehand Pure Dispatcher v2 & Modular Architecture (`v12.0`)
-- **6-Primitive Pure Dispatcher v2** ([`freehand-protocol.mjs`](extensions/orca-plugin/worker/orchestrator/freehand-protocol.mjs), [`dispatcher-ops.mjs`](extensions/orca-plugin/worker/orchestrator/dispatcher-ops.mjs), [`turn-executor.mjs`](extensions/orca-plugin/worker/orchestrator/turn-executor.mjs)): Structured `dispatch_worker` / `dispatch_fleet` actions compile deterministically via `compileStructuredDispatchToBash` with zero shell-injection surface, while `board` and `memory` primitives run natively in-process (`executeInProcessDispatcherOp`) with zero `/bin/sh` spawns and strict symlink/path-traversal guards; strict mode (`isBlockedRawShellFallback`) blocks unsanctioned raw bash fallbacks.
-- **Modular 5-Domain Backend & Typed Frontend RPC Architecture**: Decomposed all legacy backend and frontend monoliths under permanent line-count, acyclic DAG, and export-identity guards; introduced [`supervisorApi.ts`](extensions/orca-plugin/editor/src/lib/supervisorApi.ts) matching all 88 handlers in [`rpc-registry.mjs`](extensions/orca-plugin/worker/orchestrator/rpc-registry.mjs) 1:1, unified [`PluginErrorBoundary.tsx`](extensions/orca-plugin/ui-shared/PluginErrorBoundary.tsx) across all 4 plugin UIs, and added [`scripts/check-shared-modules.mjs`](scripts/check-shared-modules.mjs) parity checks.
-- **L4 Trajectory Audit Hardening (`DET-06` & `DET-07`)**: Deduplicated `turn.started` and `worker.runtime` events in [`chat-store.mjs`](extensions/orca-plugin/worker/orchestrator/chat-store.mjs) and eliminated off-domain UI skill recalls on backend/CLI/infra turns in [`skill-hub.mjs`](extensions/orca-plugin/worker/knowledge/skill-hub.mjs).
-
-### 6. Prefix Ledger, Security Guard, Multi-Wave Pipelines & Per-Worker Grants (`v12.1` → `v12.5`)
-- **Context Cache Prefix Ledger & Anti-Entropy (`v12.1`)**: Deterministic SHA-256 epoch compaction ([`prefix-ledger.mjs`](extensions/orca-plugin/worker/orchestrator/prefix-ledger.mjs)) keeps historical prefixes byte-immutable between epochs to preserve upstream Prompt Cache; [`security-guard.mjs`](extensions/orca-plugin/worker/knowledge/security-guard.mjs) blocks indirect prompt injection, untrusted repo harness addenda, and tainted memory auto-commits; [`bin/sa-entropy`](extensions/orca-plugin/bin/sa-entropy) scores repo health (`0–100`) and enforces a 5-dimension AND skill regression gate.
-- **L1×L2 Multi-Agent Fan-Out, HITL Interrupts & MCP Isolation (`v12.2` → `v12.3`)**: `dispatch_batch` fans out up to 8 parallel L1 workers with an `M × N ≤ 18` L2 sub-agent budget; [`interrupt-advisor.mjs`](extensions/orca-plugin/worker/orchestrator/interrupt-advisor.mjs) & [`bin/sa-advisor`](extensions/orca-plugin/bin/sa-advisor) provide restart-recoverable `interrupt_id` checkpoints; headless `claude -p` isolates idle MCPs via `--strict-mcp-config` by default while the process-classifying watchdog suppresses blind auto-extension during `sleep`/MCP idle polling.
-- **Per-Worker Skills/MCP Grants, Batch Barrier & Cross-Thread Event Index (`v12.4`)**: [`worker-capability-grants.mjs`](extensions/orca-plugin/worker/knowledge/worker-capability-grants.mjs) grants per-worker `skills` and allowlisted `mcps` with full `scanSkillContent` gating; `wakeupPolicy: "barrier"` ([`batch-wakeup-barrier.mjs`](extensions/orca-plugin/worker/orchestrator/batch-wakeup-barrier.mjs)) wakes the Brain once when an entire parallel wave settles; [`bin/sa-events`](extensions/orca-plugin/bin/sa-events) indexes cross-thread `events.jsonl` incrementally in pure Node.
-- **First-Class Multi-Wave Pipeline Queue (`v12.5`)**: [`wave-pipeline.mjs`](extensions/orca-plugin/worker/orchestrator/wave-pipeline.mjs) adds `dispatch_pipeline` (1–6 waves, `advanceMode: "auto" | "brain"`), automatically chaining `plan → implement → cross-vendor review → fix → merge` through full routing, Gate 1 guards, worktree isolation, and Barrier wakeups.
-
-### 7. Model Radar & Idle Benchmark Arena (`v12.6`)
-- **Multi-Source Local Model Discovery** ([`model-radar.mjs`](extensions/orca-plugin/worker/decision/model-radar.mjs), [`bin/sa-models`](extensions/orca-plugin/bin/sa-models)): Discovers and diffs newly shipped models across Orca ACP `agentModels`, `pi --list-models`, localhost `:8093` agent-bridge `/v1/models`, and pluggable probes, persisted atomically (`0600`) in `~/.conductor/model-catalog.json`.
-- **5-Gate Preemptible Idle Arena** ([`model-arena-runner.mjs`](extensions/orca-plugin/worker/orchestrator/model-arena-runner.mjs)): Only benchmarks when Conductor is completely idle (zero active turns/jobs/missions, user idle window, daily cap, and fresh CodexBar vendor quota ceiling), immediately preempting via `AbortController` if the user starts a task, and runs sandboxed read-only (`--mode plan --no-failover`, Node `--permission`) micro-benchmarks with strict worker provenance and cached baseline A/B comparison.
-
-### 8. Unified Decision Plane & 3-Tier Warm-Start FuguNano (`v12.7`)
-- **Single Dispatch Kernel (`decideDispatch`)** ([`decision-kernel.mjs`](extensions/orca-plugin/worker/decision/decision-kernel.mjs)): Unifies FuguNano verifier posteriors, Model Radar / Warm-Start capability cards (`avoidRoles` + `roleScores`), Tier 3 external benchmark weak-Beta priors, Jev 4D budget routing, live Router ECE `calibrationTemperatures` (`routing-policy.json`), and SystemOne/Nemotron backends behind one deterministic pipeline. Enforces **P1 Hard Priority** for human-locked `trusted` rules (emitting non-blocking advisories on `avoidRoles` overlap) while auto-rerouting unpinned dispatches away from weak roles (`arena_avoid_role_rerouted`).
-- **3-Tier Evidence Weighting & 5-Role Warm-Start Suite (`warmstart-v1`)** ([`experience-ledger.mjs`](extensions/orca-plugin/worker/decision/experience-ledger.mjs), [`warmstart-suite.mjs`](extensions/orca-plugin/worker/decision/warmstart-suite.mjs), [`benchmark-priors.mjs`](extensions/orca-plugin/worker/decision/benchmark-priors.mjs), [`warmstart-runner.mjs`](extensions/orca-plugin/worker/orchestrator/warmstart-runner.mjs)): Eliminates cold-start blindness with strict evidence hierarchy (`real_verified: 1.0x > warmstart_benchmark: 0.6x > external_prior: 0.25x`; only real production runs auto-promote to `trusted`). Supports built-in anti-contamination 5-role tasks (`implement`, `debug`, `review`, `architect`, `research`) plus safe external JSONL benchmark imports (`--dataset`, symlink refusal, zero untrusted shell execution).
-- **Decision Domain Modular Split**: Split oversized `fugunano-learner.mjs` and `systemone-engine.mjs` into focused modules (`experience-ledger.mjs`, `playbook-distiller.mjs`, `decision-backend.mjs`, `runtime-gates.mjs`) behind compatibility barrels with a unified `evaluateRuntimeGate(gateId, ctx)` dispatcher (`sa-entropy` `78.5 → 81.8`).
-
-```bash
-# Inspect discovered models, run 5-role Warm-Start (or import custom JSONL), and check live ECE calibration
-extensions/orca-plugin/bin/sa-models status
-extensions/orca-plugin/bin/sa-models warmstart --full --model claude/sonnet
-extensions/orca-plugin/bin/sa-models warmstart --dataset /path/to/custom-eval.jsonl --model codex/gpt-5.4
-extensions/orca-plugin/bin/sa-models calibrate --json
-
-# Run deterministic repository anti-entropy health scan
-extensions/orca-plugin/bin/sa-entropy --cwd . --json
-```
-
----
-
-## Quick Start
-
-```bash
-# 1. Run all 4 plugin test suites (Node 20+, zero runtime dependencies)
-npm test
-
-# 2. Run offline EDD regression evals
-npm run eval:edd
-
-# 3. Validate manifests with Orca CLI
-npm run validate:all
-
-# 4. Hot-install into running Orca Desktop
-npm run install:conductor
-npm run install:toolkit
-npm run install:codexbar
-npm run install:views
-```
-
----
-
-## Optional Multi-Machine Fleet Setup
-
-All machine topology (hostnames, SSH targets, CrossDesk IDs, `reviewHost`, and `blockedHosts` isolation rules) lives strictly outside git in user-local `~/.conductor/fleet.json` (`chmod 0600`). Without it, Conductor defaults cleanly to your local workstation.
+Conductor defaults to local-only execution. To distribute workers across additional machines over SSH, keep your topology strictly outside git with `0600` permissions:
 
 ```bash
 mkdir -p ~/.conductor
@@ -191,24 +251,45 @@ chmod 600 ~/.conductor/fleet.json
 
 ---
 
-## Security & Telemetry Invariants
+## Security Model
 
-- All runtime state under `~/.conductor/*` uses `0600` permissions; raw prompts, code snippets, and credentials are never stored in routing ledgers or training exports.
-- Repo-level `.conductor/harness.json` enforces a strict non-secret allowlist (stripping `env`, `apiKey`, `token`, etc.), refuses symlinks, and never outranks local operator overrides (`~/.conductor/harness-profiles/<domain>.json`).
+- **Local Private State (`0600`)**: All runtime ledgers, blackboards, trust lists, and fleet configs live under `~/.conductor/*` with `0600` permissions; raw prompts, code snippets, and credentials are never written to routing ledgers or telemetry exports.
+- **Zero-Dependency Static Defense (`security-guard.mjs`)**: Scans recalled skills, `.conductor/harness.json` prompt addenda, and memory proposals for indirect prompt injection, Unicode bidi/zero-width obfuscation, credential exfiltration, and config tampering. Untrusted repo addenda require explicit trust in `~/.conductor/trusted-repo-harnesses.json`; tainted memory proposals cannot auto-commit and require 2-step confirmation.
+- **Sandboxed Execution & Isolation**: Repo harness configs reject symlinks and strip secret/env keys; headless Claude workers run with `--strict-mcp-config` by default; benchmark oracles execute inside Node `--permission` read-only sandboxes with minimal env allowlists; external `--dataset` imports refuse symlinks and never execute untrusted shell commands.
+
+---
+
+## Repository Layout & Development
+
+```text
+Conductor/
+├── extensions/
+│   ├── orca-plugin/              # local.conductor — 5-domain worker/, bin/, editor/, tests/
+│   ├── orca-toolkit/             # local.agent-toolkit
+│   ├── orca-codexbar-status/     # local.codexbar-status
+│   ├── orca-workspace-views/     # local.workspace-views
+│   └── shared-ui/                # Shared UI primitives synced across plugins
+├── scripts/                      # Panel bundlers, parity checks, CodexBar snapshot script
+├── DESIGN.md                     # Architecture & design notes
+├── CHANGELOG.md                  # Full release history (v6.0.0 → v12.7.0)
+└── package.json
+```
+
+### Development Commands
+
+```bash
+npm test                                   # Run all 4 plugin test suites (including architecture guards)
+npm run eval:edd                           # Run offline EDD trajectory regression suite (DET-01..13)
+node scripts/check-shared-modules.mjs      # Verify shared UI/module parity across plugins
+npm run build:panels && npm run build:views # Rebuild React/TypeScript panel bundles (after npm install)
+npm run validate:all                       # Validate all 4 Orca plugin manifests
+```
+
+*(The legacy v1 Python/FastAPI/Web/Desktop implementation is preserved read-only at git tag `archive/legacy-v1-python`.)*
+
+---
 
 ## Changelog & License
 
-- **Unified Decision Plane, 3-Tier Warm-Start FuguNano & Decision Modular Split (`v12.7`)**: Built `decision-kernel.mjs` (`decideDispatch` unifying FuguNano, Model Radar/Warm-Start `avoidRoles`, Tier 3 external priors, Jev 4D budget routing, live `calibrationTemperatures`, and SystemOne with P1 human-locked `trusted` priority); upgraded FuguNano to 3-tier evidence weights (`1.0x / 0.6x / 0.25x`) with built-in 5-role `warmstart-v1` + safe external JSONL `--dataset` importer (`sa-models warmstart|calibrate`, 2 new RPCs -> 88/88 parity); split `fugunano-learner.mjs` & `systemone-engine.mjs` into focused modules (`sa-entropy` `78.5 → 81.8`).
-- **Model Radar & Idle Benchmark Arena (`v12.6`)**: Added multi-source local model discovery (`model-radar.mjs`, `bin/sa-models`), zero-token capability priors, 5-gate preemptible idle benchmarking (`model-arena-runner.mjs`) with Node `--permission` sandboxed oracles and strict worker provenance, FuguNano candidate staging, and 6 typed panel RPCs.
-- **First-Class Multi-Wave Pipeline Queue (`v12.5`)**: Added `dispatch_pipeline` (`wave-pipeline.mjs`, 1–6 waves, `advanceMode: "auto" | "brain"`), narrowed intermediate read-only wakeup guards, raised `maxConsecutiveAutoWakeups` to 12, and replaced unconditional wave-end termination with conditional multi-wave continuation.
-- **Per-Worker Skills/MCP Grants, Batch Barrier & Event Index (`v12.4` / `v12.4.1`)**: Added per-worker `skills` / allowlisted `mcps` grants (`worker-capability-grants.mjs`), `wakeupPolicy: "barrier"` single-wakeup wave settlement (`batch-wakeup-barrier.mjs`), pure-Node incremental cross-thread `bin/sa-events` index, negated destructive-command regex fixes, Gate 1 goal anchoring, and transparent confirmation badges.
-- **L1×L2 Multi-Agent Fan-Out, Interrupt Advisor, MCP Isolation & Event-Driven Lessons (`v12.2` / `v12.3`)**: Added 8-worker `dispatch_batch` with `M × N ≤ 18` L2 sub-agent budgets, restart-recoverable `interrupt_id` HITL & `bin/sa-advisor`, `--strict-mcp-config` default Claude worker isolation, process-classifying idle-polling watchdog, unified Blackboard L1 checkpointing, event-driven memory lesson distillation, and decomposition of Top-3 monoliths (`eval-regression`, `turn-executor`, `chat-store`).
-- **Context Cache Prefix Ledger, Security Guard, Router Calibration & Anti-Entropy (`v12.1`)**: Added deterministic SHA-256 epoch compaction (`prefix-ledger.mjs`), zero-dependency indirect-injection / repo-harness trust / memory-taint defense (`security-guard.mjs` + allowlisted telemetry + serialized 2-step tainted confirmation), ECE/Brier router calibration & `DET-13` trajectory checks (`router-calibration.mjs`), and fail-closed repo health scanner `bin/sa-entropy` + 5-dimension AND skill regression gate (`entropy-audit.mjs`).
-- **Freehand Pure Dispatcher v2 & Full Modular Architecture (`v12.0`)**: Upgraded the Supervisor Brain to 6 typed pure-dispatcher primitives (`dispatch_worker`, `dispatch_fleet`, in-process zero-shell `board` & `memory`, `ask`, `reply`), decomposed 6 backend monoliths and 5 frontend monoliths under strict 5-domain DAG and line-count guards, introduced 1:1 typed `supervisorApi.ts` (86/86 RPC parity), unified `PluginErrorBoundary.tsx` across all 4 plugin UIs, added `scripts/check-shared-modules.mjs`, and fixed `DET-06` duplicate lifecycle events & `DET-07` off-domain UI skill recalls.
-- **Custom-Editor Responsiveness & Panel-Post Coalescing (`v11.1.1`)**: Added `createDeltaCoalescer` (`140ms`/`220ms`) and `createPanelPostCoalescer` (per-channel + `50ms` global delta pacing), `requestAnimationFrame` delta batching + `docSession.dispose()` in `App.tsx`, and `WorkbenchErrorBoundary` to eliminate `orca.panels.post` rate-limit floods and iframe freezes.
-- **Pair-Level Experience Flywheel, MemFW Card Fallback & Single-Row Composer (`v11.1`)**: Added `~/.conductor/pair-experience.jsonl` Bayesian+UCB cross-vendor `(implement × review)` pair self-iteration (`recordPairExperience`, `summarizePairExperience`, upgraded `assembleFuguTeam`), defaulted `confirmBeforeDispatch` to `'off'` (`经验自动`, zero routine pairing popups while still gating destructive actions), added `extractMarkdownSuggestedMemoryProposals` fallback + explicit JSON `memoryProposals` schema so end-of-run memory suggestions always pop an interactive `MemoryProposalCard`, enforced single-row `nowrap` composer bar (folding「短句自动优化」into the `⚡` strategy popover), and added `logPath` grounding fallback.
-- **Sliding Liveness Watchdog & `zcode` Streaming (`v10.8`)**: Upgraded `zcode` (`glm-53`) to `--output-format stream-json` (`zcode-stream-json` + terminal `result` completeness guard), added POSIX process-tree CPU-aware `idleTimer` (`parsePsCpuSeconds`, `probeChildProcessTreeCpu`) to extend silently computing workers while still killing zero-CPU stalls, and enabled progress-driven sliding `timeoutMs` extension in `bin/sa-worker` up to a bounded 7,200s ceiling.
-- **Sub-Agent Hardening, Failover Discipline & Trajectory Telemetry (`v10.7`)**: Fixed P0-1..P0-4 (`mcode` `minimax/` model normalization, sticky-route failure invalidation & hint/exclusion safety, persistent `disabledVendors` + comma-split `--exclude-vendor` + atomic cross-process quota cooldown `~/.conductor/vendor-cooldowns.json`, `grok` read-only `plan` mode & `PermissionCancelled` detection, `pi`/`omp` `--mode json` streaming JSONL & `zcode` stderr-noise idle guard), P1-1..P1-3 (clean `worker.failover`/`job.alive_extended`/`scheduler-cursor.json` telemetry, live `[Active Background Jobs]` Brain context injection, zero-factual-claim `SKIPPED` grounding + 6,000-char head+tail excerpt budget), and `DET-09`/`DET-10` trajectory audit rules.
-- **Unified 5-Domain Backend Architecture (`v10.6`)**: Consolidated all backend modules under 5 symmetric barrelled domains (`runtime`, `decision`, `knowledge`, `verification`, `orchestrator`) with top-level facade [`worker/index.mjs`](extensions/orca-plugin/worker/index.mjs), unified [`scheduler.mjs`](extensions/orca-plugin/worker/orchestrator/scheduler.mjs), zero cross-domain barrel bypasses, acyclic DAG, and permanent enforcement via [`backend-architecture.test.mjs`](extensions/orca-plugin/tests/backend-architecture.test.mjs).
-- Release history (`v6.0.0` → `v12.7.0`): [CHANGELOG.md](CHANGELOG.md)
-- License: [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- **Changelog**: Full version-by-version release history (`v6.0.0` → `v12.7.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
+- **License**: [MIT License](LICENSE) · Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
