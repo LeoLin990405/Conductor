@@ -9,6 +9,7 @@
  *   - `./det-rules.mjs`: Deterministic trajectory & thread event audit rules (`DET-01`..`DET-13`) + `/probe` pair detection
  *   - `./edd-evaluator.mjs`: EDD dataset loader, 4-state metrics, gate threshold calibration & scorecard formatter
  *   - `./eval-regression.mjs`: Feedback capture, Promptfoo A/B regression, `/probe` contrastive scorer & compatibility re-exports
+ *   - `./model-radar.mjs`: Multi-source Model Radar diffing, zero-token capability priors, idle admission gates & arena scoring
  */
 
 export * from './fugunano-learner.mjs'
@@ -18,3 +19,5 @@ export * from './router-calibration.mjs'
 export * from './det-rules.mjs'
 export * from './edd-evaluator.mjs'
 export * from './eval-regression.mjs'
+export * from './model-radar.mjs'
+export * from './model-arena-oracle.mjs'

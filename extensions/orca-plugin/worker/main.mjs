@@ -19,6 +19,7 @@ import {
   computeStatusBarPayload,
   createAutoScheduler,
   createInitialWorkerState,
+  createModelRadarServiceForRuntime,
   createSuperAgentManager,
   createSupervisorChatManager,
   drainHandoffInbox,
@@ -318,8 +319,17 @@ export function createWorkerRuntime(orca, options = {}) {
     }
   })
 
+  const modelRadar = createModelRadarServiceForRuntime({
+    options,
+    superAgent,
+    getSupervisorChat: () => supervisorChat,
+    safeHostCall,
+    safePanelPost
+  })
+
   autoScheduler = createAutoScheduler({
     superAgent,
+    onIdleTick: ({ now }) => modelRadar.tickIdleArena({ now }),
     onNotify: (title, body) => {
       void safeHostCall('notifications.show', { title, body })
     },
@@ -471,6 +481,7 @@ export function createWorkerRuntime(orca, options = {}) {
       superAgent,
       supervisorChat,
       autoScheduler,
+      modelRadar,
       syncSuperStatus,
       updateStatusBar,
       resolveFocusedProjectId,
@@ -531,6 +542,7 @@ export function createWorkerRuntime(orca, options = {}) {
       handoffInboxTimer = null
     }
     autoScheduler.stop()
+    modelRadar.stop()
     supervisorChat.stop()
     superAgent.stop()
     for (const d of disposables) {

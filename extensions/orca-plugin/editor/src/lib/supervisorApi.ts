@@ -111,7 +111,14 @@ export const RPC_METHODS = {
   HARNESS_PROFILE_GET: 'supervisor.harnessProfileGet',
   HARNESS_PROFILE_SAVE: 'supervisor.harnessProfileSave',
   HARNESS_PROFILE_ROLLBACK: 'supervisor.harnessProfileRollback',
-  HARNESS_PROFILE_DELETE: 'supervisor.harnessProfileDelete'
+  HARNESS_PROFILE_DELETE: 'supervisor.harnessProfileDelete',
+  // supervisor.* — Model Radar & Idle Benchmark Arena (v12.6.0)
+  MODELS_RADAR_SNAPSHOT: 'supervisor.modelRadarSnapshot',
+  MODELS_SCAN_NOW: 'supervisor.modelRadarScan',
+  MODELS_RUN_BENCHMARK: 'supervisor.modelRadarBenchmark',
+  MODELS_UPDATE_CONFIG: 'supervisor.modelRadarConfig',
+  MODELS_DISMISS_MODEL: 'supervisor.modelRadarDismiss',
+  MODELS_REQUEUE_MODEL: 'supervisor.modelRadarRequeue'
 } as const
 
 export interface SnapshotResponse extends SupervisorSnapshot {}
@@ -546,5 +553,23 @@ export const supervisorApi = {
     callWorker<any>(RPC_METHODS.HARNESS_PROFILE_ROLLBACK, { domain }, 12000),
 
   harnessProfileDelete: (domain: string) =>
-    callWorker<any>(RPC_METHODS.HARNESS_PROFILE_DELETE, { domain }, 12000)
+    callWorker<any>(RPC_METHODS.HARNESS_PROFILE_DELETE, { domain }, 12000),
+
+  // --- Model Radar & Idle Benchmark Arena (v12.6.0) ---
+  getModelRadarSnapshot: () => callWorker<any>(RPC_METHODS.MODELS_RADAR_SNAPSHOT, {}, 8000),
+
+  scanModelsNow: (params: { force?: boolean } = { force: true }) =>
+    callWorker<any>(RPC_METHODS.MODELS_SCAN_NOW, params, 20000),
+
+  runModelBenchmark: (params: { modelKey?: string; force?: boolean; background?: boolean } = {}) =>
+    callWorker<any>(RPC_METHODS.MODELS_RUN_BENCHMARK, { background: true, ...params }, 15000),
+
+  updateModelRadarConfig: (params: Record<string, any>) =>
+    callWorker<any>(RPC_METHODS.MODELS_UPDATE_CONFIG, params, 8000),
+
+  dismissRadarModel: (modelKey: string) =>
+    callWorker<any>(RPC_METHODS.MODELS_DISMISS_MODEL, { modelKey }, 8000),
+
+  requeueRadarModel: (modelKey: string) =>
+    callWorker<any>(RPC_METHODS.MODELS_REQUEUE_MODEL, { modelKey }, 8000)
 }

@@ -176,12 +176,14 @@ export function createAutoScheduler({
   storePath = SCHEDULES_STORE_PATH,
   blurtDbPath = DEFAULT_BLURT_DB_PATH,
   blurtPoller = null,
+  onIdleTick = null,
   onNotify = null,
   onChange = null
 } = {}) {
   let store = loadSchedulerStore(storePath)
   let timer = null
   let ticking = false
+  let stopped = false
 
   function persist() {
     try {
@@ -355,6 +357,11 @@ export function createAutoScheduler({
       }
 
       persist()
+      if (!stopped && firedSchedules.length === 0 && ingestedBlurt.length === 0 && typeof onIdleTick === 'function') {
+        void Promise.resolve()
+          .then(() => onIdleTick({ now: now.getTime() }))
+          .catch(() => {})
+      }
       return { ok: true, firedSchedules, ingestedBlurt }
     } finally {
       ticking = false
@@ -460,6 +467,7 @@ export function createAutoScheduler({
     },
 
     start(intervalMs = 30_000) {
+      stopped = false
       if (timer) return
       timer = setInterval(() => {
         tick().catch(() => {})
@@ -467,6 +475,7 @@ export function createAutoScheduler({
     },
 
     stop() {
+      stopped = true
       if (timer) {
         clearInterval(timer)
         timer = null

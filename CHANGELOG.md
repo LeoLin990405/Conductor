@@ -2,6 +2,16 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.6.0] — 2026-12-22
+
+### Added
+- **Model Radar & Idle Benchmark Arena (`worker/decision/model-radar.mjs`, `worker/orchestrator/model-arena-runner.mjs`, `bin/sa-models`, `bin/sa-worker`)**:
+  - Added multi-source local model discovery & per-source diffing (`Orca ACP agentModels`, `pi --list-models`, localhost-only `redirect: 'error'` `:8093` agent-bridge `/v1/models`, and pluggable `extraProbes`), persisted atomically with `0600` exclusive (`wx`) temp writes, symlink refusal, and crash recovery in `~/.conductor/model-catalog.json`.
+  - Added zero-token static capability prior inference (`inferModelCapabilityPrior`) plus a read-only (`--mode plan`, `--no-failover`) 3-task micro-benchmark suite (`arena-v3`: `arena_implement_fix` executed strictly inside Node `--permission` read-only sandbox with minimal env allowlist and separate oracle harness, `arena_review_bug_hunt` with strict structured-JSON finding/verdict contract eliminating free-form prose ambiguity, `arena_protocol_plan`), strict worker provenance verification (`[sa-worker:provenance]`), 3-state (`pass | fail | invalid`) scoring, diagnostic redaction, and cached validated baseline A/B comparison.
+  - Added 5-gate idle admission (`evaluateIdleArenaGate`: enabled, zero active turns/jobs/missions, user idle window, completion-day cap, and fresh CodexBar `Map` vendor & baseline quota ceiling) wired non-blocking into `createAutoScheduler` (`onIdleTick`) with cross-process `O_EXCL` lease locking and full-lifecycle `AbortController` preemption across discovery, worker, and oracle.
+  - Integrated verified arena outcomes into FuguNano `routing-experience.jsonl` and `routing-playbook.json` (`candidate` staging by default; opt-in `auto_same_vendor` mode strictly checks every matching global trusted rule and never supersedes cross-vendor or conflicting human-trusted rules).
+  - Exposed 6 panel RPC handlers (`supervisor.modelRadarSnapshot`, `supervisor.modelRadarScan`, `supervisor.modelRadarBenchmark` with observable `background` operation IDs, `supervisor.modelRadarConfig`, `supervisor.modelRadarDismiss`, `supervisor.modelRadarRequeue`) with 1:1 `supervisorApi.ts` parity and standalone CLI `bin/sa-models` (`status | scan | benchmark`).
+
 ## [12.5.0] — 2026-12-22
 
 ### Added

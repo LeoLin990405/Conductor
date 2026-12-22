@@ -133,6 +133,7 @@ function parseArgs(argv) {
     skills: [],
     skillsFile: null,
     dryRun: false,
+    noFailover: false,
     excludeVendors: [],
     cwd: process.env.SA_WORKTREE_PATH || process.cwd(),
     timeoutSec: null,
@@ -222,6 +223,7 @@ function parseArgs(argv) {
       }
     }
     else if (a === '--dry-run') opts.dryRun = true
+    else if (a === '--no-failover') opts.noFailover = true
     else if (a === '--exclude-vendor' || a === '-x') {
       const v = argv[++i]
       if (v) {
@@ -757,6 +759,24 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       ? policy.roleBindings[opts.role].trim()
       : null
   let chosen = requestedAgent
+  if (opts.noFailover) {
+    if (!explicitAgentRequested || !chosen || !chosen.available || chosen.depleted || requestedExcluded || requestedCoolingDown) {
+      const reason = !explicitAgentRequested
+        ? '--no-failover requires an explicit --agent'
+        : !chosen
+          ? 'agent not found'
+          : requestedExcluded
+            ? 'agent excluded'
+            : requestedCoolingDown
+              ? 'agent in cooldown'
+              : !chosen.available
+                ? 'agent unavailable'
+                : 'agent depleted'
+      console.error(`[sa-worker] error: --no-failover rejected "${opts.agent}" (${reason})`)
+      runCleanups()
+      process.exit(2)
+    }
+  }
   if (!chosen || !chosen.available || chosen.depleted || requestedExcluded || requestedCoolingDown) {
     if (explicitAgentRequested) {
       const reason = !chosen
@@ -942,6 +962,18 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         emitWorkerMeta(`[sa-worker] runtime: ${provider ? `provider=${provider}, ` : ''}model=${model}, source=${source}`)
       }
     }
+    emitWorkerMeta(
+      `[sa-worker:provenance] ${JSON.stringify({
+        agentId: agent.id,
+        vendor: agent.vendor,
+        requestedModel: opts.model || null,
+        configuredModel: effModel.model || null,
+        actualModel: runtime?.model || null,
+        actualModelSource: runtime?.model ? runtime.source || 'runtime' : null,
+        actualProvider: runtime?.provider || null,
+        failover: Boolean(isFailover)
+      })}`
+    )
     return result
   }
 
@@ -968,11 +1000,11 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
 
   const reroutedFromRequested = Boolean(requestedAgent && chosen && chosen.id !== requestedAgent.id)
   let res = await runOnce(chosen, { isFailover: reroutedFromRequested })
-  if (!res.ok) maybeRecordQuotaCooldown(chosen, res)
+  if (!res.ok && !opts.noFailover) maybeRecordQuotaCooldown(chosen, res)
 
   const triedVendors = normalizeExcludeVendorTokens([...baseExcludeTokens, chosen.vendor, chosen.id])
   let lastAgent = chosen
-  for (let hop = 0; !res.ok && !res.cancelled && !workerAbort.signal.aborted && hop < 2; hop += 1) {
+  for (let hop = 0; !opts.noFailover && !res.ok && !res.cancelled && !workerAbort.signal.aborted && hop < 2; hop += 1) {
     // Re-read shared cooldown file on every hop so concurrent sa-worker processes immediately
     // skip any vendor just marked depleted by a sibling worker.
     const freshCooldowns = readActiveVendorCooldowns()

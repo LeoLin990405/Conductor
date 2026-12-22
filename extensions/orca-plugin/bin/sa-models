@@ -1,0 +1,170 @@
+#!/usr/bin/env node
+/**
+ * sa-models — Conductor Model Radar & Idle Benchmark Arena CLI (v12.6.0)
+ *
+ * Inspect discovered models, trigger multi-source local scans, or run an isolated
+ * A/B micro-benchmark for a newly discovered model on demand.
+ *
+ * Imports backend modules exclusively through domain barrels (`../worker/<domain>/index.mjs`).
+ */
+
+import path from 'node:path'
+
+import {
+  formatModelRadarSummaryMarkdown,
+  sanitizeCatalogForDisplay
+} from '../worker/decision/index.mjs'
+import {
+  MODEL_CATALOG_STORE_PATH,
+  createModelRadarService,
+  loadModelCatalogWithStatus,
+  probeInstalledAgentModels
+} from '../worker/orchestrator/index.mjs'
+
+function printHelp() {
+  console.log(
+    [
+      'Usage: sa-models <status|scan|benchmark> [options]',
+      '',
+      'Commands:',
+      '  status                      Show discovered models, capability cards & idle arena status',
+      '  scan                        Scan local model sources (Orca ACP / bridge :8093) & diff catalog',
+      '  benchmark                   Run isolated /tmp A/B micro-benchmark for a model',
+      '',
+      'Options:',
+      '  --model <agentId:modelId>   Target model key for benchmark (defaults to next untested model)',
+      '  --catalog <path>            Custom model-catalog.json path (default: ~/.conductor/model-catalog.json)',
+      '  --force                     Force re-scan or re-benchmark even if already completed',
+      '  --json                      Output structured JSON',
+      '  --help, -h                  Show this help message'
+    ].join('\n')
+  )
+}
+
+function parseCli(argv) {
+  const opts = {
+    command: 'status',
+    modelKey: '',
+    catalogPath: MODEL_CATALOG_STORE_PATH,
+    force: false,
+    json: false,
+    help: false
+  }
+  const positional = []
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i]
+    const next = () => {
+      if (i + 1 >= argv.length) {
+        console.error(`[sa-models] Missing value for ${a}`)
+        process.exit(2)
+      }
+      i += 1
+      return argv[i]
+    }
+
+    if (a === '--help' || a === '-h') {
+      opts.help = true
+    } else if (a === '--json') {
+      opts.json = true
+    } else if (a === '--force') {
+      opts.force = true
+    } else if (a === '--model' || a === '-m') {
+      opts.modelKey = next()
+    } else if (a.startsWith('--model=')) {
+      opts.modelKey = a.slice('--model='.length)
+    } else if (a === '--catalog') {
+      opts.catalogPath = path.resolve(next())
+    } else if (a.startsWith('--catalog=')) {
+      opts.catalogPath = path.resolve(a.slice('--catalog='.length))
+    } else if (a.startsWith('-')) {
+      console.error(`[sa-models] Unknown option: ${a}`)
+      process.exit(2)
+    } else {
+      positional.push(a)
+    }
+  }
+
+  if (positional.length > 0) {
+    opts.command = positional[0].toLowerCase()
+  }
+  return opts
+}
+
+async function main() {
+  const opts = parseCli(process.argv.slice(2))
+  if (opts.help) {
+    printHelp()
+    return
+  }
+
+  if (!['status', 'scan', 'benchmark'].includes(opts.command)) {
+    console.error(`[sa-models] Unknown command: ${opts.command} (expected status | scan | benchmark)`)
+    process.exit(2)
+  }
+
+  if (opts.command === 'status') {
+    const loaded = loadModelCatalogWithStatus(opts.catalogPath)
+    if (!loaded.ok) {
+      if (opts.json) {
+        process.stdout.write(
+          `${JSON.stringify({ ok: false, error: loaded.error || 'catalog_corrupt', catalogPath: opts.catalogPath }, null, 2)}\n`
+        )
+      } else {
+        console.error(`[sa-models] Failed to read catalog: ${loaded.error || 'catalog_corrupt'}`)
+      }
+      process.exitCode = 1
+      return
+    }
+    if (opts.json) {
+      process.stdout.write(
+        `${JSON.stringify({ ok: true, missing: loaded.missing, catalogPath: opts.catalogPath, catalog: sanitizeCatalogForDisplay(loaded.catalog) }, null, 2)}\n`
+      )
+    } else {
+      process.stdout.write(`${formatModelRadarSummaryMarkdown(loaded.catalog)}\n`)
+    }
+    return
+  }
+
+  let cliSuperAgent = null
+  if (opts.command === 'scan') {
+    const agentModels = await probeInstalledAgentModels().catch(() => ({}))
+    cliSuperAgent = { getSnapshot: () => ({ agentModels, roster: [] }) }
+  }
+
+  const service = createModelRadarService({
+    superAgent: cliSuperAgent,
+    catalogPath: opts.catalogPath,
+    experiencePath: opts.catalogPath === MODEL_CATALOG_STORE_PATH ? undefined : null,
+    playbookPath: opts.catalogPath === MODEL_CATALOG_STORE_PATH ? undefined : null
+  })
+
+  if (opts.command === 'scan') {
+    const res = await service.scanModels({ force: opts.force })
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+    } else {
+      const loaded = loadModelCatalogWithStatus(opts.catalogPath)
+      process.stdout.write(`${formatModelRadarSummaryMarkdown(loaded.catalog)}\n`)
+    }
+    if (!res.ok) process.exitCode = 1
+    return
+  }
+
+  if (opts.command === 'benchmark') {
+    const res = await service.runBenchmarkNow({ modelKey: opts.modelKey, force: opts.force })
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+    } else if (res.ok && res.card?.markdown) {
+      process.stdout.write(`${res.card.markdown}\n`)
+    } else {
+      console.error(`[sa-models] ${res.error || res.reason || 'Benchmark failed'}`)
+    }
+    if (!res.ok) process.exitCode = 1
+  }
+}
+
+main().catch((err) => {
+  console.error(`[sa-models] ${err instanceof Error ? err.message : String(err)}`)
+  process.exit(1)
+})

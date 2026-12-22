@@ -120,6 +120,7 @@ function registerSupervisorCoreHandlers(ctx) {
     refreshOrcaContext,
     superAgent,
     supervisorChat,
+    modelRadar,
     safePanelPost
   } = ctx
 
@@ -138,6 +139,7 @@ function registerSupervisorCoreHandlers(ctx) {
 
   trackDisposable(
     orca.panels.handle('supervisor.send', async (input) => {
+      modelRadar?.notifyUserActivity?.()
       await refreshOrcaContext().catch(() => {})
       return supervisorChat.sendMessage({
         threadId: input?.threadId || null,
@@ -283,13 +285,14 @@ function registerSupervisorCoreHandlers(ctx) {
   )
 
   trackDisposable(
-    orca.panels.handle('supervisor.retry', async (input) =>
-      supervisorChat.retryLastTurn(input?.threadId || null, {
+    orca.panels.handle('supervisor.retry', async (input) => {
+      modelRadar?.notifyUserActivity?.()
+      return supervisorChat.retryLastTurn(input?.threadId || null, {
         brainId: input?.brainId || null,
         targetHost: input?.targetHost || null,
         mode: input?.mode === 'restart' ? 'restart' : 'resume'
       })
-    )
+    })
   )
 
   trackDisposable(
@@ -347,15 +350,16 @@ function registerSupervisorCoreHandlers(ctx) {
   )
 
   trackDisposable(
-    orca.panels.handle('supervisor.answerAttention', async (input) =>
-      supervisorChat.answerAttention({
+    orca.panels.handle('supervisor.answerAttention', async (input) => {
+      modelRadar?.notifyUserActivity?.()
+      return supervisorChat.answerAttention({
         threadId: input?.threadId || null,
         answer: input?.answer || '',
         brainId: input?.brainId || null,
         targetHost: input?.targetHost || null,
         saveToMemfw: Boolean(input?.saveToMemfw)
       })
-    )
+    })
   )
 
   trackDisposable(
@@ -561,13 +565,14 @@ function registerSupervisorCoreHandlers(ctx) {
   )
 
   trackDisposable(
-    orca.panels.handle('supervisor.confirmDispatch', async (input) =>
-      supervisorChat.confirmDispatch({
+    orca.panels.handle('supervisor.confirmDispatch', async (input) => {
+      modelRadar?.notifyUserActivity?.()
+      return supervisorChat.confirmDispatch({
         threadId: input?.threadId || null,
         items: Array.isArray(input?.items) ? input.items : [],
         rememberRole: Boolean(input?.rememberRole)
       })
-    )
+    })
   )
 
   trackDisposable(
@@ -1130,6 +1135,34 @@ function registerSchedulerHandlers(ctx) {
   trackDisposable(orca.panels.handle('sched.dismissBlurt', async (input) => autoScheduler.dismissFailedBlurt(input?.uid || '')))
 }
 
+function registerModelRadarHandlers(ctx) {
+  const { orca, trackDisposable, modelRadar } = ctx
+  if (!modelRadar) return
+
+  trackDisposable(orca.panels.handle('supervisor.modelRadarSnapshot', async () => modelRadar.getSnapshot()))
+  trackDisposable(
+    orca.panels.handle('supervisor.modelRadarScan', async (input) => modelRadar.scanModels({ force: input?.force !== false }))
+  )
+  trackDisposable(
+    orca.panels.handle('supervisor.modelRadarBenchmark', async (input) =>
+      modelRadar.runBenchmarkNow({
+        modelKey: typeof input?.modelKey === 'string' ? input.modelKey : '',
+        force: Boolean(input?.force),
+        background: input?.background === true
+      })
+    )
+  )
+  trackDisposable(
+    orca.panels.handle('supervisor.modelRadarConfig', async (input) => modelRadar.updateConfig(input || {}))
+  )
+  trackDisposable(
+    orca.panels.handle('supervisor.modelRadarDismiss', async (input) => modelRadar.dismissModel(input?.modelKey || ''))
+  )
+  trackDisposable(
+    orca.panels.handle('supervisor.modelRadarRequeue', async (input) => modelRadar.requeueModel(input?.modelKey || ''))
+  )
+}
+
 export function registerPanelHandlers(ctx) {
   registerSuperHandlers(ctx)
   registerSupervisorCoreHandlers(ctx)
@@ -1137,6 +1170,7 @@ export function registerPanelHandlers(ctx) {
   registerHarnessHandlers(ctx)
   registerOkfHandlers(ctx)
   registerSchedulerHandlers(ctx)
+  registerModelRadarHandlers(ctx)
 }
 
 export {
@@ -1145,5 +1179,6 @@ export {
   registerSkillHubHandlers,
   registerHarnessHandlers,
   registerOkfHandlers,
-  registerSchedulerHandlers
+  registerSchedulerHandlers,
+  registerModelRadarHandlers
 }
