@@ -35,10 +35,19 @@ const TYPE_OPTIONS = [
 
 const PRIVACY_OPTIONS = [
   { value: '', label: '默认隐私' },
-  { value: 'personal', label: 'personal' },
-  { value: 'shared', label: 'shared' },
-  { value: 'public', label: 'public' }
+  { value: 'local-private', label: '仅本机 (local-private)' },
+  { value: 'shared', label: '共享 (shared)' },
+  { value: 'public', label: '公开 (public)' }
 ] as const
+
+function normalizeUiPrivacy(raw?: string): string {
+  const clean = String(raw || '').trim().toLowerCase()
+  if (clean === 'personal' || clean === 'private' || clean === 'local_private' || clean === 'local-private') {
+    return 'local-private'
+  }
+  if (clean === 'shared' || clean === 'public') return clean
+  return ''
+}
 
 const SOURCE_LABELS: Record<string, string> = {
   agent_propose: 'Agent 主动提案',
@@ -77,7 +86,7 @@ function buildInitialDrafts(items: MemoryProposalItem[], defaultDomain = ''): Re
       title: it.title || '',
       body: it.body || '',
       type: it.type || 'decision',
-      privacy: it.privacy || '',
+      privacy: normalizeUiPrivacy(it.privacy),
       cue: it.cue || it.title || '',
       evidence: it.evidence || '',
       domain: it.domain || defaultDomain || '',
@@ -236,6 +245,23 @@ export function MemoryProposalCard({
       const cur = prev[id]
       if (!cur) return prev
       return { ...prev, [id]: { ...cur, ...patch } }
+    })
+  }
+
+  const applyBatchUnify = (patch: Partial<Pick<EditableDraft, 'destination' | 'type' | 'privacy'>>) => {
+    const targetIds = new Set(
+      (selectedCount > 0 ? selectedDrafts : uncommittedDrafts).map((d) => d.id)
+    )
+    if (targetIds.size === 0) return
+    setArmedTaintedDigest(null)
+    setDrafts((prev) => {
+      const next: Record<string, EditableDraft> = { ...prev }
+      for (const id of targetIds) {
+        const cur = next[id]
+        if (!cur || committedItemIds.has(id)) continue
+        next[id] = { ...cur, ...patch }
+      }
+      return next
     })
   }
 
@@ -411,6 +437,72 @@ export function MemoryProposalCard({
           </button>
         </div>
       </div>
+
+      {pendingItems.length > 1 && (
+        <div className="fd-mem-batch-bar" data-mem-batch-unify="true">
+          <span className="fd-mem-batch-label">
+            批量统一（{selectedCount > 0 ? `已选 ${selectedCount} 项` : `全部待处理 ${pendingItems.length} 项`}）：
+          </span>
+          <select
+            className="fd-mem-select"
+            defaultValue=""
+            disabled={busy}
+            aria-label="批量统一去向"
+            onChange={(e) => {
+              const v = e.target.value
+              if (!v) return
+              applyBatchUnify({ destination: v === 'skill' || v === 'harness' ? v : 'memfw' })
+              e.target.value = ''
+            }}
+          >
+            <option value="">去向…</option>
+            {DESTINATION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                全部 → {opt.label}
+              </option>
+            ))}
+          </select>
+          <select
+            className="fd-mem-select"
+            defaultValue=""
+            disabled={busy}
+            aria-label="批量统一类型"
+            onChange={(e) => {
+              const v = e.target.value
+              if (!v) return
+              applyBatchUnify({ type: v })
+              e.target.value = ''
+            }}
+          >
+            <option value="">类型…</option>
+            {TYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                全部设为 {opt.label}
+              </option>
+            ))}
+          </select>
+          <select
+            className="fd-mem-select"
+            defaultValue=""
+            disabled={busy}
+            aria-label="批量统一隐私"
+            onChange={(e) => {
+              const v = e.target.value
+              if (v === '__none__') return
+              applyBatchUnify({ privacy: v === '__default__' ? '' : v })
+              e.target.value = '__none__'
+            }}
+          >
+            <option value="__none__">隐私…</option>
+            <option value="__default__">全部设为默认隐私</option>
+            {PRIVACY_OPTIONS.filter((opt) => opt.value !== '').map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                全部设为 {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {proposal.partialCommit && committedCount > 0 && (
         <div className="fd-mem-partial-banner" role="status">

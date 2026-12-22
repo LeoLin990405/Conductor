@@ -39,9 +39,16 @@ import {
   taintCheckMemoryProposal
 } from './security-guard.mjs'
 import { DEFAULT_SKILL_HUB_DIR, learnLocalSkill } from './skill-hub.mjs'
+import {
+  CANONICAL_MEMFW_PRIVACY_SET,
+  formatCanonicalMemfwBody,
+  inferMemfwEpistemic,
+  normalizeMemfwCliType,
+  normalizeMemfwPrivacy
+} from './memfw-format.mjs'
 
 export const PROPOSAL_ALLOWED_TYPES = new Set(['decision', 'pitfall', 'preference', 'fact', 'open-question'])
-export const PROPOSAL_ALLOWED_PRIVACY = new Set(['', 'personal', 'shared', 'public'])
+export const PROPOSAL_ALLOWED_PRIVACY = CANONICAL_MEMFW_PRIVACY_SET
 export const PROPOSAL_ALLOWED_DESTINATIONS = new Set(['memfw', 'skill', 'harness'])
 export const STAGED_PROPOSALS_FILENAME = 'memfw-proposals.jsonl'
 const MAX_PROPOSAL_ITEMS = 6
@@ -89,16 +96,11 @@ function normalizeType(rawType) {
 }
 
 function normalizePrivacy(rawPrivacy) {
-  const clean = String(rawPrivacy || '').trim().toLowerCase()
-  return PROPOSAL_ALLOWED_PRIVACY.has(clean) ? clean : ''
+  return normalizeMemfwPrivacy(rawPrivacy)
 }
 
 function mapTypeForMemfwCli(type) {
-  // memfw CLI accepts: decision, fact, open-question, preference, procedure, event, summary, note, etc.
-  // Keep pitfall as `decision` or `fact` if memfw rejects custom types? memfw-briefs ALLOWED_TYPES has
-  // fact, decision, preference, lesson, constraint, open-question, note. Map pitfall -> lesson.
-  if (type === 'pitfall') return 'lesson'
-  return type
+  return normalizeMemfwCliType(type)
 }
 
 function cleanText(raw, maxLen) {
@@ -991,26 +993,44 @@ export async function commitMemoryProposal({
 
     let res = null
     let effectiveAction = item.action
+    const cliType = mapTypeForMemfwCli(item.type)
+    const canonicalBody = formatCanonicalMemfwBody({
+      body: item.body,
+      cue: item.cue,
+      evidence: item.evidence,
+      scope: item.domain || defaultDomain || '',
+      type: cliType,
+      source: item.source || proposal.source || 'memory_proposal'
+    })
     if (item.action === 'supersede' && item.targetMemoryId && typeof bridge.supersede === 'function') {
       res = await bridge
         .supersede({
           memoryId: item.targetMemoryId,
           title: item.title,
-          body: item.body,
+          body: canonicalBody,
+          type: cliType,
+          cue: item.cue,
+          evidence: item.evidence,
+          domain: item.domain || defaultDomain || '',
+          source: item.source || proposal.source || 'memory_proposal',
           vaultRoot,
           dryRun: false
         })
         .catch((err) => ({ ok: false, error: String(err?.message || err) }))
     } else {
       effectiveAction = 'add'
-      const cliType = mapTypeForMemfwCli(item.type)
+      const epistemic = inferMemfwEpistemic(cliType)
       res = await bridge
         .add({
           title: item.title,
-          body: item.body,
+          body: canonicalBody,
           type: cliType,
-          privacy: item.privacy,
-          epistemic: item.type === 'decision' || item.type === 'preference' ? 'judgment' : 'fact',
+          privacy: normalizePrivacy(item.privacy),
+          epistemic: epistemic || undefined,
+          cue: item.cue,
+          evidence: item.evidence,
+          domain: item.domain || defaultDomain || '',
+          source: item.source || proposal.source || 'memory_proposal',
           vaultRoot,
           dryRun: false
         })

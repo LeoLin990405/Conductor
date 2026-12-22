@@ -1090,6 +1090,8 @@ export function createSupervisorChatManager({
             body,
             type: 'decision',
             epistemic: 'judgment',
+            scope: r.role || 'routing',
+            source: 'fugunano_rule_promote',
             vaultRoot: memfwVaultRoot,
             dryRun: false
           })

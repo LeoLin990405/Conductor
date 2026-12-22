@@ -2,6 +2,18 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.9.0] — 2026-12-22
+
+### Added & Fixed
+- **Canonical MemFW Memory Format (`worker/knowledge/memfw-format.mjs`, `memfw-briefs.mjs`, `memory-proposal.mjs`, `project-hub.mjs`, `topic-archiver.py`)**:
+  - Unified all Conductor → `memfw` writers onto a single canonical `conductor-memfw-v1` schema (`## 结论与事实` / optional `## 适用场景 (Cue)` / optional `## 验证依据 (Evidence)` / `## 元数据`, idempotent across re-normalization).
+  - Fixed silent privacy drop where `personal` from in-chat confirmation cards was discarded by `addMemfwMemory` (now canonically mapped to `local-private` matching `memfw add --privacy public|shared|local-private`).
+  - Fixed silent `type` collapse to `decision` (`pitfall`/`lesson` → `feedback`, `preference` → `preference`, `fact`/`topic-digest` → `reference`, `project-digest` → `project`, `open-question` omitting `--epistemic` per CLI contract) and forwarded `--evidence` cleanly.
+- **Batch Candidate Review & Batch-Unify Confirmation Controls (`candidates-service.mjs`, `editor/app.js`, `panel/src/App.tsx`, `MemoryProposalCard.tsx`)**:
+  - Added `decideHa500CandidatesBatch` (deduplicated/validated IDs, bounded SSH concurrency, tombstone-safe accounting, single trailing `fleet-vault-sync.sh` trigger) and `candidates.decideBatch` RPC.
+  - Added multi-select checkboxes, select-all, optional unified reason, and one-click `批量同意入库` / `批量拒绝` bars to both `.memhub` Memory Hub (`editor/app.js`) and the right-sidebar Toolkit panel (`panel/src/App.tsx`).
+  - Added a one-click batch-unify toolbar (`去向` / `类型` / `隐私`) to in-chat `MemoryProposalCard.tsx` and aligned privacy options with canonical `local-private | shared | public`.
+
 ## [12.8.0] — 2026-12-22
 
 ### Changed

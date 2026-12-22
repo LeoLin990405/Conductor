@@ -2,6 +2,7 @@
  * knowledge/index.mjs — Knowledge Domain Barrel (Layer 2, depends only on `decision/index.mjs`).
  *
  * Re-exports all public APIs from:
+ * - `./memfw-format.mjs`    (Canonical memfw privacy/type/epistemic/Markdown format normalizer)
  * - `./memfw-briefs.mjs`    (memfw closed-loop memory bridge, cross-App handoffs, Project Hub & rolling briefs)
  * - `./okf-engine.mjs`      (3-layer OKF v0.3 compiler, reverse staleness, 3-way fusion retrieval, candidate staging & 3D graph)
  * - `./skill-hub.mjs`       (On-demand Cold Skill Hub powered by `memfw notes` FTS5+jieba+hybrid engine)
@@ -15,6 +16,7 @@
  * - `./worker-capability-grants.mjs`  (Per-worker skill & allowlist-only MCP profile grant validation/materialization)
  */
 
+export * from './memfw-format.mjs'
 export * from './memfw-briefs.mjs'
 export * from './okf-engine.mjs'
 export * from './skill-hub.mjs'

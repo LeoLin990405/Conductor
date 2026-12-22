@@ -1078,12 +1078,21 @@ export async function saveDigestToMemfw({
   vaultRoot = DEFAULT_VAULT_ROOT,
   memfwAddRunner = null
 } = {}) {
-  const body = String(markdown || '').trim()
-  if (!body) return { ok: false, error: '总览正文为空' }
-  const title = `[项目总览] ${String(projectName || 'Project').slice(0, 60)}`
+  const rawBody = String(markdown || '').trim()
+  if (!rawBody) return { ok: false, error: '总览正文为空' }
+  const cleanProject = String(projectName || 'Project').trim().slice(0, 60)
+  const title = `[项目总览] ${cleanProject}`
+  const body = rawBody.includes('- format: conductor-memfw-v1')
+    ? rawBody.slice(0, 12_000)
+    : [
+        `## 结论与事实\n${rawBody}`,
+        `## 元数据\n- format: conductor-memfw-v1\n- type: project\n- scope: ${cleanProject}\n- source: project-hub`
+      ]
+        .join('\n\n')
+        .slice(0, 12_000)
   try {
     if (typeof memfwAddRunner === 'function') {
-      await memfwAddRunner({ title, body, vaultRoot })
+      await memfwAddRunner({ title, body, type: 'project', epistemic: 'fact', vaultRoot })
     } else {
       const { memfwBin } = resolveMemfwBinaries()
       if (!memfwBin || !fs.existsSync(vaultRoot)) {
@@ -1100,7 +1109,7 @@ export async function saveDigestToMemfw({
           '--body',
           body,
           '--type',
-          'project-digest',
+          'project',
           '--epistemic',
           'fact',
           '--apply'
@@ -1108,7 +1117,7 @@ export async function saveDigestToMemfw({
         { timeout: 15_000, maxBuffer: 1024 * 1024 }
       )
     }
-    return { ok: true, title }
+    return { ok: true, title, type: 'project' }
   } catch (err) {
     return { ok: false, error: String(err?.stderr || err?.message || err).slice(0, 180) }
   }

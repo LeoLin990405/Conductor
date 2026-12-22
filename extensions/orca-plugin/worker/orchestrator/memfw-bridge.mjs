@@ -139,6 +139,9 @@ export function createMemfwBridge({
           memoryId: memoryGate.suggestedTargetId,
           title,
           body,
+          type,
+          scope: th?.worktreeName || '',
+          source: 'manual_save',
           vaultRoot: memfwVaultRoot,
           dryRun: false
         })
@@ -153,7 +156,8 @@ export function createMemfwBridge({
         body,
         type,
         privacy,
-        epistemic: type === 'decision' ? 'judgment' : 'fact',
+        scope: th?.worktreeName || '',
+        source: 'manual_save',
         vaultRoot: memfwVaultRoot,
         dryRun: false
       })

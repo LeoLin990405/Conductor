@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 
 import {
   decideHa500Candidate,
+  decideHa500CandidatesBatch,
   listHa500Candidates,
   shellQuote,
   showHa500Candidate,
   validateCandidateId
 } from '../worker/candidates-service.mjs'
+import { saveDigestToMemfw } from '../worker/project-hub.mjs'
 import { fetchPrivacyAudit } from '../worker/memory-service.mjs'
 
 test('candidates-service: shellQuote and validateCandidateId block traversal and injection', () => {
@@ -135,4 +137,66 @@ test('memfw 0.8.3: candidates-service handles tombstoned refusal, --override-tom
   })
   assert.equal(audit.supported, true)
   assert.equal(audit.affectedCount, 0)
+})
+
+test('candidates-service: decideHa500CandidatesBatch deduplicates, handles tombstones, and triggers sync ONCE', async () => {
+  const seenIds = []
+  let syncCalls = 0
+  let inFlight = 0
+  let maxInFlight = 0
+
+  const mockSsh = async (_host, cmd) => {
+    inFlight += 1
+    if (inFlight > maxInFlight) maxInFlight = inFlight
+    await new Promise((r) => setTimeout(r, 15))
+    inFlight -= 1
+    const m = cmd.match(/decide '([^']+)'/)
+    const id = m ? m[1] : ''
+    seenIds.push(id)
+    if (id === 'cand-tomb') {
+      return { stdout: JSON.stringify({ ok: false, error: 'tombstoned', status: 'tombstoned' }) }
+    }
+    return { stdout: JSON.stringify({ ok: true, id, decision: 'approve' }) }
+  }
+
+  const batch = await decideHa500CandidatesBatch(
+    ['cand-1', 'cand-2', 'cand-1', '../evil', 'cand-tomb', 'cand-3'],
+    'approve',
+    {
+      host: 'nas',
+      reason: 'batch reviewed',
+      concurrency: 2,
+      sshRunner: mockSsh,
+      syncTrigger: () => {
+        syncCalls += 1
+        return true
+      }
+    }
+  )
+
+  assert.equal(batch.ok, true)
+  assert.equal(batch.partial, true)
+  assert.equal(batch.total, 4)
+  assert.equal(batch.succeeded, 3)
+  assert.equal(batch.failed, 2) // 1 invalid + 1 tombstoned
+  assert.equal(batch.tombstonedCount, 1)
+  assert.deepEqual(batch.invalidIds, ['../evil'])
+  assert.equal(syncCalls, 1, 'batch must trigger fleet-vault-sync.sh at most ONCE after completion')
+  assert.ok(maxInFlight <= 2, `concurrency cap violated: maxInFlight=${maxInFlight}`)
+  assert.equal(seenIds.length, 4)
+
+  // Verify saveDigestToMemfw emits canonical project type + conductor-memfw-v1 body
+  let capturedDigest = null
+  const digRes = await saveDigestToMemfw({
+    projectName: 'Conductor',
+    markdown: '项目架构演进摘要',
+    vaultRoot: '/tmp/fake-vault',
+    memfwAddRunner: async (payload) => {
+      capturedDigest = payload
+    }
+  })
+  assert.equal(digRes.ok, true)
+  assert.equal(capturedDigest.type, 'project')
+  assert.match(capturedDigest.body, /## 结论与事实/)
+  assert.match(capturedDigest.body, /- format: conductor-memfw-v1/)
 })

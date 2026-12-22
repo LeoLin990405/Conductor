@@ -43,7 +43,8 @@ import { readTopicLibrary, runTopicArchiver } from './topic-service.mjs'
 import {
   listHa500Candidates,
   showHa500Candidate,
-  decideHa500Candidate
+  decideHa500Candidate,
+  decideHa500CandidatesBatch
 } from './candidates-service.mjs'
 import {
   BROWSER_FLEET_NODES,
@@ -785,6 +786,20 @@ export default async function activate(orca) {
       overrideTombstone: Boolean(input?.overrideTombstone)
     })
     if (res.ok) {
+      const refreshed = await listHa500Candidates({ limit: 120 })
+      cachedCandidates = refreshed
+      return { ...res, list: refreshed }
+    }
+    return res
+  })
+
+  orca.panels.handle('candidates.decideBatch', async (input) => {
+    const ids = Array.isArray(input?.ids) ? input.ids : []
+    const res = await decideHa500CandidatesBatch(ids, input?.decision || '', {
+      reason: input?.reason || '',
+      overrideTombstone: Boolean(input?.overrideTombstone)
+    })
+    if (res.succeeded > 0) {
       const refreshed = await listHa500Candidates({ limit: 120 })
       cachedCandidates = refreshed
       return { ...res, list: refreshed }

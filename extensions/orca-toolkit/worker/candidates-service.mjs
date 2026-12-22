@@ -287,3 +287,125 @@ export async function decideHa500Candidate(
     }
   }
 }
+
+/**
+ * Apply an explicit human decision ('approve' | 'reject') to a batch of candidates on the
+ * authoritative vault with bounded SSH concurrency and a single trailing sync trigger.
+ */
+export async function decideHa500CandidatesBatch(
+  candidateIds = [],
+  decision,
+  {
+    reason = '',
+    overrideTombstone = false,
+    concurrency = 3,
+    host = null,
+    cliPath = DEFAULT_CANDIDATES_CLI,
+    sshRunner = defaultSshRunner,
+    syncTrigger = defaultTriggerSync
+  } = {}
+) {
+  const targetHost = String(host || resolveReviewHost() || '').trim()
+  if (!targetHost) {
+    return {
+      ok: false,
+      error: '未配置远端审阅主机（请在 ~/.conductor/fleet.json 设置 reviewHost）',
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      tombstonedCount: 0,
+      results: [],
+      syncTriggered: false
+    }
+  }
+  const cleanDecision = decision === 'approve' ? 'approve' : decision === 'reject' ? 'reject' : null
+  if (!cleanDecision) {
+    return {
+      ok: false,
+      error: 'decision 必须为 approve 或 reject',
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      tombstonedCount: 0,
+      results: [],
+      syncTriggered: false
+    }
+  }
+
+  const rawList = Array.isArray(candidateIds) ? candidateIds : []
+  const validIds = []
+  const invalidIds = []
+  const seen = new Set()
+  for (const rawId of rawList) {
+    const valid = validateCandidateId(rawId)
+    if (!valid) {
+      invalidIds.push(String(rawId ?? ''))
+      continue
+    }
+    if (seen.has(valid)) continue
+    seen.add(valid)
+    validIds.push(valid)
+    if (validIds.length >= 100) break
+  }
+
+  if (validIds.length === 0) {
+    return {
+      ok: false,
+      decision: cleanDecision,
+      error: invalidIds.length > 0 ? '全部候选 ID 校验失败' : '请至少选择 1 条待审候选',
+      total: 0,
+      succeeded: 0,
+      failed: invalidIds.length,
+      tombstonedCount: 0,
+      invalidIds,
+      results: [],
+      syncTriggered: false
+    }
+  }
+
+  const workerCount = Math.max(1, Math.min(5, Math.round(Number(concurrency) || 3)))
+  const results = new Array(validIds.length)
+  let cursor = 0
+  const runNext = async () => {
+    while (cursor < validIds.length) {
+      const idx = cursor
+      cursor += 1
+      const id = validIds[idx]
+      results[idx] = await decideHa500Candidate(id, cleanDecision, {
+        reason,
+        overrideTombstone,
+        host: targetHost,
+        cliPath,
+        sshRunner,
+        syncTrigger: () => false
+      })
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(workerCount, validIds.length) }, () => runNext()))
+
+  let succeeded = 0
+  let failed = invalidIds.length
+  let tombstonedCount = 0
+  for (const r of results) {
+    if (r?.ok) succeeded += 1
+    else {
+      failed += 1
+      if (r?.tombstoned) tombstonedCount += 1
+    }
+  }
+
+  const syncTriggered = succeeded > 0 ? Boolean(syncTrigger?.()) : false
+  return {
+    ok: succeeded > 0,
+    partial: succeeded > 0 && failed > 0,
+    decision: cleanDecision,
+    total: validIds.length,
+    succeeded,
+    failed,
+    tombstonedCount,
+    invalidIds,
+    results,
+    syncTriggered,
+    ...(succeeded === 0 ? { error: results[0]?.error || '批量审阅提交失败' } : {})
+  }
+}

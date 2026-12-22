@@ -97,6 +97,8 @@ export default function App() {
   const [candBodyLoading, setCandBodyLoading] = useState(false)
   const [candReason, setCandReason] = useState('')
   const [candDeciding, setCandDeciding] = useState(false)
+  const [selectedCandIds, setSelectedCandIds] = useState<string[]>([])
+  const [candBatchDeciding, setCandBatchDeciding] = useState(false)
 
   const [searchQ, setSearchQ] = useState('')
   const [searching, setSearching] = useState(false)
@@ -332,6 +334,37 @@ export default function App() {
       toast(String(err?.message || err), true)
     } finally {
       setCandDeciding(false)
+    }
+  }
+
+  const submitCandidateBatchDecision = async (decision: 'approve' | 'reject') => {
+    if (candBatchDeciding || candDeciding) return
+    const visibleSet = new Set(filteredCands.slice(0, 30).map((c: any) => c.id))
+    const ids = selectedCandIds.filter((id) => visibleSet.has(id))
+    if (ids.length === 0) {
+      toast('请先勾选至少 1 条候选', true)
+      return
+    }
+    setCandBatchDeciding(true)
+    try {
+      const res = await rpc('candidates.decideBatch', { ids, decision }, 90_000)
+      const okIds = new Set((res?.results || []).filter((r: any) => r?.ok).map((r: any) => r.id))
+      if (okIds.size > 0) {
+        setSelectedCandIds((prev) => prev.filter((id) => !okIds.has(id)))
+      }
+      if (res?.list) setCandData(res.list)
+      else loadCandidates()
+      if (res?.succeeded > 0) {
+        const label = decision === 'approve' ? '批量同意' : '批量拒绝'
+        const suffix = res.tombstonedCount > 0 ? ` · 墓碑拦截 ${res.tombstonedCount}` : res.failed > 0 ? ` · 失败 ${res.failed}` : ''
+        toast(`${label} ${res.succeeded}/${res.total}${suffix}`)
+      } else {
+        toast(res?.error || '批量提交失败', true)
+      }
+    } catch (err: any) {
+      toast(String(err?.message || err), true)
+    } finally {
+      setCandBatchDeciding(false)
     }
   }
 
@@ -759,20 +792,85 @@ export default function App() {
                   ) : filteredCands.length === 0 ? (
                     <div className="empty-inline">{candData?.error || '暂无待审候选'}</div>
                   ) : (
-                    <div className="flat-list">
-                      {filteredCands.slice(0, 30).map((c: any) => (
-                        <button key={c.id} className="flat-row" onClick={() => openCandidateDetail(c)}>
-                          <div className="flat-row-top">
-                            <span className="flat-row-title">{c.title}</span>
-                            {c.tombstoned && <span className="status-chip warn">墓碑</span>}
-                            <span className="mono ch-tag">{c.source}</span>
-                          </div>
-                          <div className="flat-row-meta mono">
-                            {[c.type || 'candidate', fmtDate(c.created)].filter(Boolean).join(' · ')}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
+                    <>
+                      {(() => {
+                        const visible = filteredCands.slice(0, 30)
+                        const visibleIds = visible.map((c: any) => c.id)
+                        const selectedCount = visibleIds.filter((id: string) => selectedCandIds.includes(id)).length
+                        const allChecked = visibleIds.length > 0 && selectedCount === visibleIds.length
+                        return (
+                          <>
+                            <div className="cand-batch-strip">
+                              <label className="cand-batch-toggle">
+                                <input
+                                  type="checkbox"
+                                  checked={allChecked}
+                                  disabled={candBatchDeciding}
+                                  onChange={() => {
+                                    if (allChecked) {
+                                      setSelectedCandIds((prev) => prev.filter((id) => !visibleIds.includes(id)))
+                                    } else {
+                                      setSelectedCandIds((prev) => Array.from(new Set([...prev, ...visibleIds])))
+                                    }
+                                  }}
+                                />
+                                <span>{selectedCount > 0 ? `已选 ${selectedCount}` : '全选'}</span>
+                              </label>
+                              <div className="cand-batch-actions">
+                                <button
+                                  type="button"
+                                  className="btn-link danger"
+                                  disabled={candBatchDeciding || selectedCount === 0}
+                                  onClick={() => submitCandidateBatchDecision('reject')}
+                                >
+                                  批量拒绝
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-link accent"
+                                  disabled={candBatchDeciding || selectedCount === 0}
+                                  onClick={() => submitCandidateBatchDecision('approve')}
+                                >
+                                  {candBatchDeciding ? '提交中…' : `批量同意 (${selectedCount})`}
+                                </button>
+                              </div>
+                            </div>
+                            <div className="flat-list">
+                              {visible.map((c: any) => {
+                                const checked = selectedCandIds.includes(c.id)
+                                return (
+                                  <div key={c.id} className={`flat-row cand-check-row${checked ? ' is-checked' : ''}`}>
+                                    <input
+                                      type="checkbox"
+                                      className="cand-row-cb"
+                                      checked={checked}
+                                      disabled={candBatchDeciding}
+                                      onChange={(e) => {
+                                        if (e.target.checked) {
+                                          setSelectedCandIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id]))
+                                        } else {
+                                          setSelectedCandIds((prev) => prev.filter((id) => id !== c.id))
+                                        }
+                                      }}
+                                    />
+                                    <button type="button" className="cand-row-main" onClick={() => openCandidateDetail(c)}>
+                                      <div className="flat-row-top">
+                                        <span className="flat-row-title">{c.title}</span>
+                                        {c.tombstoned && <span className="status-chip warn">墓碑</span>}
+                                        <span className="mono ch-tag">{c.source}</span>
+                                      </div>
+                                      <div className="flat-row-meta mono">
+                                        {[c.type || 'candidate', fmtDate(c.created)].filter(Boolean).join(' · ')}
+                                      </div>
+                                    </button>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </>
+                        )
+                      })()}
+                    </>
                   )}
                 </>
               )}

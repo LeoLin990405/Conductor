@@ -2106,6 +2106,21 @@ html.dark {
   gap: 8px;
   flex-wrap: wrap;
 }
+.fd-mem-batch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-recessed, rgba(128, 128, 128, 0.08));
+  border: 1px dashed var(--border-subtle, rgba(128, 128, 128, 0.2));
+}
+.fd-mem-batch-label {
+  font-size: 11px;
+  color: var(--fg-muted, #6b6b66);
+  white-space: nowrap;
+}
 
 .fd-mem-meta {
   font-size: 11.5px;

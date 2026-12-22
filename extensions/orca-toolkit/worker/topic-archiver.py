@@ -611,8 +611,16 @@ def sync_bucket_digests_to_memfw(
         if prev_hashes.get(key) == info["hash"]:
             continue
         title = f"[非开发主题库] {BUCKETS[key]['name']}"
-        # Keep memory body compact (<= 2400 chars)
-        body = info["markdown"][:2400]
+        # Keep memory body compact (<= 2400 chars) in canonical conductor-memfw-v1 format
+        raw_md = info["markdown"][:2200].strip()
+        body = (
+            f"## 结论与事实\n{raw_md}\n\n"
+            f"## 元数据\n"
+            f"- format: conductor-memfw-v1\n"
+            f"- type: reference\n"
+            f"- scope: {BUCKETS[key]['name']}\n"
+            f"- source: topic-archiver"
+        )
         cmd = [
             memfw_bin,
             "add",
@@ -623,7 +631,7 @@ def sync_bucket_digests_to_memfw(
             "--body",
             body,
             "--type",
-            "topic-digest",
+            "reference",
             "--epistemic",
             "fact",
             "--apply",

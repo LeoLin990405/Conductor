@@ -18,6 +18,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import {
+  CANONICAL_MEMFW_CLI_TYPE_SET,
+  CANONICAL_MEMFW_EPISTEMIC_SET,
+  CANONICAL_MEMFW_PRIVACY_SET,
+  normalizeMemfwWritePayload
+} from './memfw-format.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -48,9 +54,9 @@ const DEFAULT_PATH = Array.from(
 
 const SAFE_ID_RE = /^[a-zA-Z0-9._:-]{3,128}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const ALLOWED_TYPES = new Set(['decision', 'mission-outcome', 'feedback', 'project', 'reference', 'open-question', 'experience-point'])
-const ALLOWED_EPISTEMIC = new Set(['fact', 'judgment', 'inference', 'experience'])
-const ALLOWED_PRIVACY = new Set(['public', 'shared', 'local-private'])
+const ALLOWED_TYPES = CANONICAL_MEMFW_CLI_TYPE_SET
+const ALLOWED_EPISTEMIC = CANONICAL_MEMFW_EPISTEMIC_SET
+const ALLOWED_PRIVACY = CANONICAL_MEMFW_PRIVACY_SET
 
 const FALLBACK_PROJECTS = [
   {
@@ -781,21 +787,42 @@ export async function addMemfwMemory({
   title,
   body,
   type = 'decision',
-  epistemic = 'fact',
+  epistemic = '',
   privacy = '',
+  cue = '',
+  evidence = '',
+  scope = '',
+  domain = '',
+  source = '',
+  formatBody = true,
   vaultRoot = DEFAULT_MEMFW_VAULT,
   dryRun = false,
   timeoutMs = 12_000,
   execRunner = null
 } = {}) {
-  const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-  const cleanBody = String(body || '').trim().slice(0, 12_000)
-  if (cleanTitle.length < 2) return { ok: false, error: '标题至少需要 2 个字符' }
-  if (cleanBody.length < 6) return { ok: false, error: '记忆正文不能为空或过短' }
+  const rawTitle = String(title || '').replace(/\s+/g, ' ').trim()
+  const rawBody = String(body || '').trim()
+  if (rawTitle.length < 2) return { ok: false, error: '标题至少需要 2 个字符' }
+  if (rawBody.length < 6) return { ok: false, error: '记忆正文不能为空或过短' }
 
-  const cleanType = ALLOWED_TYPES.has(String(type || '').trim()) ? String(type).trim() : 'decision'
-  const cleanEpistemic = ALLOWED_EPISTEMIC.has(String(epistemic || '').trim()) ? String(epistemic).trim() : 'fact'
-  const cleanPrivacy = ALLOWED_PRIVACY.has(String(privacy || '').trim()) ? String(privacy).trim() : ''
+  const norm = normalizeMemfwWritePayload({
+    title: rawTitle,
+    body: rawBody,
+    type,
+    epistemic,
+    privacy,
+    cue,
+    evidence,
+    scope,
+    domain,
+    source,
+    formatBody
+  })
+  const cleanTitle = norm.title
+  const cleanBody = norm.body
+  const cleanType = norm.type
+  const cleanEpistemic = norm.epistemic
+  const cleanPrivacy = norm.privacy
 
   const runExec = execRunner || execFileAsync
   let bin = 'memfw'
@@ -808,7 +835,12 @@ export async function addMemfwMemory({
 
   const args = ['add', '-r', vaultRoot, '--title', cleanTitle, '--body', cleanBody, '--type', cleanType]
   if (cleanType !== 'open-question') {
-    args.push('--epistemic', cleanEpistemic)
+    if (cleanEpistemic) {
+      args.push('--epistemic', cleanEpistemic)
+    }
+    if (norm.evidence) {
+      args.push('--evidence', norm.evidence)
+    }
   } else {
     args.push('--question', cleanTitle)
   }
@@ -862,17 +894,38 @@ export async function supersedeMemfwMemory({
   memoryId,
   title,
   body,
+  type = 'decision',
+  cue = '',
+  evidence = '',
+  scope = '',
+  domain = '',
+  source = '',
+  formatBody = true,
   vaultRoot = DEFAULT_MEMFW_VAULT,
   dryRun = false,
   timeoutMs = 12_000,
   execRunner = null
 } = {}) {
   const cleanId = String(memoryId || '').trim()
-  const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-  const cleanBody = String(body || '').trim().slice(0, 12_000)
+  const rawTitle = String(title || '').replace(/\s+/g, ' ').trim()
+  const rawBody = String(body || '').trim()
   if (!SAFE_ID_RE.test(cleanId)) return { ok: false, error: '无效的旧 memfw 记忆 ID' }
-  if (cleanTitle.length < 2) return { ok: false, error: '标题至少需要 2 个字符' }
-  if (cleanBody.length < 6) return { ok: false, error: '正文不能为空或过短' }
+  if (rawTitle.length < 2) return { ok: false, error: '标题至少需要 2 个字符' }
+  if (rawBody.length < 6) return { ok: false, error: '正文不能为空或过短' }
+
+  const norm = normalizeMemfwWritePayload({
+    title: rawTitle,
+    body: rawBody,
+    type,
+    cue,
+    evidence,
+    scope,
+    domain,
+    source,
+    formatBody
+  })
+  const cleanTitle = norm.title
+  const cleanBody = norm.body
 
   const runExec = execRunner || execFileAsync
   let bin = 'memfw'

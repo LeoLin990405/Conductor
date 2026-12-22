@@ -684,6 +684,58 @@ html, body, #app {
 }
 .toast-pill.is-err { border-color: var(--danger-border); color: var(--danger); }
 
+.cand-batch-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  border-radius: var(--r-sm, 6px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-recessed);
+}
+.cand-batch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.cand-batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.btn-link.danger {
+  color: var(--danger);
+}
+.cand-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+}
+.cand-check-row.is-checked {
+  background: color-mix(in srgb, var(--accent-solid) 10%, transparent);
+}
+.cand-row-cb {
+  margin-top: 3px;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.cand-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 /* ---------- Dark-Mode Optical & WCAG AA Contrast Refinements ---------- */
 :root[data-theme="dark"] .search-box,
 :root[data-theme="dark"] .rx-input,

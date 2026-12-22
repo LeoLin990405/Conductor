@@ -107,9 +107,12 @@ const ui = {
   candFilter: 'all', // 'all' | 'remember' | 'imports'
   candQuery: '',
   selectedCandId: null,
+  selectedCandIds: new Set(),
   candBodies: {}, // id -> { body, outer, source }
   loadingCandId: null,
   decidingCandId: null,
+  batchDecidingCand: false,
+  batchCandReason: '',
   candReasons: {}, // id -> string
   toast: null,
   toastTimer: null
@@ -476,13 +479,14 @@ async function loadCandidateBody(id) {
 }
 
 async function decideCandidate(id, decision, { overrideTombstone = false } = {}) {
-  if (!id || ui.decidingCandId) return
+  if (!id || ui.decidingCandId || ui.batchDecidingCand) return
   ui.decidingCandId = id
   render()
   try {
     const reason = (ui.candReasons[id] || '').trim()
     const res = await rpc('candidates.decide', { id, decision, reason, overrideTombstone }, 30_000)
     if (res?.ok) {
+      ui.selectedCandIds.delete(id)
       delete ui.candBodies[id]
       delete ui.candReasons[id]
       if (res.list) ui.candidates = res.list
@@ -500,6 +504,58 @@ async function decideCandidate(id, decision, { overrideTombstone = false } = {})
     showToast(`提交异常：${err?.message || err}`)
   } finally {
     ui.decidingCandId = null
+    render()
+  }
+}
+
+async function decideCandidatesBatch(decision, { overrideTombstone = false } = {}) {
+  if (ui.batchDecidingCand || ui.decidingCandId) return
+  const filtered = getFilteredCandidates()
+  const filteredSet = new Set(filtered.map((c) => c.id))
+  const ids = Array.from(ui.selectedCandIds).filter((id) => filteredSet.has(id))
+  if (ids.length === 0) {
+    showToast('请先勾选至少 1 条待审候选')
+    return
+  }
+  ui.batchDecidingCand = true
+  render()
+  try {
+    const res = await rpc(
+      'candidates.decideBatch',
+      {
+        ids,
+        decision,
+        reason: (ui.batchCandReason || '').trim(),
+        overrideTombstone
+      },
+      90_000
+    )
+    for (const row of res?.results || []) {
+      if (row?.ok && row?.id) {
+        ui.selectedCandIds.delete(row.id)
+        delete ui.candBodies[row.id]
+        delete ui.candReasons[row.id]
+      }
+    }
+    if (res?.list) ui.candidates = res.list
+    const nextList = getFilteredCandidates()
+    if (!nextList.some((x) => x.id === ui.selectedCandId)) {
+      ui.selectedCandId = nextList[0]?.id || null
+      if (ui.selectedCandId) loadCandidateBody(ui.selectedCandId)
+    }
+    if (res?.succeeded > 0) {
+      const verb = decision === 'approve' ? '批量同意入库' : '批量拒绝'
+      const parts = [`${verb} ${res.succeeded}/${res.total} 项`]
+      if (res.tombstonedCount > 0) parts.push(`墓碑拦截 ${res.tombstonedCount} 项`)
+      else if (res.failed > 0) parts.push(`失败 ${res.failed} 项`)
+      showToast(parts.join(' · '))
+    } else {
+      showToast(`批量提交失败：${res?.error || '未知错误'}`)
+    }
+  } catch (err) {
+    showToast(`批量提交异常：${err?.message || err}`)
+  } finally {
+    ui.batchDecidingCand = false
     render()
   }
 }
@@ -1132,21 +1188,82 @@ function renderCandidatesView() {
       : null
   ])
 
+  const filteredIds = filtered.map((c) => c.id)
+  const selectedInView = filteredIds.filter((id) => ui.selectedCandIds.has(id))
+  const allCheckedInView = filteredIds.length > 0 && selectedInView.length === filteredIds.length
+
+  const batchBar = filtered.length > 0
+    ? el('div', { className: 'cand-batch-bar' }, [
+        el('label', { className: 'cand-batch-check' }, [
+          el('input', {
+            type: 'checkbox',
+            checked: allCheckedInView,
+            disabled: ui.batchDecidingCand,
+            onChange: () => {
+              if (allCheckedInView) {
+                for (const id of filteredIds) ui.selectedCandIds.delete(id)
+              } else {
+                for (const id of filteredIds) ui.selectedCandIds.add(id)
+              }
+              render()
+            }
+          }),
+          el('span', { text: selectedInView.length > 0 ? `已选 ${selectedInView.length}/${filtered.length}` : `全选 (${filtered.length})` })
+        ]),
+        el('input', {
+          className: 'input cand-batch-reason',
+          type: 'text',
+          value: ui.batchCandReason,
+          disabled: ui.batchDecidingCand,
+          placeholder: '可选：批量统一理由…',
+          onInput: (e) => { ui.batchCandReason = e.target.value }
+        }),
+        el('button', {
+          className: 'btn btn--ghost-danger btn--sm',
+          type: 'button',
+          disabled: ui.batchDecidingCand || selectedInView.length === 0,
+          text: ui.batchDecidingCand ? '处理中…' : `批量拒绝 (${selectedInView.length})`,
+          onClick: () => decideCandidatesBatch('reject')
+        }),
+        el('button', {
+          className: 'btn btn--primary btn--sm',
+          type: 'button',
+          disabled: ui.batchDecidingCand || selectedInView.length === 0,
+          text: ui.batchDecidingCand ? '处理中…' : `批量同意入库 (${selectedInView.length})`,
+          onClick: () => decideCandidatesBatch('approve')
+        })
+      ])
+    : null
+
   const listPane = el('div', { className: 'list-pane' }, [
     el('div', { className: 'pane-head' }, [
       el('span', { text: `待审候选队列 (${filtered.length})` }),
       el('span', { className: 'pill pill--ok', text: '远端权威源' })
     ]),
+    batchBar,
     cd?.ok === false
       ? el('div', { className: 'empty-box', text: cd.error || '无法连接远端权威候选库' })
       : filtered.length === 0
         ? el('div', { className: 'empty-box', text: allItems.length === 0 ? '全部待审候选已清空' : '当前筛选条件下暂无候选' })
-        : el('div', { className: 'list-scroll' }, filtered.map((c) =>
-            el('div', {
-              className: `list-row${ui.selectedCandId === c.id ? ' is-selected' : ''}`,
+        : el('div', { className: 'list-scroll' }, filtered.map((c) => {
+            const isChecked = ui.selectedCandIds.has(c.id)
+            return el('div', {
+              className: `list-row${ui.selectedCandId === c.id ? ' is-selected' : ''}${isChecked ? ' is-batch-checked' : ''}`,
               onClick: () => loadCandidateBody(c.id)
             }, [
               el('div', { className: 'list-row-top' }, [
+                el('input', {
+                  type: 'checkbox',
+                  className: 'cand-row-check',
+                  checked: isChecked,
+                  disabled: ui.batchDecidingCand,
+                  onClick: (e) => e.stopPropagation(),
+                  onChange: (e) => {
+                    if (e.target.checked) ui.selectedCandIds.add(c.id)
+                    else ui.selectedCandIds.delete(c.id)
+                    render()
+                  }
+                }),
                 el('span', { className: 'list-row-title', text: c.title }),
                 el('span', { className: 'pill', text: c.source })
               ]),
@@ -1155,7 +1272,7 @@ function renderCandidatesView() {
                 el('span', { text: `${c.created ? fmtDate(c.created) : ''} ${c.bytes ? `· ${fmtBytes(c.bytes)}` : ''}` })
               ])
             ])
-          ))
+          }))
   ])
 
   const detailPane = el('div', { className: 'detail-pane' }, [

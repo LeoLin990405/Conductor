@@ -798,6 +798,8 @@ export function createThreadLifecycle({
             body,
             type: 'decision',
             epistemic: 'judgment',
+            scope: repoLabel,
+            source: 'attention_decision',
             vaultRoot: memfwVaultRoot,
             dryRun: false
           })

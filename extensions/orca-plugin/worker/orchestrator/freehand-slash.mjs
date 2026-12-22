@@ -624,7 +624,7 @@ export function resolveFreehandSlashPreflight({
   }
   if (modifiers.remember) {
     directiveLines.push(
-      '[FREEHAND_REMEMBER] User wants to curate & save durable long-term memories to `memfw` via the real-time in-chat confirmation card. NEVER run `memfw add` directly. Distill 1–5 atomic, privacy-clean items (zero tokens/passwords/personal paths) from the recent discussion or user request, and return them in your final `reply` JSON as `"memoryProposals": [{"title":"<concise title>","body":"<concrete durable takeaway>","type":"decision|pitfall|preference|fact|open-question","privacy":"personal|shared|public|","reason":"<why worth keeping>"}]` (or stage via `sa-mem propose`). Briefly summarize what you proposed so the user can select, edit, and confirm writing in the live card.'
+      '[FREEHAND_REMEMBER] User wants to curate & save durable long-term memories to `memfw` via the real-time in-chat confirmation card. NEVER run `memfw add` directly. Distill 1–5 atomic, privacy-clean items (zero tokens/passwords/personal paths) from the recent discussion or user request, and return them in your final `reply` JSON as `"memoryProposals": [{"title":"<concise title>","body":"<concrete durable takeaway>","type":"decision|pitfall|preference|fact|open-question","privacy":"local-private|shared|public|","reason":"<why worth keeping>"}]` (or stage via `sa-mem propose`). Briefly summarize what you proposed so the user can select, edit, and confirm writing in the live card.'
     )
   }
   if (modifiers.skillManage) {
