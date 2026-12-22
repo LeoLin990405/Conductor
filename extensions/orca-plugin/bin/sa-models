@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * sa-models — Conductor Model Radar & Idle Benchmark Arena CLI (v12.6.0)
+ * sa-models — Conductor Model Radar, Warm-Start Suite & Decision Calibration CLI (v12.7.0)
  *
- * Inspect discovered models, trigger multi-source local scans, or run an isolated
- * A/B micro-benchmark for a newly discovered model on demand.
+ * Inspect discovered models, trigger multi-source local scans, run isolated A/B micro-benchmarks,
+ * warm-start FuguNano with the 5-role engineering suite (+ external JSONL datasets), or run
+ * Unified Decision Plane ECE/Brier self-calibration.
  *
  * Imports backend modules exclusively through domain barrels (`../worker/<domain>/index.mjs`).
  */
@@ -11,30 +12,42 @@
 import path from 'node:path'
 
 import {
+  DEFAULT_EXPERIENCE_PATH,
+  DEFAULT_PLAYBOOK_PATH,
   formatModelRadarSummaryMarkdown,
+  loadRoutingExperience,
+  runUnifiedSelfCalibration,
   sanitizeCatalogForDisplay
 } from '../worker/decision/index.mjs'
 import {
   MODEL_CATALOG_STORE_PATH,
   createModelRadarService,
   loadModelCatalogWithStatus,
-  probeInstalledAgentModels
+  probeInstalledAgentModels,
+  runWarmstartFleet
 } from '../worker/orchestrator/index.mjs'
 
 function printHelp() {
   console.log(
     [
-      'Usage: sa-models <status|scan|benchmark> [options]',
+      'Usage: sa-models <status|scan|benchmark|warmstart|calibrate> [options]',
       '',
       'Commands:',
       '  status                      Show discovered models, capability cards & idle arena status',
       '  scan                        Scan local model sources (Orca ACP / bridge :8093) & diff catalog',
       '  benchmark                   Run isolated /tmp A/B micro-benchmark for a model',
+      '  warmstart                   Seed FuguNano with 5-role Warm-Start suite (+ optional JSONL dataset)',
+      '  calibrate                   Run Unified Decision Plane ECE/Brier calibration & temperature report',
       '',
       'Options:',
-      '  --model <agentId:modelId>   Target model key for benchmark (defaults to next untested model)',
+      '  --model <agentId:modelId>   Target model key for benchmark / warmstart',
+      '  --fast                      Warm-Start fast mode (3 core roles: implement, review, architect)',
+      '  --full                      Warm-Start full mode (all 5 roles: implement, debug, review, architect, research)',
+      '  --dataset <path.jsonl>      Optional external JSONL benchmark dataset (max 512 KB, 50 tasks)',
       '  --catalog <path>            Custom model-catalog.json path (default: ~/.conductor/model-catalog.json)',
-      '  --force                     Force re-scan or re-benchmark even if already completed',
+      '  --experience <path>         Custom routing-experience.jsonl path',
+      '  --playbook <path>           Custom routing-playbook.json path',
+      '  --force                     Force re-scan, re-benchmark, or re-warmstart even if already completed',
       '  --json                      Output structured JSON',
       '  --help, -h                  Show this help message'
     ].join('\n')
@@ -45,7 +58,13 @@ function parseCli(argv) {
   const opts = {
     command: 'status',
     modelKey: '',
+    mode: 'fast',
+    datasetPath: '',
     catalogPath: MODEL_CATALOG_STORE_PATH,
+    experiencePath: DEFAULT_EXPERIENCE_PATH,
+    playbookPath: DEFAULT_PLAYBOOK_PATH,
+    experienceCustom: false,
+    playbookCustom: false,
     force: false,
     json: false,
     help: false
@@ -69,14 +88,44 @@ function parseCli(argv) {
       opts.json = true
     } else if (a === '--force') {
       opts.force = true
+    } else if (a === '--fast') {
+      opts.mode = 'fast'
+    } else if (a === '--full') {
+      opts.mode = 'full'
     } else if (a === '--model' || a === '-m') {
-      opts.modelKey = next()
+      const val = next()
+      if (!String(val || '').trim()) {
+        console.error('[sa-models] Invalid blank value for --model')
+        process.exit(2)
+      }
+      opts.modelKey = val
     } else if (a.startsWith('--model=')) {
-      opts.modelKey = a.slice('--model='.length)
+      const val = a.slice('--model='.length)
+      if (!String(val || '').trim()) {
+        console.error('[sa-models] Invalid blank value for --model')
+        process.exit(2)
+      }
+      opts.modelKey = val
+    } else if (a === '--dataset' || a === '-d') {
+      opts.datasetPath = path.resolve(next())
+    } else if (a.startsWith('--dataset=')) {
+      opts.datasetPath = path.resolve(a.slice('--dataset='.length))
     } else if (a === '--catalog') {
       opts.catalogPath = path.resolve(next())
     } else if (a.startsWith('--catalog=')) {
       opts.catalogPath = path.resolve(a.slice('--catalog='.length))
+    } else if (a === '--experience') {
+      opts.experiencePath = path.resolve(next())
+      opts.experienceCustom = true
+    } else if (a.startsWith('--experience=')) {
+      opts.experiencePath = path.resolve(a.slice('--experience='.length))
+      opts.experienceCustom = true
+    } else if (a === '--playbook') {
+      opts.playbookPath = path.resolve(next())
+      opts.playbookCustom = true
+    } else if (a.startsWith('--playbook=')) {
+      opts.playbookPath = path.resolve(a.slice('--playbook='.length))
+      opts.playbookCustom = true
     } else if (a.startsWith('-')) {
       console.error(`[sa-models] Unknown option: ${a}`)
       process.exit(2)
@@ -98,8 +147,8 @@ async function main() {
     return
   }
 
-  if (!['status', 'scan', 'benchmark'].includes(opts.command)) {
-    console.error(`[sa-models] Unknown command: ${opts.command} (expected status | scan | benchmark)`)
+  if (!['status', 'scan', 'benchmark', 'warmstart', 'calibrate'].includes(opts.command)) {
+    console.error(`[sa-models] Unknown command: ${opts.command} (expected status | scan | benchmark | warmstart | calibrate)`)
     process.exit(2)
   }
 
@@ -123,6 +172,41 @@ async function main() {
     } else {
       process.stdout.write(`${formatModelRadarSummaryMarkdown(loaded.catalog)}\n`)
     }
+    return
+  }
+
+  if (opts.command === 'calibrate') {
+    const entries = loadRoutingExperience({ ledgerPath: opts.experiencePath })
+    const report = runUnifiedSelfCalibration({ entries })
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify({ ...report, experiencePath: opts.experiencePath }, null, 2)}\n`)
+    } else {
+      process.stdout.write(`${report.markdown}\n`)
+    }
+    return
+  }
+
+  if (opts.command === 'warmstart') {
+    const useCustomCatalog = opts.catalogPath !== MODEL_CATALOG_STORE_PATH
+    const expPath = opts.experienceCustom ? opts.experiencePath : useCustomCatalog ? null : DEFAULT_EXPERIENCE_PATH
+    const pbPath = opts.playbookCustom ? opts.playbookPath : useCustomCatalog ? null : DEFAULT_PLAYBOOK_PATH
+    const res = await runWarmstartFleet({
+      mode: opts.mode,
+      datasetPath: opts.datasetPath,
+      modelKey: opts.modelKey,
+      force: opts.force,
+      catalogPath: opts.catalogPath,
+      experiencePath: expPath,
+      playbookPath: pbPath
+    })
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`)
+    } else if (res.markdown) {
+      process.stdout.write(`${res.markdown}\n`)
+    } else {
+      console.error(`[sa-models] ${res.error || res.message || 'Warm-Start failed'}`)
+    }
+    if (!res.ok) process.exitCode = 1
     return
   }
 

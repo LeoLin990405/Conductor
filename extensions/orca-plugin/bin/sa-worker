@@ -17,6 +17,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import {
+  collectIneligibleCatalogModelKeys,
+  isRosterAgentModelIneligible
+} from '../worker/decision/index.mjs'
+import {
   MAX_SKILL_FILE_BYTES,
   materializeWorkerMcpConfig,
   materializeWorkerSkillsFile,
@@ -28,6 +32,7 @@ import {
   CODEXBAR_SNAPSHOT_PATH,
   ROUTING_POLICY_PATH,
   buildQuotaAwareRoster,
+  loadModelCatalog,
   loadRoutingPolicy,
   pickBestAgent,
   probeLocalQwenReachable,
@@ -777,7 +782,68 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       process.exit(2)
     }
   }
-  if (!chosen || !chosen.available || chosen.depleted || requestedExcluded || requestedCoolingDown) {
+  // P1-3: Load catalog lifecycle exclusions once (fail-open) and evaluate the REAL resolved effective model
+  // (including savedRoleProfile & agent default fallback) across initial pick, automatic fallback, and failover.
+  let ineligibleCatalogKeys = new Set()
+  try {
+    const catPath = process.env.SA_MODEL_CATALOG_PATH ? String(process.env.SA_MODEL_CATALOG_PATH).trim() : undefined
+    ineligibleCatalogKeys = collectIneligibleCatalogModelKeys(loadModelCatalog(catPath))
+  } catch {
+    ineligibleCatalogKeys = new Set()
+  }
+  const isExplicitHumanTarget = (agent, isFailover = false) =>
+    !isFailover &&
+    Boolean(agent?.id) &&
+    Boolean(
+      (explicitAgentRequested && requestedAgent && agent.id === requestedAgent.id) ||
+        (pinnedRoleBinding && agent.id === pinnedRoleBinding)
+    )
+  const resolveLaunchedModelForAgent = (agent, profile, eff) =>
+    agent?.kind === 'direct-bridge' && agent?.bridgeUrl
+      ? agent.bridgeModel || agent.model || agent.id
+      : eff?.model || profile?.model || ''
+
+  const isReroutedForCandidate = (agent) =>
+    explicitAgentRequested
+      ? Boolean(!requestedAgent || agent?.id !== requestedAgent.id)
+      : Boolean(pinnedRoleBinding && agent?.id !== pinnedRoleBinding)
+  const effectiveRoleProfileFor = (agent, isFailover = false) => {
+    if (isFailover) return { ...(savedRoleProfile || {}), model: '' }
+    if (
+      savedRoleProfile?.model &&
+      !opts.model &&
+      !(pinnedRoleBinding && agent?.id === pinnedRoleBinding) &&
+      isRosterAgentModelIneligible(agent, ineligibleCatalogKeys, savedRoleProfile.model)
+    ) {
+      return { ...savedRoleProfile, model: '' }
+    }
+    return savedRoleProfile
+  }
+  const isCandidateCatalogIneligible = (agent, { isFailover = false } = {}) => {
+    if (!agent?.id || ineligibleCatalogKeys.size === 0) return false
+    if (isExplicitHumanTarget(agent, isFailover)) return false
+    const prof = resolveWorkerExecutionProfile({
+      agent,
+      role: opts.role,
+      mode: opts.mode,
+      effort: opts.effort,
+      tier: opts.tier,
+      model: isFailover ? null : opts.model,
+      context: opts.context,
+      roleProfile: effectiveRoleProfileFor(agent, isFailover)
+    })
+    const eff = resolveEffectiveModelLabel(agent, prof)
+    return isRosterAgentModelIneligible(agent, ineligibleCatalogKeys, resolveLaunchedModelForAgent(agent, prof, eff))
+  }
+
+  if (
+    !chosen ||
+    !chosen.available ||
+    chosen.depleted ||
+    requestedExcluded ||
+    requestedCoolingDown ||
+    isCandidateCatalogIneligible(chosen, { isFailover: isReroutedForCandidate(chosen) })
+  ) {
     if (explicitAgentRequested) {
       const reason = !chosen
         ? '未匹配到该 Agent ID/别名'
@@ -790,7 +856,9 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
               : '额度已触红线'
       emitWorkerMeta(`[sa-worker] notice: requested agent "${opts.agent}" (${reason}), auto-routing via CodexBar`)
     }
-    const rawEligible = filterEligibleRoster(roster, [], activeCooldowns)
+    const rawEligible = filterEligibleRoster(roster, [], activeCooldowns).filter(
+      (a) => !isCandidateCatalogIneligible(a, { isFailover: isReroutedForCandidate(a) })
+    )
     const eligible = hasExplicitMcpGrant
       ? rawEligible.filter((a) => agentSupportsMcpConfigGrant(a))
       : rawEligible
@@ -822,7 +890,13 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     runCleanups()
     process.exit(2)
   }
-  if (!chosen || isAgentExcluded(chosen, hardExcludedSet) || isAgentInVendorCooldown(chosen, activeCooldowns)) {
+  const reroutedEarly = Boolean(chosen && isReroutedForCandidate(chosen))
+  if (
+    !chosen ||
+    isAgentExcluded(chosen, hardExcludedSet) ||
+    isAgentInVendorCooldown(chosen, activeCooldowns) ||
+    isCandidateCatalogIneligible(chosen, { isFailover: reroutedEarly })
+  ) {
     console.error('[sa-worker] error: no available eligible worker agent in roster')
     runCleanups()
     process.exit(1)
@@ -844,12 +918,13 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       mode: opts.mode,
       effort: opts.effort,
       tier: opts.tier,
-      model: opts.model,
+      model: reroutedEarly ? null : opts.model,
       context: opts.context,
-      roleProfile: savedRoleProfile
+      roleProfile: effectiveRoleProfileFor(chosen, reroutedEarly)
     })
     const effModel = resolveEffectiveModelLabel(chosen, profile)
-    const modelTag = effModel.model ? `, model=${effModel.model}${effModel.isDefault ? '·默认' : ''}` : ''
+    const dryRunModel = resolveLaunchedModelForAgent(chosen, profile, effModel)
+    const modelTag = dryRunModel ? `, model=${dryRunModel}${effModel.isDefault && dryRunModel === effModel.model ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
     const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
     const mcpTag = `, mcp=${mcpIsolation}`
@@ -893,10 +968,24 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       // an unrecognized/foreign model never cascades failures onto backup vendors.
       model: isFailover ? null : opts.model,
       context: opts.context,
-      roleProfile: isFailover ? { ...(savedRoleProfile || {}), model: '' } : savedRoleProfile
+      roleProfile: effectiveRoleProfileFor(agent, isFailover)
     })
     const effModel = resolveEffectiveModelLabel(agent, profile)
-    const modelTag = effModel.model ? `, model=${effModel.model}${effModel.isDefault ? '·默认' : ''}` : ''
+    const launchedModel = resolveLaunchedModelForAgent(agent, profile, effModel)
+    if (
+      ineligibleCatalogKeys.size > 0 &&
+      !isExplicitHumanTarget(agent, isFailover) &&
+      isRosterAgentModelIneligible(agent, ineligibleCatalogKeys, launchedModel)
+    ) {
+      return {
+        ok: false,
+        exitCode: 1,
+        elapsedMs: 0,
+        output: '',
+        error: `catalog_model_ineligible:${agent.id}:${launchedModel}`
+      }
+    }
+    const modelTag = launchedModel ? `, model=${launchedModel}${effModel.isDefault && launchedModel === effModel.model ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
     const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
     const mcpTag = mcpIsolation !== 'strict' ? `, mcp=${mcpIsolation}` : ''
@@ -967,7 +1056,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         agentId: agent.id,
         vendor: agent.vendor,
         requestedModel: opts.model || null,
-        configuredModel: effModel.model || null,
+        configuredModel: launchedModel || null,
         actualModel: runtime?.model || null,
         actualModelSource: runtime?.model ? runtime.source || 'runtime' : null,
         actualProvider: runtime?.provider || null,
@@ -998,7 +1087,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     return true
   }
 
-  const reroutedFromRequested = Boolean(requestedAgent && chosen && chosen.id !== requestedAgent.id)
+  const reroutedFromRequested = reroutedEarly
   let res = await runOnce(chosen, { isFailover: reroutedFromRequested })
   if (!res.ok && !opts.noFailover) maybeRecordQuotaCooldown(chosen, res)
 
@@ -1008,7 +1097,9 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     // Re-read shared cooldown file on every hop so concurrent sa-worker processes immediately
     // skip any vendor just marked depleted by a sibling worker.
     const freshCooldowns = readActiveVendorCooldowns()
-    const rawEligibleAlts = filterEligibleRoster(roster, [...triedVendors], freshCooldowns)
+    const rawEligibleAlts = filterEligibleRoster(roster, [...triedVendors], freshCooldowns).filter(
+      (a) => !isCandidateCatalogIneligible(a, { isFailover: true })
+    )
     const eligibleAlts = hasExplicitMcpGrant
       ? rawEligibleAlts.filter((a) => agentSupportsMcpConfigGrant(a))
       : rawEligibleAlts

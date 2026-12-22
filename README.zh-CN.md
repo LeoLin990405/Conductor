@@ -4,12 +4,12 @@
 
 **面向 [Orca Desktop](https://github.com/stablyai/orca) 的事件驱动、验证工程化 Super-Agent 插件套件**
 
-零运行时 npm 依赖 · 纯 Node.js ESM · 4 个原生 Orca 插件 · **Pure Dispatcher v2**（6 原语零 Shell `board`/`memory` 与结构化 `dispatch_worker`/`dispatch_fleet`） · 前后端全模块化架构（86 个强类型 RPC） · AlphaCN 风格发送前提示词补全与确认后全程自动推进 · 实时运行日志与轨迹流 · 跨 Worktree 共享会话黑板与 AOCI/CodeGraph 适配 · Jev 成本-效果前沿 `model@effort` 预算路由 · 四层独立验证工程（`sa-verify` + `DET-01..12`） · Sigma 延迟记忆门控 · `memfw` 实时记忆闭环。
+零运行时 npm 依赖 · 纯 Node.js ESM · 4 个原生 Orca 插件 · **Pure Dispatcher v2**（6 原语零 Shell `board`/`memory` 与结构化 `dispatch_worker`/`dispatch_fleet`） · **统一决策平面与三层热启动 FuguNano**（`decideDispatch` 统一内核 + 5 角色 `warmstart-v1` 实测题库 + 外挂 JSONL 基准导入 + 热路径 ECE `calibrationTemperatures`） · 前后端全模块化架构（88 个强类型 RPC） · AlphaCN 风格发送前提示词补全与确认后全程自动推进 · 实时运行日志与轨迹流 · 跨 Worktree 共享会话黑板与 AOCI/CodeGraph 适配 · Jev 成本-效果前沿 `model@effort` 预算路由 · 四层独立验证工程（`sa-verify` + `DET-01..13`） · Sigma 延迟记忆门控 · `memfw` 实时记忆闭环。
 
 [**English**](README.md) · **简体中文**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.6.0"><img src="https://img.shields.io/badge/release-v12.6.0-2563EB?style=flat-square" alt="v12.6.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.7.0"><img src="https://img.shields.io/badge/release-v12.7.0-2563EB?style=flat-square" alt="v12.7.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#包含的-orca-插件"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#1-四层独立验证工程v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>

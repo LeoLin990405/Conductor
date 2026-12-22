@@ -2,6 +2,22 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.7.0] — 2026-12-22
+
+### Added
+- **Unified Decision Plane Kernel (`worker/decision/decision-kernel.mjs`, `worker/orchestrator/dispatch-planner.mjs`, `worker/orchestrator/roster-quota.mjs`)**:
+  - Consolidated FuguNano verifier posteriors, Model Radar / Warm-Start capability cards (`avoidRoles` + `roleScores`), Tier 3 external benchmark weak-Beta priors, Jev 4D budget routing, live Router ECE `calibrationTemperatures`, and SystemOne/Nemotron backends into a single dispatch pipeline (`decideDispatch`, `buildDecisionEvidenceSnapshot`, `recordDecisionOutcome`, `runUnifiedSelfCalibration`).
+  - Enforced **P1 Hard Priority**: human-explicit FuguNano `trusted` rules always take precedence (unless quota-depleted, infra-cooled, or vendor-excluded), emitting a non-blocking `trusted_rule_avoid_role_warning` advisory when a verified capability card flags the trusted model in `avoidRoles`; unpinned automated dispatches automatically reroute away from `avoidRoles` with `arena_avoid_role_rerouted`.
+  - Wired `calibrationTemperatures` persistence (clamped `[0.5, 3.0]`, prototype-pollution safe) into `routing-policy.json`, `supervisor.saveRoleBindings`, and hot-path confidence calibration in `dispatch-planner.mjs`.
+- **3-Tier Evidence Weighting & 5-Role Warm-Start Suite (`worker/decision/experience-ledger.mjs`, `worker/decision/benchmark-priors.mjs`, `worker/decision/warmstart-suite.mjs`, `worker/orchestrator/warmstart-runner.mjs`)**:
+  - Upgraded FuguNano to 3-tier evidence weighting (`real_verified: 1.0x`, `warmstart_benchmark: 0.6x`, `external_prior: 0.25x`) so real verified production tasks always dominate while new/cold-start models receive immediate calibrated warm-start priors instead of blind cold starts.
+  - Added built-in anti-contamination 5-role Warm-Start Suite (`warmstart-v1`: `implement`, `debug`, `review`, `architect`, `research`) with strict raw-JSON oracles and Node `--permission` sandbox execution, plus safe external JSONL benchmark dataset importing (`--dataset <path.jsonl>`, symlink refusal, 512 KB / 50-task cap, deterministic rubric scoring, zero untrusted shell execution) and Tier 3 external benchmark prior table (`SWE-bench` / `LiveCodeBench` / `Terminal-Bench` / `BFCL` / `IFEval` / `BrowseComp`).
+  - Extended `bin/sa-models` with `warmstart [--fast|--full] [--dataset <jsonl>] [--model <key>]` and `calibrate [--json]`, and added 2 panel RPCs (`supervisor.modelRadarWarmstart`, `supervisor.decisionCalibration`) with 1:1 `supervisorApi.ts` parity.
+
+### Refactored
+- **Decision Domain Modular Split (`worker/decision/experience-ledger.mjs`, `playbook-distiller.mjs`, `decision-backend.mjs`, `runtime-gates.mjs`)**:
+  - Split oversized `fugunano-learner.mjs` (1,644 LOC) and `systemone-engine.mjs` (1,575 LOC) into focused `<1,100`-LOC modules behind 10-line compatibility barrels and added a unified `evaluateRuntimeGate(gateId, ctx)` dispatcher across all 5 runtime gates (`sa-entropy` score improved `78.5 -> 81.5`, oversized files `11 -> 9`).
+
 ## [12.6.0] — 2026-12-22
 
 ### Added

@@ -6,6 +6,7 @@ import {
   DEFAULT_DECISION_BACKEND,
   DEFAULT_DECISION_HARNESS_CONFIG,
   DEFAULT_DECISION_MODEL,
+  clampCalibrationTemperature,
   sanitizeConfidenceThreshold,
   sanitizeDecisionBackend,
   sanitizeDecisionEndpoint,
@@ -248,6 +249,25 @@ function writeRoutingPolicyAtomic(policyPath, policyObj, comment = SAVED_ROUTING
   fs.renameSync(tmp, policyPath)
 }
 
+const CALIBRATION_KEY_RE = /^[a-zA-Z0-9._:/-]{1,160}$/
+
+export function sanitizeCalibrationTemperatures(raw) {
+  const out = Object.create(null)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  let count = 0
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim()
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    if (!CALIBRATION_KEY_RE.test(key)) continue
+    const num = Number(v)
+    if (!Number.isFinite(num)) continue
+    out[key] = clampCalibrationTemperature(num)
+    count += 1
+    if (count >= 64) break
+  }
+  return { ...out }
+}
+
 export const DEFAULT_ROUTING_POLICY = {
   policySchemaVersion: POLICY_SCHEMA_VERSION,
   autoPaused: false,
@@ -268,6 +288,7 @@ export const DEFAULT_ROUTING_POLICY = {
   decisionModel: DEFAULT_DECISION_MODEL,
   decisionConfidenceThreshold: DEFAULT_CONFIDENCE_THRESHOLD,
   decisionHarness: { ...DEFAULT_DECISION_HARNESS_CONFIG },
+  calibrationTemperatures: {},
   disabledVendors: [],
   roleBindings: { ...DEFAULT_ROLE_BINDINGS },
   roleProfiles: sanitizeRoleProfiles(DEFAULT_ROLE_PROFILES),
@@ -326,6 +347,7 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH, { autoMigrat
           DEFAULT_ROUTING_POLICY.decisionConfidenceThreshold
         ),
         decisionHarness: sanitizeDecisionHarnessConfig(raw?.decisionHarness, DEFAULT_DECISION_HARNESS_CONFIG),
+        calibrationTemperatures: sanitizeCalibrationTemperatures(raw?.calibrationTemperatures),
         disabledVendors: sanitizeDisabledVendors(raw?.disabledVendors),
         roleBindings: sanitizeRoleBindings(raw?.roleBindings),
         roleProfiles: sanitizeRoleProfiles(raw?.roleProfiles),
@@ -351,6 +373,7 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH, { autoMigrat
   return {
     ...DEFAULT_ROUTING_POLICY,
     decisionHarness: { ...DEFAULT_DECISION_HARNESS_CONFIG },
+    calibrationTemperatures: {},
     disabledVendors: [],
     roleBindings: { ...DEFAULT_ROLE_BINDINGS },
     roleProfiles: sanitizeRoleProfiles(DEFAULT_ROLE_PROFILES),
@@ -440,6 +463,10 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
             current.decisionHarness || DEFAULT_DECISION_HARNESS_CONFIG
           )
         : sanitizeDecisionHarnessConfig(current.decisionHarness, DEFAULT_DECISION_HARNESS_CONFIG),
+    calibrationTemperatures:
+      patch?.calibrationTemperatures !== undefined
+        ? sanitizeCalibrationTemperatures(patch.calibrationTemperatures)
+        : sanitizeCalibrationTemperatures(current.calibrationTemperatures),
     disabledVendors:
       patch?.disabledVendors !== undefined
         ? sanitizeDisabledVendors(patch.disabledVendors)

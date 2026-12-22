@@ -112,13 +112,15 @@ export const RPC_METHODS = {
   HARNESS_PROFILE_SAVE: 'supervisor.harnessProfileSave',
   HARNESS_PROFILE_ROLLBACK: 'supervisor.harnessProfileRollback',
   HARNESS_PROFILE_DELETE: 'supervisor.harnessProfileDelete',
-  // supervisor.* — Model Radar & Idle Benchmark Arena (v12.6.0)
+  // supervisor.* — Model Radar, Warm-Start & Unified Decision Plane (v12.6.0–v12.7.0)
   MODELS_RADAR_SNAPSHOT: 'supervisor.modelRadarSnapshot',
   MODELS_SCAN_NOW: 'supervisor.modelRadarScan',
   MODELS_RUN_BENCHMARK: 'supervisor.modelRadarBenchmark',
   MODELS_UPDATE_CONFIG: 'supervisor.modelRadarConfig',
   MODELS_DISMISS_MODEL: 'supervisor.modelRadarDismiss',
-  MODELS_REQUEUE_MODEL: 'supervisor.modelRadarRequeue'
+  MODELS_REQUEUE_MODEL: 'supervisor.modelRadarRequeue',
+  MODELS_WARMSTART: 'supervisor.modelRadarWarmstart',
+  DECISION_CALIBRATION: 'supervisor.decisionCalibration'
 } as const
 
 export interface SnapshotResponse extends SupervisorSnapshot {}
@@ -571,5 +573,20 @@ export const supervisorApi = {
     callWorker<any>(RPC_METHODS.MODELS_DISMISS_MODEL, { modelKey }, 8000),
 
   requeueRadarModel: (modelKey: string) =>
-    callWorker<any>(RPC_METHODS.MODELS_REQUEUE_MODEL, { modelKey }, 8000)
+    callWorker<any>(RPC_METHODS.MODELS_REQUEUE_MODEL, { modelKey }, 8000),
+
+  runModelWarmstart: (
+    params: {
+      action?: 'start' | 'status' | 'cancel'
+      jobId?: string
+      mode?: 'fast' | 'full'
+      datasetPath?: string
+      modelKey?: string
+      force?: boolean
+      background?: boolean
+    } = {}
+  ) => callWorker<any>(RPC_METHODS.MODELS_WARMSTART, { background: true, ...params }, 15000),
+
+  getDecisionCalibration: (params: { minArmSamples?: number; eceDriftThreshold?: number } = {}) =>
+    callWorker<any>(RPC_METHODS.DECISION_CALIBRATION, params, 12000)
 }

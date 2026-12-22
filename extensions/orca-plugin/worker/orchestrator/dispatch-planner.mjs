@@ -3,11 +3,13 @@ import path from 'node:path'
 
 import {
   assembleFuguTeam,
+  collectIneligibleCatalogModelKeys,
+  decideDispatch,
   getAgentCostProfile,
+  isRosterAgentModelIneligible,
   normalizeBudgetUtilityConfig,
   recordStickySessionRoute,
-  resolveStickySessionRoute,
-  routeWithBudgetUtility
+  resolveStickySessionRoute
 } from '../decision/index.mjs'
 import {
   detectRepoIntelligenceCapabilities,
@@ -25,6 +27,7 @@ import {
   rewriteSaWorkerCommand
 } from './freehand-runtime.mjs'
 import { readGitHead } from './git-evidence.mjs'
+import { loadModelCatalog } from './model-arena-runner.mjs'
 import {
   SUPER_AGENT_ROSTER,
   buildExcludedVendorSet,
@@ -411,7 +414,8 @@ export function resolveUnifiedWorkerDispatch({
   learningMode = 'prefill',
   pairedReviewer = null,
   stickySession = null,
-  excludeVendors = []
+  excludeVendors = [],
+  ineligibleModelKeys = null
 } = {}) {
   const excludedSet = buildExcludedVendorSet([
     ...(Array.isArray(excludeVendors) ? excludeVendors : [excludeVendors]),
@@ -479,28 +483,18 @@ export function resolveUnifiedWorkerDispatch({
     }
   }
 
-  // 3.2. Explicit vendor/agent hint in dispatch title/label (e.g. 「重派GLM」) — NEVER let session-sticky hijack it
-  if (!agent && explicitHint?.source === 'label' && explicitHint.agent && isEligible(explicitHint.agent)) {
+  const isAutomatedEligible = (a, explicitModel = '') =>
+    isEligible(a) && !isRosterAgentModelIneligible(a, ineligibleModelKeys, explicitModel)
+
+  // 3.2. Explicit vendor/agent hint in dispatch title/label (e.g. 「重派GLM」) — NEVER let session-sticky hijack it,
+  // but still enforce catalog lifecycle eligibility because dispatch labels are Brain-generated, not human-explicit!
+  if (!agent && explicitHint?.source === 'label' && explicitHint.agent && isAutomatedEligible(explicitHint.agent)) {
     agent = explicitHint.agent
     authority = 'dispatch-hint'
   }
 
-  // 3.5. Session-level Sticky Routing (Conductor v10.4 — preserves prompt cache & tool protocol across turns)
-  // NEVER overrides --exclude-vendor, disabledVendors, or explicit vendor/model hints in command/title.
-  if (!agent && learningMode !== 'shadow' && stickySession?.hit && stickyLockAgentId && !stickyBlockedByExplicitHint) {
-    const stickyAgent = byId.get(stickyLockAgentId)
-    if (isEligible(stickyAgent)) {
-      agent = stickyAgent
-      authority = 'session-sticky'
-      suggestedModel = stickySession.lock.model || null
-      suggestedEffort =
-        stickySession.lock.effort && stickySession.lock.effort !== 'auto' ? stickySession.lock.effort : null
-    } else if (!stickyBreakReason) {
-      stickyBreakReason = 'sticky_ineligible'
-    }
-  }
-
-  // 4. FuguNano Scoped Trusted rule (project -> global)
+  // 3.5. FuguNano Scoped Trusted rule (project -> global) — P1 Hard Priority!
+  // Always takes precedence over session-sticky so a stale sticky agent can never override human-locked trusted rules.
   if (!agent && learningMode !== 'shadow' && learnedRec?.status === 'trusted' && learnedRec.agentId) {
     const trusted = byId.get(learnedRec.agentId)
     if (isEligible(trusted)) {
@@ -512,8 +506,30 @@ export function resolveUnifiedWorkerDispatch({
     }
   }
 
-  // 4.5. Explicit --agent / --model hint that intentionally broke a sticky route
-  if (!agent && stickyBlockedByExplicitHint && explicitHint?.agent && isEligible(explicitHint.agent)) {
+  // 4. Session-level Sticky Routing (Conductor v10.4 — preserves prompt cache & tool protocol across turns)
+  // NEVER overrides user-explicit, role-binding, human-trusted rules, --exclude-vendor, disabledVendors, or explicit hints.
+  // P1-3: Also refuse sticky routes pinned to a catalog-deprecated/dismissed model (including agent default model)!
+  if (!agent && learningMode !== 'shadow' && stickySession?.hit && stickyLockAgentId && !stickyBlockedByExplicitHint) {
+    const stickyAgent = byId.get(stickyLockAgentId)
+    const stickyEffectiveModel = stickySession.lock?.model || stickyAgent?.model || ''
+    const stickyModelIneligible = Boolean(
+      stickyAgent && isRosterAgentModelIneligible(stickyAgent, ineligibleModelKeys, stickyEffectiveModel)
+    )
+    if (stickyModelIneligible) {
+      if (!stickyBreakReason) stickyBreakReason = 'catalog_model_ineligible'
+    } else if (isEligible(stickyAgent)) {
+      agent = stickyAgent
+      authority = 'session-sticky'
+      suggestedModel = stickySession.lock.model || null
+      suggestedEffort =
+        stickySession.lock.effort && stickySession.lock.effort !== 'auto' ? stickySession.lock.effort : null
+    } else if (!stickyBreakReason) {
+      stickyBreakReason = 'sticky_ineligible'
+    }
+  }
+
+  // 4.5. Explicit --agent / --model hint that intentionally broke a sticky route (still subject to catalog lifecycle)
+  if (!agent && stickyBlockedByExplicitHint && explicitHint?.agent && isAutomatedEligible(explicitHint.agent, spec?.model || '')) {
     agent = explicitHint.agent
     authority = 'dispatch-hint'
   }
@@ -522,7 +538,7 @@ export function resolveUnifiedWorkerDispatch({
   if (!agent && learningMode !== 'shadow' && learningMode !== 'auto_trusted') {
     if (decision?.chosen?.agentId) {
       const decAgent = byId.get(decision.chosen.agentId)
-      if (isEligible(decAgent)) {
+      if (isAutomatedEligible(decAgent, decision.chosen.model || '')) {
         agent = decAgent
         authority = decision.engine || 'local-bandit'
         suggestedModel = decision.chosen.model || null
@@ -531,7 +547,7 @@ export function resolveUnifiedWorkerDispatch({
       }
     } else if (learnedRec?.agentId) {
       const postAgent = byId.get(learnedRec.agentId)
-      if (isEligible(postAgent)) {
+      if (isAutomatedEligible(postAgent, learnedRec.model || '')) {
         agent = postAgent
         authority = learnedRec.source || 'fugu-posterior'
         suggestedModel = learnedRec.model || null
@@ -543,12 +559,19 @@ export function resolveUnifiedWorkerDispatch({
 
   // 6. CodexBar fallback (also used as clean control baseline in `shadow` mode)
   if (!agent) {
-    agent = pickBestAgent(roster, {
+    const autoEligibleRoster =
+      ineligibleModelKeys && ineligibleModelKeys.size > 0
+        ? (roster || []).filter((a) => !isRosterAgentModelIneligible(a, ineligibleModelKeys))
+        : roster
+    const picked = pickBestAgent(autoEligibleRoster, {
       role: spec?.role || 'implement',
       excludeVendors: Array.from(excludedSet),
       policy: livePolicy
     })
-    authority = 'codexbar-fallback'
+    if (picked && isAutomatedEligible(picked)) {
+      agent = picked
+      authority = 'codexbar-fallback'
+    }
   }
 
   const requestedAgentLower = String(spec?.agent || '').trim().toLowerCase()
@@ -567,18 +590,48 @@ export function resolveUnifiedWorkerDispatch({
         ? suggestedModel
         : suggestedModel || spec?.model
 
+  const isAutomatedAuthority = !['user-explicit', 'role-binding', 'fugu-trusted'].includes(authority)
+  const isIneligibleModel = (m) =>
+    Boolean(
+      isAutomatedAuthority &&
+        agent?.id &&
+        m &&
+        ineligibleModelKeys &&
+        ineligibleModelKeys.has(`${String(agent.id).trim().toLowerCase()}:${String(m).trim().toLowerCase()}`)
+    )
+  const sanitizedModelInput = isIneligibleModel(effectiveModelInput) ? '' : effectiveModelInput
+
   const profile = resolveWorkerExecutionProfile({
     agent,
     role: spec?.role || 'implement',
     mode: spec?.mode,
     effort: spec?.effort || suggestedEffort,
     tier: spec?.tier,
-    model: effectiveModelInput,
+    model: sanitizedModelInput,
     context: spec?.context || suggestedContext,
     roleProfile: livePolicy?.roleProfiles?.[spec?.role] || null
   })
+  if (isIneligibleModel(profile?.model)) {
+    profile.model = agent?.model && !isIneligibleModel(agent.model) ? agent.model : ''
+  }
+  // P1-3 final fail-closed guard: if all otherwise-eligible agents were filtered due to catalog deprecation/dismissal,
+  // OR if the resolved effective model (including agent.model default fallback in CLI builders) is ineligible,
+  // set `blockedReason = 'catalog_model_ineligible'` and refuse automated dispatch!
+  let blockedReason = null
+  if (isAutomatedAuthority && agent && isRosterAgentModelIneligible(agent, ineligibleModelKeys, profile?.model || '')) {
+    blockedReason = 'catalog_model_ineligible'
+    agent = null
+    profile.model = ''
+  } else if (
+    !agent &&
+    ineligibleModelKeys &&
+    ineligibleModelKeys.size > 0 &&
+    (roster || []).some((a) => isEligible(a) && isRosterAgentModelIneligible(a, ineligibleModelKeys))
+  ) {
+    blockedReason = 'catalog_model_ineligible'
+  }
 
-  return { agent, authority, profile, costProfile: getAgentCostProfile(agent?.id), stickyBreakReason }
+  return { agent, authority, profile, costProfile: getAgentCostProfile(agent?.id), stickyBreakReason, blockedReason }
 }
 
 
@@ -704,7 +757,11 @@ export function applyApprovedDispatchOverrides({
         context: chosen.context || 'auto'
       }
     }
-    const rewritten = rewriteCommandFn(act.command, chosen)
+    const isUnresolvedCatalogBlock =
+      baseItem.blockedReason === 'catalog_model_ineligible' && (!chosen.agentId || chosen.agentId === 'auto')
+    const rewritten = isUnresolvedCatalogBlock
+      ? `printf '%s\\n' '[sa-worker] error: all candidate models are deprecated or dismissed in model-catalog.json (catalog_model_ineligible)' >&2; exit 1`
+      : rewriteCommandFn(act.command, chosen)
     // Re-lock cross-vendor paired Reviewer for the user's final confirmed implementer
     if (['implement', 'architect', 'debug'].includes(baseItem.role)) {
       const chosenRosterAgent = (roster || []).find((a) => a.id === chosen.agentId) || null
@@ -737,7 +794,8 @@ export function applyApprovedDispatchOverrides({
         ? {
             engine: baseItem.decision.engine,
             confidence: baseItem.decision.confidence,
-            chosenAgentId: baseItem.decision.probabilities?.[0]?.agentId || ''
+            rawConfidence: baseItem.decision.rawConfidence ?? baseItem.decision.confidence,
+            chosenAgentId: baseItem.decision.chosenAgentId || baseItem.decision.probabilities?.[0]?.agentId || ''
           }
         : act._decisionScore || null,
       _shadowPick: baseItem.shadowPick || null
@@ -929,6 +987,9 @@ export async function evaluateBatchDispatchActions({
   assistantMsg = null,
   experiencePath,
   playbookPath,
+  modelCatalog = undefined,
+  modelCatalogPath,
+  externalPriors = null,
   decisionRunner,
   extractTaskFeaturesFn,
   recommendForRoleFn,
@@ -940,6 +1001,17 @@ export async function evaluateBatchDispatchActions({
   const batchUsedVendors = []
   const rollingRecentVendors = Array.isArray(threadRecentVendors) ? [...threadRecentVendors] : []
   const isParallelFanOut = bashActions.length >= 2
+
+  // Load verified Model Radar / Warm-Start capability cards once per dispatch batch (fail-open).
+  let resolvedModelCatalog = modelCatalog
+  if (resolvedModelCatalog === undefined) {
+    try {
+      resolvedModelCatalog = loadModelCatalog(modelCatalogPath)
+    } catch {
+      resolvedModelCatalog = null
+    }
+  }
+  const ineligibleModelKeys = collectIneligibleCatalogModelKeys(resolvedModelCatalog)
 
   for (let idx = 0; idx < bashActions.length; idx += 1) {
     const act = bashActions[idx]
@@ -984,17 +1056,6 @@ export async function evaluateBatchDispatchActions({
       }
     }
 
-    const effectiveExcludeSet = buildExcludedVendorSet(excludeVendors)
-    const learnedRec = recommendForRoleFn({
-      role: spec.role,
-      repo: repoKey,
-      roster: (roster || []).filter((a) => !a?.disabledByPolicy && !isAgentInVendorSet(a, effectiveExcludeSet)),
-      ledger: expEntries,
-      trustedOnly: learningMode === 'auto_trusted',
-      ledgerPath: experiencePath,
-      playbookPath
-    })
-
     const activeInfraFailures = typeof getActiveInfraCooldownsFn === 'function' ? getActiveInfraCooldownsFn() : {}
     const effectiveUtilityRaw = budgetUtility ?? livePolicy?.budgetUtility ?? null
     const utilityCfg = normalizeBudgetUtilityConfig(effectiveUtilityRaw)
@@ -1008,7 +1069,26 @@ export async function evaluateBatchDispatchActions({
       isParallelFanOut,
       stickyEnabled: utilityCfg.stickySession !== false
     })
+    // P1-3: Invalidate stale sticky route if its pinned model was deprecated/dismissed in model-catalog.json!
     if (
+      stickySession.hit &&
+      stickySession.lock?.agentId &&
+      stickySession.lock?.model &&
+      ineligibleModelKeys.has(
+        `${String(stickySession.lock.agentId).trim().toLowerCase()}:${String(stickySession.lock.model).trim().toLowerCase()}`
+      )
+    ) {
+      stickySession.hit = false
+      stickySession.breakReason = 'catalog_model_ineligible'
+      if (thread) {
+        invalidateStickySessionRoute(thread, {
+          role: spec.role,
+          agentId: stickySession.lock.agentId,
+          roster,
+          reason: 'catalog_model_ineligible'
+        })
+      }
+    } else if (
       thread &&
       !stickySession.hit &&
       stickySession.lock?.agentId &&
@@ -1022,65 +1102,36 @@ export async function evaluateBatchDispatchActions({
       })
     }
 
-    const decision = await decisionRunner({
-      backend: livePolicy.decisionBackend || 'local-bandit',
-      endpoint: livePolicy.decisionEndpoint || '',
-      model: livePolicy.decisionModel || undefined,
-      confidenceThreshold: livePolicy.decisionConfidenceThreshold,
-      role: spec.role,
-      repo: repoKey,
-      features,
-      roster,
-      entries: expEntries,
-      trustedRule: learnedRec?.status === 'trusted' ? learnedRec : null,
-      memfwHints,
-      excludeVendors,
-      recentVendors: rollingRecentVendors.slice(-6),
-      recentInfraFailures: activeInfraFailures,
-      fetchImpl
-    })
-
-    // Conductor v10.4: Jev 4D Utility `model@effort` budget evaluation.
-    // Applied as decision override whenever explicit `budgetUtility` is configured on domain/policy
-    // (preserving 100% backwards-compatible baseline when omitted), and always recorded for telemetry.
-    const budgetDecision = routeWithBudgetUtility({
+    // Conductor v12.7: Unified Decision Kernel (`decideDispatch`) fuses FuguNano (with P1 Hard Priority
+    // for human-locked trusted rules), Model Radar / Warm-Start capability cards, Tier 3 external priors,
+    // Jev 4D budget routing, and live `calibrationTemperatures` into one decision pipeline.
+    const kernelOut = await decideDispatch({
       role: spec.role,
       repo: repoKey,
       features,
       stepPrompt: `${act.label || ''} ${spec.briefPreview || ''}`.trim(),
       roster,
       entries: expEntries,
-      trustedRule: learnedRec?.status === 'trusted' ? learnedRec : null,
+      livePolicy,
+      learningMode,
+      experiencePath,
+      playbookPath,
+      modelCatalog: resolvedModelCatalog,
+      externalPriors,
+      calibrationTemperatures: livePolicy?.calibrationTemperatures || null,
       memfwHints,
       excludeVendors,
       recentVendors: rollingRecentVendors.slice(-6),
       recentInfraFailures: activeInfraFailures,
       budgetUtility: effectiveUtilityRaw,
-      forcedEffort: spec.effort || ''
+      forcedEffort: spec.effort || '',
+      recommendForRoleFn,
+      decisionRunner,
+      fetchImpl
     })
-
-    const effectiveDecision =
-      effectiveUtilityRaw && budgetDecision?.chosen && (!decision?.engine || decision.engine === 'local-bandit')
-        ? {
-            ...(decision || {}),
-            engine: 'jev-budget-router',
-            chosen: {
-              agentId: budgetDecision.chosen.agentId,
-              vendor: budgetDecision.chosen.vendor,
-              model: budgetDecision.chosen.model,
-              effort: budgetDecision.chosen.effort,
-              context: decision?.chosen?.context || 'auto',
-              costTier: budgetDecision.chosen.costTier,
-              unitCost: budgetDecision.chosen.effectiveCost
-            },
-            confidence: budgetDecision.confidence,
-            lowConfidence: budgetDecision.lowConfidence,
-            shouldAskConfirm: Boolean(budgetDecision.lowConfidence || features?.riskLevel === 'high'),
-            budgetRouting: budgetDecision
-          }
-        : decision
-          ? { ...decision, budgetRouting: budgetDecision }
-          : decision
+    const learnedRec = kernelOut.learnedRec
+    const budgetDecision = kernelOut.budgetDecision
+    const effectiveDecision = kernelOut.decision
 
     const unified = resolveUnifiedWorkerDispatch({
       spec,
@@ -1093,7 +1144,8 @@ export async function evaluateBatchDispatchActions({
       learningMode,
       pairedReviewer: assistantMsg?._pairedReviewer || null,
       stickySession,
-      excludeVendors
+      excludeVendors,
+      ineligibleModelKeys
     })
 
     // Lock resolved single-worker non-review arm onto thread for subsequent turns / async_wakeup continuity
@@ -1101,6 +1153,12 @@ export async function evaluateBatchDispatchActions({
       let stickyModel = resolveEffectiveModelLabelFn(unified.agent, unified.profile).model || unified.profile?.model || ''
       if (unified.agent.id === 'minimax-m3' && stickyModel && !stickyModel.includes('/')) {
         stickyModel = `minimax/${stickyModel}`
+      }
+      if (
+        stickyModel &&
+        ineligibleModelKeys.has(`${String(unified.agent.id).trim().toLowerCase()}:${String(stickyModel).trim().toLowerCase()}`)
+      ) {
+        stickyModel = ''
       }
       recordStickySessionRoute(thread, {
         role: spec.role,
@@ -1135,10 +1193,14 @@ export async function evaluateBatchDispatchActions({
     act._resolvedAgent = unified.agent?.id || ''
     act._resolvedModel = resolveEffectiveModelLabelFn(unified.agent, unified.profile).model || ''
     act._excludeVendors = baseExcludeVendors
+    act._decisionId = kernelOut.decisionId || null
+    act._decisionAdvisories = Array.isArray(kernelOut.advisories) ? kernelOut.advisories : []
+    act._calibrationTemperature = effectiveDecision?.calibrationTemperature ?? 1.0
     act._decisionScore = effectiveDecision
       ? {
           engine: effectiveDecision.engine,
           confidence: effectiveDecision.confidence,
+          rawConfidence: effectiveDecision.rawConfidence ?? effectiveDecision.confidence,
           chosenAgentId: effectiveDecision.chosen?.agentId || ''
         }
       : null
@@ -1164,6 +1226,9 @@ export async function evaluateBatchDispatchActions({
     act._hiddenHandoff = hiddenHandoff
 
     results.push({
+      decisionId: kernelOut.decisionId,
+      advisories: kernelOut.advisories,
+      evidenceMeta: kernelOut.evidenceMeta,
       features,
       learnedRec,
       decision: effectiveDecision,

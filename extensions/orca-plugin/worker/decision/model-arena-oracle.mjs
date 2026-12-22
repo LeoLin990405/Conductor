@@ -21,7 +21,7 @@ function cleanErrorCategory(raw, maxLen = 48) {
   return s.length > maxLen ? s.slice(0, maxLen) : s
 }
 
-function hasDuplicateJsonKeys(raw) {
+export function hasDuplicateJsonKeys(raw) {
   const stack = []
   let i = 0
   const len = raw.length

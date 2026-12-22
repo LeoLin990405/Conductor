@@ -451,6 +451,8 @@ export async function runIdleModelBenchmark({
         try {
           recordRoutingExperience(
             {
+              evidenceTier: 'warmstart_benchmark',
+              suiteId: `${BENCHMARK_SUITE_VERSION}:${spec.id}`,
               role: spec.role,
               repo: 'model-arena',
               agentId: targetEntry.agentId,

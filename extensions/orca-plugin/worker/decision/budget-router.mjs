@@ -580,6 +580,8 @@ export function routeWithBudgetUtility({
     })),
     maskedUnhealthyAgents,
     confidence,
+    rawConfidence: baselineConfidence,
+    calibrationTemperature: chosenTemperature,
     lowConfidence,
     escalated,
     escalationReason,

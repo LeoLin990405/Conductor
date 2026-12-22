@@ -182,11 +182,14 @@ export function buildDispatchApprovalItems({
       context: profile.context || 'auto',
       learningMode,
       routingAuthority: unified.authority,
+      ...(unified.blockedReason ? { blockedReason: unified.blockedReason } : {}),
       features,
       decision: decision
         ? {
             engine: decision.engine,
             confidence: decision.confidence,
+            rawConfidence: decision.rawConfidence ?? decision.confidence,
+            chosenAgentId: decision.chosen?.agentId || decision.probabilities?.[0]?.agentId || '',
             lowConfidence: Boolean(decision.lowConfidence),
             shouldAskConfirm: Boolean(decision.shouldAskConfirm),
             probabilities: decision.probabilities || [],
@@ -237,6 +240,9 @@ export function applySingleAuthorityBatchRewrites({
           confidence: ev.decision?.confidence ?? null
         }
       }
+    } else if (unified?.blockedReason === 'catalog_model_ineligible' && !unified?.agent?.id) {
+      act._blockedReason = 'catalog_model_ineligible'
+      act.command = `printf '%s\\n' '[sa-worker] error: all candidate models are deprecated or dismissed in model-catalog.json (catalog_model_ineligible)' >&2; exit 1`
     } else if (unified?.agent?.id) {
       const canApplyAuthority =
         learningMode === 'prefill' ||
@@ -500,13 +506,14 @@ export function createTurnStepDispatcher({
     // Default `confirmBeforeDispatch: 'off'` (经验自动) dispatches directly by pair experience
     // without popping pairing confirmations, while STILL gating genuinely destructive commands
     // and enforce-mode guard blocks. Explicit `smart` / `writes` / `always` modes honor their
+    const hasIneligibleModelBlock = evalResults.some((ev) => ev?.unified?.blockedReason === 'catalog_model_ineligible')
     // contract unless entry autopilot (`autopilotConfirmedAt`) was confirmed.
-    const autopilotBypassConfirm = Boolean(thread.autopilotConfirmedAt) && !guardForcedConfirm && !hasDestructiveAction
+    const autopilotBypassConfirm = Boolean(thread.autopilotConfirmedAt) && !guardForcedConfirm && !hasDestructiveAction && !hasIneligibleModelBlock
+    const mustConfirm = guardForcedConfirm || hasDestructiveAction || hasIneligibleModelBlock
 
-    if (!skipConfirmThisStep && !autopilotBypassConfirm && (confirmMode !== 'off' || guardForcedConfirm || hasDestructiveAction)) {
+    if (!skipConfirmThisStep && !autopilotBypassConfirm && (confirmMode !== 'off' || mustConfirm)) {
       const needsConfirm =
-        guardForcedConfirm ||
-        hasDestructiveAction ||
+        mustConfirm ||
         parsedSpecs.some((spec, idx) => {
           if (!spec) return false
           if (confirmMode === 'always') return true

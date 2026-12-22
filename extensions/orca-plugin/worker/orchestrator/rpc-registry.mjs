@@ -25,9 +25,11 @@ import {
   formatEvalReportMarkdown,
   listFeedbackRegressionCases,
   loadEvalDataset,
+  loadRoutingExperience,
   parseThreadEventsForEval,
   runAbSnapshotRegression,
-  runDeterministicTrajectoryChecks
+  runDeterministicTrajectoryChecks,
+  runUnifiedSelfCalibration
 } from '../decision/index.mjs'
 import {
   compileProjectOkfBundle,
@@ -59,6 +61,7 @@ import {
   selectBestVendorForSlash
 } from '../runtime/index.mjs'
 import { withInterruptResolverSource } from './interrupt-advisor.mjs'
+import { createWarmstartJobController } from './warmstart-runner.mjs'
 import { sanitizeErrorText, syncSkillHubPacks } from './workspace-sync.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -555,6 +558,9 @@ function registerSupervisorCoreHandlers(ctx) {
               : {}),
             ...(input?.decisionHarness && typeof input.decisionHarness === 'object'
               ? { decisionHarness: input.decisionHarness }
+              : {}),
+            ...(input?.calibrationTemperatures && typeof input.calibrationTemperatures === 'object'
+              ? { calibrationTemperatures: input.calibrationTemperatures }
               : {})
           }
       await superAgent.updateRoutingPolicy(patch)
@@ -583,6 +589,18 @@ function registerSupervisorCoreHandlers(ctx) {
 
   trackDisposable(
     orca.panels.handle('supervisor.distillExperience', async () => supervisorChat.distillExperience())
+  )
+
+  trackDisposable(
+    orca.panels.handle('supervisor.decisionCalibration', async (input) => {
+      const entries = loadRoutingExperience()
+      return runUnifiedSelfCalibration({
+        entries,
+        judgeRecords: Array.isArray(input?.judgeRecords) ? input.judgeRecords : [],
+        minArmSamples: Number.isFinite(Number(input?.minArmSamples)) ? Number(input.minArmSamples) : 10,
+        eceDriftThreshold: Number.isFinite(Number(input?.eceDriftThreshold)) ? Number(input.eceDriftThreshold) : 0.08
+      })
+    })
   )
 
   trackDisposable(
@@ -1138,6 +1156,7 @@ function registerSchedulerHandlers(ctx) {
 function registerModelRadarHandlers(ctx) {
   const { orca, trackDisposable, modelRadar } = ctx
   if (!modelRadar) return
+  const warmstartJobs = createWarmstartJobController()
 
   trackDisposable(orca.panels.handle('supervisor.modelRadarSnapshot', async () => modelRadar.getSnapshot()))
   trackDisposable(
@@ -1160,6 +1179,24 @@ function registerModelRadarHandlers(ctx) {
   )
   trackDisposable(
     orca.panels.handle('supervisor.modelRadarRequeue', async (input) => modelRadar.requeueModel(input?.modelKey || ''))
+  )
+  trackDisposable(
+    orca.panels.handle('supervisor.modelRadarWarmstart', async (input) => {
+      const action = String(input?.action || 'start').trim().toLowerCase()
+      if (action === 'status') {
+        return warmstartJobs.getStatus(typeof input?.jobId === 'string' ? input.jobId : '')
+      }
+      if (action === 'cancel') {
+        return warmstartJobs.cancel(typeof input?.jobId === 'string' ? input.jobId : '')
+      }
+      return warmstartJobs.start({
+        mode: input?.mode === 'full' ? 'full' : 'fast',
+        datasetPath: input?.datasetPath,
+        modelKey: input?.modelKey,
+        force: Boolean(input?.force),
+        background: input?.background !== false
+      })
+    })
   )
 }
 
