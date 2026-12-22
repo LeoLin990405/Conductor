@@ -5,6 +5,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { withInterruptResolverSource } from './interrupt-advisor.mjs'
 
 const MAX_HANDOFF_FILE_BYTES = 256 * 1024
 const MAX_HANDOFF_PROMPT_CHARS = 64 * 1024
@@ -220,6 +221,66 @@ export function buildControlSocketHandlers({
     },
     cancel: async (params) => {
       const res = supervisorChat.cancelTurn(params?.threadId || '')
+      pushUpdate(res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    },
+    cancelAllJobs: async (params) => {
+      const res =
+        typeof supervisorChat.cancelAllJobs === 'function'
+          ? await supervisorChat.cancelAllJobs(params?.threadId || null)
+          : { ok: false, error: 'cancelAllJobs unavailable' }
+      pushUpdate(res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    },
+    confirmMemfwProposal: async (params) => {
+      if (typeof supervisorChat.confirmMemfwProposal !== 'function') {
+        return { ok: false, error: 'confirmMemfwProposal unavailable' }
+      }
+      const res = await supervisorChat.confirmMemfwProposal({
+        threadId: params?.threadId || null,
+        msgId: params?.msgId || null,
+        proposalId: params?.proposalId || null,
+        items: Array.isArray(params?.items) ? params.items : null,
+        allowTaintedConfirm: params?.allowTaintedConfirm === true
+      })
+      pushUpdate(res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    },
+    dismissMemfwProposal: async (params) => {
+      if (typeof supervisorChat.dismissMemfwProposal !== 'function') {
+        return { ok: false, error: 'dismissMemfwProposal unavailable' }
+      }
+      const res = await supervisorChat.dismissMemfwProposal({
+        threadId: params?.threadId || null,
+        msgId: params?.msgId || null,
+        proposalId: params?.proposalId || null
+      })
+      pushUpdate(res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
+      return res
+    },
+    listInterrupts: async (params) => {
+      if (typeof supervisorChat.listInterrupts !== 'function') {
+        return { ok: false, interrupts: [], error: 'listInterrupts unavailable' }
+      }
+      return supervisorChat.listInterrupts({
+        threadId: params?.threadId || null,
+        status: typeof params?.status === 'string' && params.status.trim() ? params.status.trim() : null
+      })
+    },
+    resolveInterrupt: async (params) => {
+      if (typeof supervisorChat.resolveInterrupt !== 'function') {
+        return { ok: false, error: 'resolveInterrupt unavailable' }
+      }
+      const res = await withInterruptResolverSource('rpc_caller', () =>
+        supervisorChat.resolveInterrupt({
+          threadId: params?.threadId || null,
+          interruptId: typeof params?.interruptId === 'string' ? params.interruptId : '',
+          answer: typeof params?.answer === 'string' ? params.answer : '',
+          resolvedBy: 'human',
+          resolvedBySource: 'rpc_caller',
+          note: typeof params?.note === 'string' ? params.note : ''
+        })
+      )
       pushUpdate(res?.snapshot || supervisorChat.getSnapshot(params?.threadId || null))
       return res
     },

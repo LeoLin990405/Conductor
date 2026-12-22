@@ -30,6 +30,11 @@ export const ALLOWED_CONTROL_METHODS = Object.freeze([
   'rejectDispatch',
   'answerAttention',
   'cancel',
+  'cancelAllJobs',
+  'confirmMemfwProposal',
+  'dismissMemfwProposal',
+  'listInterrupts',
+  'resolveInterrupt',
   'setThreadPrefs',
   'renameThread'
 ])

@@ -2,6 +2,13 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.10.0] — 2026-12-22
+
+### Added
+- **Orca Mobile Interactive Terminal Adapter (`sa-ctl chat`, `worker/orchestrator/mobile-tui.mjs`, `control-socket.mjs`, `control-handlers.mjs`)**:
+  - Added mobile-first interactive terminal chat (`sa-ctl chat` / `sa-ctl mobile`) over `~/.conductor/supervisor-control.sock`, designed specifically for Orca Mobile's native terminal view (narrow 36–60 column formatting, incremental streaming output, reconnect resilience across Mac desktop hot-reloads, and 100% live sync with Desktop `.superagent` threads).
+  - Extended `ALLOWED_CONTROL_METHODS` and `buildControlSocketHandlers` with `cancelAllJobs`, `confirmMemfwProposal`, `dismissMemfwProposal`, `listInterrupts`, and `resolveInterrupt` so mobile users can chat, switch threads (`/t`, `/use <n>`), approve/reject dispatch (`/y`, `/n`), answer attention cards (`/a`, `/a!`), confirm/skip `memfw` memory proposals (`/mem`, `/mem-ok`, `/mem-skip`), and stop background workers (`/stop`) straight from their phone.
+
 ## [12.9.0] — 2026-12-22
 
 ### Added & Fixed

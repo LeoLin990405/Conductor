@@ -15,6 +15,7 @@
  *   - `./supervisor-chat.mjs`: Supervisor chat orchestration & unified worker dispatch
  *   - `./workspace-sync.mjs`: Workbench opener, status bar payload, Orca context sync & Skill Hub sync
  *   - `./control-handlers.mjs`: Control socket handlers, handoff inbox drainer & attention notifications
+ *   - `./mobile-tui.mjs`: Mobile-first interactive terminal client (`sa-ctl chat`) for Orca Mobile
  *   - `./interrupt-advisor.mjs`: Recoverable `interrupt_id` HITL protocol & mid-run advisor consultation
  *   - `./event-index-store.mjs`: Pure-Node incremental read-only cross-thread event index & query store
  *   - `./rpc-registry.mjs`: Grouped Orca panel RPC handlers (`super.*`, `supervisor.*`, `skillHub.*`, `harness.*`, `okf.*`, `sched.*`)
@@ -38,6 +39,7 @@ export * from './super-agent.mjs'
 export * from './supervisor-chat.mjs'
 export * from './workspace-sync.mjs'
 export * from './control-handlers.mjs'
+export * from './mobile-tui.mjs'
 export * from './interrupt-advisor.mjs'
 export * from './batch-wakeup-barrier.mjs'
 export * from './wave-pipeline.mjs'

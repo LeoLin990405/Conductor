@@ -20,7 +20,8 @@
 import path from 'node:path'
 import {
   DEFAULT_CONTROL_SOCKET_PATH,
-  callSupervisorControlSocket
+  callSupervisorControlSocket,
+  runMobileTui
 } from '../worker/orchestrator/index.mjs'
 
 function parseArgs(argv) {
@@ -63,6 +64,7 @@ function printHelp() {
   console.log(`sa-ctl — Control Orca Desktop's live Super-Agent worker via Unix socket
 
 Usage:
+  sa-ctl chat [--thread <id>] [--worktree <path|id:...|active>] [--new]
   sa-ctl ping [--socket <path>]
   sa-ctl threads [--json]
   sa-ctl snapshot [threadId] [--refresh]
@@ -116,6 +118,23 @@ async function main() {
       process.exit(1)
     }
     return res.result
+  }
+
+  if (command === 'chat' || command === 'mobile' || command === 'tui') {
+    const invokeSoft = async (method, params = {}) => {
+      const res = await callSupervisorControlSocket({ socketPath, method, params, timeoutMs: rpcTimeoutMs })
+      if (!res.ok) {
+        throw new Error(`${res.error?.code || 'ERROR'}: ${res.error?.message || 'Control socket call failed'}`)
+      }
+      return res.result
+    }
+    await runMobileTui({
+      invoke: invokeSoft,
+      initialThreadId: positionals[0] || (typeof flags.thread === 'string' ? flags.thread : null),
+      worktreeSelector: normalizeWorktreeSelector(flags.worktree),
+      startNew: Boolean(flags.new)
+    })
+    return
   }
 
   if (command === 'ping') {

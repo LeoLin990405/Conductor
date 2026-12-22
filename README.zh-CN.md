@@ -10,7 +10,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.9.0"><img src="https://img.shields.io/badge/release-v12.9.0-2563EB?style=flat-square" alt="Release v12.9.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.10.0"><img src="https://img.shields.io/badge/release-v12.10.0-2563EB?style=flat-square" alt="Release v12.10.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 个 Orca 插件"></a>
   <a href="#3-独立验证工程与反熵治理"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 四层验证"></a>
@@ -193,7 +193,7 @@ Conductor 包含 **3 个原生 Orca Desktop 插件**，可全部安装或按需�
 | `sa-fleet` | 可选多机 SSH / 浏览器机队派发工具 |
 | `sa-harness-profile` | 检查与预演 `.conductor/harness.json` 三层配置合并结果 |
 | `sa-skill-hub` | 冷仓技能按需召回与安全扫描工具 |
-| `sa-ctl` | 本机主管存活探测（`activeJobsCount` / `busy`）与控制工具 |
+| `sa-ctl` | 本机主管存活探测（`activeJobsCount` / `busy`）、控制工具与 Orca Mobile 手机交互终端（`sa-ctl chat`） |
 
 ### 常用命令示例
 
@@ -268,7 +268,7 @@ Conductor/
 │   └── shared-ui/                # 跨插件共享 UI 组件
 ├── scripts/                      # 面板构建、共享模块一致性校验、CodexBar 采集脚本
 ├── DESIGN.md                     # 架构与设计文档
-├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v12.9.0）
+├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v12.10.0）
 └── package.json
 ```
 
@@ -288,5 +288,5 @@ npm run validate:all                        # 校验全部 3 个 Orca 插件清�
 
 ## 变更记录与许可证
 
-- **变更记录**：完整版本演进（`v6.0.0` → `v12.9.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
+- **变更记录**：完整版本演进（`v6.0.0` → `v12.10.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
 - **许可证**：[MIT License](LICENSE) · 第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
