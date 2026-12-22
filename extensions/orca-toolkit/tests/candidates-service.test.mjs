@@ -200,3 +200,37 @@ test('candidates-service: decideHa500CandidatesBatch deduplicates, handles tombs
   assert.match(capturedDigest.body, /## 结论与事实/)
   assert.match(capturedDigest.body, /- format: conductor-memfw-v1/)
 })
+
+test('candidates-service: disambiguates same-second candidates via full filename and surfaces stdout JSON errors', async () => {
+  const mockSsh = async (_host, cmd) => {
+    if (cmd.includes(' list ')) {
+      return {
+        stdout: JSON.stringify({
+          count: 2,
+          items: [
+            { id: '20261121T073227Z', file: '20261121T073227Z-conductor--核心架构.md', source: 'remember', title: '核心架构' },
+            { id: '20261121T073227Z', file: '20261121T073227Z-conductor--审查纪律.md', source: 'remember', title: '审查纪律' }
+          ]
+        })
+      }
+    }
+    if (cmd.includes(' stats ')) {
+      return { stdout: JSON.stringify({ pending_total: 2, approved: 0, rejected: 0 }) }
+    }
+    const err = new Error('Command failed: ssh ha500 ...')
+    err.stdout = JSON.stringify({ ok: false, error: 'ambiguous: 5 matches' })
+    err.stderr = ''
+    throw err
+  }
+
+  const listRes = await listHa500Candidates({ host: 'nas', sshRunner: mockSsh })
+  assert.equal(listRes.ok, true)
+  assert.equal(listRes.items[0].id, '20261121T073227Z-conductor--核心架构.md')
+  assert.equal(listRes.items[1].id, '20261121T073227Z-conductor--审查纪律.md')
+  assert.equal(listRes.items[0].shortId, '20261121T073227Z')
+  assert.notEqual(listRes.items[0].id, listRes.items[1].id)
+
+  const failRes = await decideHa500Candidate('20261121T073227Z', 'approve', { host: 'nas', sshRunner: mockSsh })
+  assert.equal(failRes.ok, false)
+  assert.match(failRes.error, /ambiguous: 5 matches/)
+})

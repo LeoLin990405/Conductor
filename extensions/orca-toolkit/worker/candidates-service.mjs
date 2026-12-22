@@ -91,6 +91,30 @@ function parseJsonStrict(raw, label) {
   }
 }
 
+function extractStructuredRemoteError(err) {
+  const stdoutText = String(err?.stdout || '').trim()
+  if (stdoutText) {
+    try {
+      const parsed = parseJsonStrict(stdoutText, 'remote-error')
+      if (parsed && typeof parsed === 'object') {
+        const errCode = String(parsed.error || parsed.status || '').trim()
+        const tombstoned = errCode.toLowerCase() === 'tombstoned' || Boolean(parsed.tombstoned)
+        if (errCode) return { message: errCode, tombstoned, parsed }
+      }
+    } catch {
+      // fall back to raw stderr/stdout/message
+    }
+  }
+  const raw = String(err?.stderr || stdoutText || err?.message || err).trim()
+  return { message: raw, tombstoned: /\btombstoned\b/i.test(raw), parsed: null }
+}
+
+function resolveUniqueCandidateSelector(item) {
+  const validFile = validateCandidateId(item?.file)
+  if (validFile) return validFile
+  return String(item?.id || '').trim()
+}
+
 /**
  * List pending candidates and stats directly from the configured authoritative fleet-memory vault.
  */
@@ -127,17 +151,21 @@ export async function listHa500Candidates({
       ok: true,
       authority: targetHost,
       count: Number(listData?.count ?? items.length),
-      items: items.map((item) => ({
-        id: String(item.id || ''),
-        file: String(item.file || ''),
-        source: String(item.source || 'remember'),
-        title: String(item.title || item.id || '(无标题)'),
-        type: String(item.type || ''),
-        description: String(item.description || ''),
-        created: String(item.created || ''),
-        bytes: Number(item.bytes || 0),
-        tombstoned: Boolean(item.tombstoned)
-      })),
+      items: items.map((item) => {
+        const uniqueId = resolveUniqueCandidateSelector(item)
+        return {
+          id: uniqueId,
+          shortId: String(item.id || uniqueId),
+          file: String(item.file || ''),
+          source: String(item.source || 'remember'),
+          title: String(item.title || item.id || '(无标题)'),
+          type: String(item.type || ''),
+          description: String(item.description || ''),
+          created: String(item.created || ''),
+          bytes: Number(item.bytes || 0),
+          tombstoned: Boolean(item.tombstoned)
+        }
+      }),
       stats: {
         pendingRemember: Number(statsData?.pending_remember ?? 0),
         pendingImports: statsData?.pending_imports && typeof statsData.pending_imports === 'object'
@@ -185,6 +213,13 @@ export async function showHa500Candidate(
   try {
     const out = await sshRunner(targetHost, showCmd, { timeoutMs: 15_000 })
     const data = parseJsonStrict(out.stdout, 'fleet-candidates show')
+    if (data?.ok === false) {
+      return {
+        ok: false,
+        id: validId,
+        error: `读取候选详情失败：${String(data?.error || '未知错误').slice(0, 220)}`
+      }
+    }
     const rawBody = String(data?.body || '').trim()
     const [redactedBody] = rawBody ? await redactor([rawBody]) : ['']
     return {
@@ -199,10 +234,11 @@ export async function showHa500Candidate(
       bytes: Number(data?.bytes || rawBody.length)
     }
   } catch (err) {
+    const info = extractStructuredRemoteError(err)
     return {
       ok: false,
       id: validId,
-      error: `读取候选详情失败：${String(err?.message || err).slice(0, 220)}`
+      error: `读取候选详情失败：${info.message.slice(0, 220)}`
     }
   }
 }
@@ -273,17 +309,16 @@ export async function decideHa500Candidate(
       syncTriggered
     }
   } catch (err) {
-    const raw = String(err?.stderr || err?.message || err)
-    const tombstoned = /\btombstoned\b/i.test(raw)
+    const info = extractStructuredRemoteError(err)
     return {
       ok: false,
       id: validId,
       decision: cleanDecision,
-      tombstoned,
-      errorCode: tombstoned ? 'tombstoned' : null,
-      error: tombstoned
+      tombstoned: info.tombstoned,
+      errorCode: info.tombstoned ? 'tombstoned' : null,
+      error: info.tombstoned
         ? '该候选正文命中已删除记忆的墓碑保护（memfw 0.8.3）；如确认恢复请使用「覆盖墓碑并批准」'
-        : `写入远端审阅决定失败：${raw.slice(0, 240)}`
+        : `写入远端审阅决定失败：${info.message.slice(0, 240)}`
     }
   }
 }
