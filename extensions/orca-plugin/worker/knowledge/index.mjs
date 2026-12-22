@@ -10,8 +10,9 @@
  * - `./session-blackboard.mjs` (Cross-worktree shared session blackboard with commit staleness & L2/L1/L0 briefs)
  * - `./aoci-adapter.mjs`       (Optional read-only AOCI-CODE FRAS + CodeGraph capability adapter)
  * - `./prompt-refiner.mjs`        (AlphaCN-aligned pre-send prompt refiner & emergent personal engineering profile)
- * - `./security-guard.mjs`        (Deterministic Skill/Harness/Memory security scanner, repo-trust store & taint check)
- * - `./event-lesson-distiller.mjs` (Deterministic zero-LLM event-ledger memory lesson distiller & merger)
+ * - `./security-guard.mjs`            (Deterministic Skill/Harness/Memory security scanner, repo-trust store & taint check)
+ * - `./event-lesson-distiller.mjs`    (Deterministic zero-LLM event-ledger memory lesson distiller & merger)
+ * - `./worker-capability-grants.mjs`  (Per-worker skill & allowlist-only MCP profile grant validation/materialization)
  */
 
 export * from './memfw-briefs.mjs'
@@ -24,3 +25,4 @@ export * from './aoci-adapter.mjs'
 export * from './prompt-refiner.mjs'
 export * from './security-guard.mjs'
 export * from './event-lesson-distiller.mjs'
+export * from './worker-capability-grants.mjs'

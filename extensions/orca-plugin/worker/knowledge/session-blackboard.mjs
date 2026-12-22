@@ -35,6 +35,10 @@ const STATUS_SET = new Set(BLACKBOARD_ENTRY_STATUSES)
 const SCOPE_SET = new Set(BLACKBOARD_ENTRY_SCOPES)
 const COMMIT_SENSITIVE_KINDS = new Set(['repo_fact', 'finding'])
 
+const BB_LOCK_STALE_MS = 15_000
+const BB_LOCK_TIMEOUT_MS = 8_000
+const BB_SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4))
+
 function resolveDefaultBaseDir() {
   return path.join(os.homedir(), '.conductor', 'threads')
 }
@@ -78,13 +82,342 @@ function normalizePaths(rawPaths) {
   return out
 }
 
-function makeDedupeKey(kind, key) {
-  return `${String(kind || '').trim().toLowerCase()}::${String(key || '').trim().toLowerCase()}`
+function resolveScopeIdentity(scope = null, worktreePath = null) {
+  const cleanScope = String(scope || '').trim().toLowerCase()
+  if (cleanScope === 'thread_global') return 'global'
+  const normWt = normalizeWorktreePath(worktreePath)
+  if (normWt) return `repo:${normWt}`
+  return 'unscoped'
 }
 
-function makeEntryId(kind, key) {
-  const hash = crypto.createHash('sha1').update(makeDedupeKey(kind, key)).digest('hex').slice(0, 10)
+function makeDedupeKey(kind, key, scope = null, worktreePath = null) {
+  const k = String(kind || '').trim().toLowerCase()
+  const keyPart = String(key || '').trim().toLowerCase()
+  const scopeTag = resolveScopeIdentity(scope, worktreePath)
+  return `${k}::${keyPart}::${scopeTag}`
+}
+
+function makeEntryId(kind, key, scope = null, worktreePath = null) {
+  const hash = crypto
+    .createHash('sha1')
+    .update(makeDedupeKey(kind, key, scope, worktreePath))
+    .digest('hex')
+    .slice(0, 10)
   return `bb_${hash}`
+}
+
+function bbWaitSync(ms) {
+  const delay = Math.max(1, Math.min(200, Math.floor(Number(ms) || 1)))
+  try {
+    Atomics.wait(BB_SLEEP_VIEW, 0, 0, delay)
+  } catch {
+    const until = Date.now() + delay
+    while (Date.now() < until) {
+      // bounded fallback
+    }
+  }
+}
+
+function isOwnerPidDead(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (err) {
+    return err?.code === 'ESRCH'
+  }
+}
+
+function inspectBlackboardLock(lockPath, staleMs) {
+  let st
+  try {
+    st = fs.statSync(lockPath)
+  } catch (err) {
+    return { stale: false, vanished: err?.code === 'ENOENT' }
+  }
+
+  let text
+  try {
+    text = fs.readFileSync(lockPath, 'utf8')
+  } catch (err) {
+    return { stale: false, vanished: err?.code === 'ENOENT' }
+  }
+
+  const raw = text.trim()
+  const ageMs = Date.now() - st.mtimeMs
+  const snapshot = { ino: st.ino, pid: null, token: null, raw, corrupt: false }
+
+  if (!raw) {
+    return ageMs > staleMs
+      ? { stale: true, vanished: false, reason: 'corrupt_old', snapshot: { ...snapshot, corrupt: true } }
+      : { stale: false, vanished: false }
+  }
+
+  let parsed = null
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return ageMs > staleMs
+      ? { stale: true, vanished: false, reason: 'corrupt_old', snapshot: { ...snapshot, corrupt: true } }
+      : { stale: false, vanished: false }
+  }
+
+  const pid = Number(parsed?.pid)
+  const token = typeof parsed?.token === 'string' && parsed.token.length > 0 ? parsed.token : null
+  snapshot.token = token
+
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Number.isInteger(pid) && pid > 0) {
+    snapshot.pid = pid
+    // Never reclaim a live owner PID based on lock age alone
+    return isOwnerPidDead(pid)
+      ? { stale: true, vanished: false, reason: 'dead_pid', snapshot }
+      : { stale: false, vanished: false }
+  }
+
+  return ageMs > staleMs
+    ? { stale: true, vanished: false, reason: 'corrupt_old', snapshot: { ...snapshot, corrupt: true } }
+    : { stale: false, vanished: false }
+}
+
+/**
+ * Atomically publish a fully initialized `0600` exclusive lockfile via private staging file + POSIX `link(2)`.
+ * Writes the full UTF-8 payload buffer to completion before closing and hardlinking into `targetPath`,
+ * so no contender can ever observe a 0-byte or partially-written lock/guard file.
+ * Fails closed if POSIX `linkSync` is unsupported (never falls back to non-atomic `open('wx') + write`).
+ */
+function createExclusiveLockFile(targetPath, token) {
+  const tmpPath = `${targetPath}.init.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
+  const payloadBuf = Buffer.from(`${JSON.stringify({ pid: process.pid, createdAt: Date.now(), token })}\n`, 'utf8')
+  let ino = null
+  let fd = null
+  try {
+    fd = fs.openSync(tmpPath, 'wx', 0o600)
+    let written = 0
+    while (written < payloadBuf.length) {
+      const n = fs.writeSync(fd, payloadBuf, written, payloadBuf.length - written)
+      if (n <= 0) {
+        const err = new Error(`Short write while staging blackboard lock: ${tmpPath}`)
+        err.code = 'EIO'
+        throw err
+      }
+      written += n
+    }
+    try {
+      fs.fchmodSync(fd, 0o600)
+    } catch {
+      // ignore chmod failures on non-POSIX filesystems
+    }
+    ino = fs.fstatSync(fd).ino
+    fs.closeSync(fd)
+    fd = null
+
+    fs.linkSync(tmpPath, targetPath)
+    return ino
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd)
+      } catch {
+        // ignore close error
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath)
+    } catch {
+      // ignore staging cleanup error
+    }
+  }
+}
+
+function unlinkOwnedLockFile(targetPath, expectedToken, expectedIno) {
+  try {
+    const st = fs.statSync(targetPath)
+    if (expectedIno !== null && st.ino !== expectedIno) return
+    const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8').trim())
+    if (parsed?.token === expectedToken) {
+      fs.unlinkSync(targetPath)
+    }
+  } catch {
+    // already unlinked or replaced
+  }
+}
+
+const BB_RECLAIM_MAX_EPOCHS = 16
+
+function buildStaleLockId(snapshot) {
+  const inoPart = Number.isFinite(snapshot?.ino) ? String(snapshot.ino) : '0'
+  const hashPart = crypto
+    .createHash('sha256')
+    .update(`${inoPart}:${snapshot?.token || ''}:${snapshot?.raw || ''}`)
+    .digest('hex')
+    .slice(0, 12)
+  return `${inoPart}_${hashPart}`
+}
+
+function cleanupVerifiedDeadGuard(deadGuard, staleMs) {
+  try {
+    const state = inspectBlackboardLock(deadGuard.path, staleMs)
+    if (!state.stale || !state.snapshot) return
+    if (
+      state.snapshot.ino === deadGuard.snapshot.ino &&
+      state.snapshot.raw === deadGuard.snapshot.raw
+    ) {
+      fs.unlinkSync(deadGuard.path)
+    }
+  } catch {
+    // already unlinked or replaced concurrently
+  }
+}
+
+/**
+ * Reclaim a confirmed stale (`dead_pid` or `corrupt_old`) main lock using an epoch-numbered
+ * `O_EXCL` guard (`<lockPath>.reclaim.<staleId>.<epoch>`).
+ *
+ * Never unlinks a competing or abandoned prior guard before winning exclusive `O_EXCL` ownership
+ * on a strictly higher epoch: two contenders racing on an abandoned guard both advance to `epoch + 1`
+ * and POSIX `O_CREAT|O_EXCL` guarantees at most one winner can inspect & unlink `lockPath`.
+ * Prior dead epochs are cleaned up only AFTER `lockPath` has been unlinked or replaced.
+ */
+function reclaimDeadBlackboardLock(lockPath, snapshot, staleMs) {
+  const staleId = buildStaleLockId(snapshot)
+  const guardToken = `bbreclaim:${process.pid}:${Date.now()}:${crypto.randomBytes(4).toString('hex')}`
+  const deadPriorGuards = []
+  let guardPath = null
+  let guardIno = null
+
+  for (let epoch = 0; epoch < BB_RECLAIM_MAX_EPOCHS && guardIno === null; epoch += 1) {
+    const candidatePath = `${lockPath}.reclaim.${staleId}.${epoch}`
+    try {
+      guardIno = createExclusiveLockFile(candidatePath, guardToken)
+      guardPath = candidatePath
+    } catch (err) {
+      if (err?.code !== 'EEXIST') return { reclaimed: false, vanished: false }
+      const guardState = inspectBlackboardLock(candidatePath, staleMs)
+      if (guardState.vanished) {
+        // Another contender just completed reclamation; let caller re-acquire main lock cleanly
+        return { reclaimed: false, vanished: false }
+      }
+      if (!guardState.stale) {
+        // A live owner holds this reclaim epoch right now; back off without interfering
+        return { reclaimed: false, vanished: false }
+      }
+      // Confirmed dead/corrupt prior guard: NEVER unlink before winning a higher O_EXCL epoch
+      deadPriorGuards.push({ path: candidatePath, snapshot: guardState.snapshot })
+    }
+  }
+
+  if (guardIno === null || !guardPath) return { reclaimed: false, vanished: false }
+
+  let targetCleared = false
+  try {
+    let curSt
+    let curRaw
+    try {
+      curSt = fs.statSync(lockPath)
+      curRaw = fs.readFileSync(lockPath, 'utf8').trim()
+    } catch (err) {
+      targetCleared = err?.code === 'ENOENT'
+      return { reclaimed: false, vanished: targetCleared }
+    }
+
+    if (Number.isFinite(snapshot.ino) && curSt.ino !== snapshot.ino) {
+      targetCleared = true
+      return { reclaimed: false, vanished: false }
+    }
+
+    if (snapshot.corrupt) {
+      if (curRaw !== snapshot.raw || Date.now() - curSt.mtimeMs <= staleMs) {
+        targetCleared = true
+        return { reclaimed: false, vanished: false }
+      }
+    } else {
+      let curParsed
+      try {
+        curParsed = JSON.parse(curRaw)
+      } catch {
+        targetCleared = true
+        return { reclaimed: false, vanished: false }
+      }
+      const curToken = typeof curParsed?.token === 'string' && curParsed.token.length > 0 ? curParsed.token : null
+      const curPid = Number(curParsed?.pid)
+      if (snapshot.token !== null) {
+        if (curToken !== snapshot.token) {
+          targetCleared = true
+          return { reclaimed: false, vanished: false }
+        }
+      } else if (curToken !== null || curRaw !== snapshot.raw) {
+        targetCleared = true
+        return { reclaimed: false, vanished: false }
+      }
+      if (!Number.isInteger(curPid) || curPid !== snapshot.pid || !isOwnerPidDead(curPid)) {
+        targetCleared = true
+        return { reclaimed: false, vanished: false }
+      }
+    }
+
+    try {
+      fs.unlinkSync(lockPath)
+      targetCleared = true
+      return { reclaimed: true, vanished: false }
+    } catch (err) {
+      targetCleared = err?.code === 'ENOENT'
+      return { reclaimed: false, vanished: targetCleared }
+    }
+  } finally {
+    if (targetCleared && deadPriorGuards.length > 0) {
+      for (const dead of deadPriorGuards) {
+        cleanupVerifiedDeadGuard(dead, staleMs)
+      }
+    }
+    unlinkOwnedLockFile(guardPath, guardToken, guardIno)
+  }
+}
+
+/**
+ * Serialize cross-process blackboard read-modify-write transactions via an atomic `wx` 0600 lockfile.
+ * Never reclaims a live owner PID based on age alone; recovers dead-PID (`ESRCH`) or old corrupt locks
+ * through an exclusive `.reclaim` guard verifying inode + token before unlinking.
+ */
+export function withBlackboardLock(filePath, fn, { staleMs = BB_LOCK_STALE_MS, timeoutMs = BB_LOCK_TIMEOUT_MS } = {}) {
+  const resolved = path.resolve(String(filePath))
+  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 })
+  const lockPath = `${resolved}.lock`
+  const token = `bb:${process.pid}:${Date.now()}:${crypto.randomBytes(4).toString('hex')}`
+  const effectiveStaleMs = Number.isFinite(Number(staleMs)) && Number(staleMs) > 0 ? Number(staleMs) : BB_LOCK_STALE_MS
+  const deadline = Date.now() + Math.max(100, Number(timeoutMs) || BB_LOCK_TIMEOUT_MS)
+
+  let acquiredIno = null
+  let attempts = 0
+  while (acquiredIno === null) {
+    try {
+      acquiredIno = createExclusiveLockFile(lockPath, token)
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err
+      const state = inspectBlackboardLock(lockPath, effectiveStaleMs)
+      if (state.vanished && Date.now() < deadline) {
+        continue
+      }
+      if (state.stale) {
+        const res = reclaimDeadBlackboardLock(lockPath, state.snapshot, effectiveStaleMs)
+        if ((res.reclaimed || res.vanished) && Date.now() < deadline) {
+          continue
+        }
+      }
+      if (Date.now() >= deadline) {
+        const timeoutErr = new Error(`Timed out acquiring blackboard lock: ${lockPath}`)
+        timeoutErr.code = 'BLACKBOARD_LOCK_TIMEOUT'
+        throw timeoutErr
+      }
+      attempts += 1
+      bbWaitSync(Math.min(25, 4 + attempts * 2) + crypto.randomInt(0, 5))
+    }
+  }
+
+  try {
+    return fn()
+  } finally {
+    unlinkOwnedLockFile(lockPath, token, acquiredIno)
+  }
 }
 
 function atomicWritePrivateFile(filePath, content) {
@@ -158,7 +491,7 @@ function normalizeEntry(raw, existing = null) {
   const status = STATUS_SET.has(rawStatus) ? rawStatus : 'active'
 
   const updatedAt = raw.updatedAt ? String(raw.updatedAt) : new Date().toISOString()
-  const id = String(raw.id || existing?.id || makeEntryId(kind, key)).trim().slice(0, 64)
+  const id = String(raw.id || existing?.id || makeEntryId(kind, key, scope, worktreePath)).trim().slice(0, 64)
 
   return {
     id,
@@ -236,7 +569,12 @@ function evictExcessEntries(entries, protectedDedupeKey = '') {
   // Eviction priority: resolved -> stale -> active non-critical -> active env_fact/claim_lock
   // Within each bucket, oldest updatedAt is evicted first.
   const bucketRank = (entry) => {
-    if (protectedDedupeKey && makeDedupeKey(entry.kind, entry.key) === protectedDedupeKey) return 99
+    if (
+      protectedDedupeKey &&
+      makeDedupeKey(entry.kind, entry.key, entry.scope, entry.worktreePath) === protectedDedupeKey
+    ) {
+      return 99
+    }
     if (entry.status === 'resolved') return 0
     if (entry.status === 'stale') return 1
     if (entry.kind === 'env_fact' || entry.kind === 'claim_lock') return 3
@@ -314,44 +652,122 @@ export function readSessionBlackboard(threadId, { baseDir, currentHead = '' } = 
 }
 
 /**
- * Upsert a blackboard entry atomically (`0600`, write-tmp-rename).
- * Deduplicates by `kind + key` and caps the store at 120 entries.
+ * Upsert a blackboard entry atomically (`0600`, cross-process lock + write-tmp-rename).
+ * Deduplicates by scope-aware `kind + key + scopeTag` and caps the store at 120 entries.
  */
 export function upsertBlackboardEntry(threadId, entry, { baseDir } = {}) {
-  const { board, filePath } = readRawBoard(threadId, baseDir)
-  const rawKind = String(entry?.kind || 'finding').trim().toLowerCase()
-  const kind = KIND_SET.has(rawKind) ? rawKind : 'finding'
-  const rawKey = String(entry?.key || '').trim()
-  const dedupeKey = makeDedupeKey(kind, rawKey)
+  const filePath = getBlackboardPath(threadId, baseDir)
+  return withBlackboardLock(filePath, () => {
+    const { board } = readRawBoard(threadId, baseDir)
+    const rawKind = String(entry?.kind || 'finding').trim().toLowerCase()
+    const kind = KIND_SET.has(rawKind) ? rawKind : 'finding'
+    const rawKey = String(entry?.key || '').trim().slice(0, 160)
+    const entryWorktreePath = normalizeWorktreePath(entry?.worktreePath)
+    const entryScope = normalizeScope(entry?.scope, entryWorktreePath, null)
+    const dedupeKey = makeDedupeKey(kind, rawKey, entryScope, entryWorktreePath)
 
-  const existingIdx = board.entries.findIndex((e) => makeDedupeKey(e.kind, e.key) === dedupeKey)
-  const existing = existingIdx >= 0 ? board.entries[existingIdx] : null
-  const normalized = normalizeEntry(entry, existing)
+    const existingIdx = board.entries.findIndex(
+      (e) => makeDedupeKey(e.kind, e.key, e.scope, e.worktreePath) === dedupeKey
+    )
+    const existing = existingIdx >= 0 ? board.entries[existingIdx] : null
+    const normalized = normalizeEntry(entry, existing)
 
-  const nextEntries = [...board.entries]
-  if (existingIdx >= 0) {
-    nextEntries[existingIdx] = normalized
-  } else {
-    nextEntries.push(normalized)
+    const nextEntries = [...board.entries]
+    if (existingIdx >= 0) {
+      nextEntries[existingIdx] = normalized
+    } else {
+      nextEntries.push(normalized)
+    }
+
+    const capped = evictExcessEntries(
+      nextEntries,
+      makeDedupeKey(normalized.kind, normalized.key, normalized.scope, normalized.worktreePath)
+    )
+    const nowIso = new Date().toISOString()
+    const nextBoard = {
+      version: 1,
+      threadId: board.threadId,
+      updatedAt: nowIso,
+      entries: capped
+    }
+
+    atomicWritePrivateFile(filePath, `${JSON.stringify(nextBoard, null, 2)}\n`)
+
+    return {
+      ok: true,
+      entry: normalized,
+      totalCount: capped.length,
+      path: filePath
+    }
+  })
+}
+
+/**
+ * Release a `claim_lock` entry scoped to `(key, scope, worktreePath)` without touching
+ * claims with the same key in other repositories or scopes.
+ */
+export function releaseClaimLock(
+  threadId,
+  key,
+  { baseDir, worktreePath = null, scope = null, author = '', summary = '', detail = '', paths } = {}
+) {
+  const cleanKey = String(key || '').trim().slice(0, 160)
+  if (!cleanKey) {
+    throw new Error('Blackboard claim release requires a non-empty key')
   }
+  const filePath = getBlackboardPath(threadId, baseDir)
+  return withBlackboardLock(filePath, () => {
+    const { board } = readRawBoard(threadId, baseDir)
+    const normWt = normalizeWorktreePath(worktreePath)
+    const normScope = normalizeScope(scope, normWt, null)
+    const dedupeKey = makeDedupeKey('claim_lock', cleanKey, normScope, normWt)
 
-  const capped = evictExcessEntries(nextEntries, makeDedupeKey(normalized.kind, normalized.key))
-  const nowIso = new Date().toISOString()
-  const nextBoard = {
-    version: 1,
-    threadId: board.threadId,
-    updatedAt: nowIso,
-    entries: capped
-  }
+    const existingIdx = board.entries.findIndex(
+      (e) => makeDedupeKey(e.kind, e.key, e.scope, e.worktreePath) === dedupeKey
+    )
+    if (existingIdx < 0) {
+      return {
+        ok: true,
+        released: false,
+        entry: null,
+        totalCount: board.entries.length,
+        path: filePath
+      }
+    }
 
-  atomicWritePrivateFile(filePath, `${JSON.stringify(nextBoard, null, 2)}\n`)
+    const existing = board.entries[existingIdx]
+    const nowIso = new Date().toISOString()
+    const nextEntry = normalizeEntry(
+      {
+        ...existing,
+        status: 'resolved',
+        summary: summary ? String(summary).trim() : existing.summary || `Released write lock on ${cleanKey}`,
+        ...(detail ? { detail: String(detail).trim() } : {}),
+        ...(author ? { author: String(author).trim() } : {}),
+        ...(paths !== undefined ? { paths } : {}),
+        updatedAt: nowIso
+      },
+      existing
+    )
+    const nextEntries = [...board.entries]
+    nextEntries[existingIdx] = nextEntry
+    const nextBoard = {
+      version: 1,
+      threadId: board.threadId,
+      updatedAt: nowIso,
+      entries: nextEntries
+    }
 
-  return {
-    ok: true,
-    entry: normalized,
-    totalCount: capped.length,
-    path: filePath
-  }
+    atomicWritePrivateFile(filePath, `${JSON.stringify(nextBoard, null, 2)}\n`)
+
+    return {
+      ok: true,
+      released: true,
+      entry: nextEntry,
+      totalCount: nextEntries.length,
+      path: filePath
+    }
+  })
 }
 
 /**
@@ -360,8 +776,9 @@ export function upsertBlackboardEntry(threadId, entry, { baseDir } = {}) {
  */
 export function markStaleBlackboardEntries(threadId, currentHead, { baseDir } = {}) {
   const head = String(currentHead || '').trim()
-  const { board, filePath } = readRawBoard(threadId, baseDir)
-  if (!head || board.entries.length === 0) {
+  const filePath = getBlackboardPath(threadId, baseDir)
+  if (!head) {
+    const { board } = readRawBoard(threadId, baseDir)
     return {
       ok: true,
       markedCount: 0,
@@ -371,33 +788,46 @@ export function markStaleBlackboardEntries(threadId, currentHead, { baseDir } = 
     }
   }
 
-  let markedCount = 0
-  const nowIso = new Date().toISOString()
-  const nextEntries = board.entries.map((entry) => {
-    if (entry.status === 'active' && shouldMarkEntryStale(entry, head)) {
-      markedCount += 1
-      return { ...entry, status: 'stale', updatedAt: nowIso }
+  return withBlackboardLock(filePath, () => {
+    const { board } = readRawBoard(threadId, baseDir)
+    if (board.entries.length === 0) {
+      return {
+        ok: true,
+        markedCount: 0,
+        totalCount: 0,
+        currentHead: head,
+        path: filePath
+      }
     }
-    return entry
+
+    let markedCount = 0
+    const nowIso = new Date().toISOString()
+    const nextEntries = board.entries.map((entry) => {
+      if (entry.status === 'active' && shouldMarkEntryStale(entry, head)) {
+        markedCount += 1
+        return { ...entry, status: 'stale', updatedAt: nowIso }
+      }
+      return entry
+    })
+
+    if (markedCount > 0) {
+      const nextBoard = {
+        version: 1,
+        threadId: board.threadId,
+        updatedAt: nowIso,
+        entries: nextEntries
+      }
+      atomicWritePrivateFile(filePath, `${JSON.stringify(nextBoard, null, 2)}\n`)
+    }
+
+    return {
+      ok: true,
+      markedCount,
+      totalCount: nextEntries.length,
+      currentHead: head,
+      path: filePath
+    }
   })
-
-  if (markedCount > 0) {
-    const nextBoard = {
-      version: 1,
-      threadId: board.threadId,
-      updatedAt: nowIso,
-      entries: nextEntries
-    }
-    atomicWritePrivateFile(filePath, `${JSON.stringify(nextBoard, null, 2)}\n`)
-  }
-
-  return {
-    ok: true,
-    markedCount,
-    totalCount: nextEntries.length,
-    currentHead: head,
-    path: filePath
-  }
 }
 
 function formatL2Item(entry) {

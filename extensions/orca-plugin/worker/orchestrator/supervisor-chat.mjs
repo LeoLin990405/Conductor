@@ -94,6 +94,7 @@ import {
   syncThreadPinnedWorktree,
   toPureJson
 } from './chat-store.mjs'
+import { queryCrossThreadEventsAsync } from './event-index-store.mjs'
 import {
   DEFAULT_FREEHAND_MAX_STEPS,
   DEFAULT_THREADS_DIR,
@@ -1249,6 +1250,70 @@ export function createSupervisorChatManager({
     return res
   }
 
+  async function queryEventIndex(params = {}) {
+    const rawTypes = Array.isArray(params?.types)
+      ? params.types
+      : typeof params?.types === 'string' && params.types.trim()
+        ? params.types.split(',')
+        : []
+    const types = rawTypes
+      .map((t) => String(t || '').trim())
+      .filter(Boolean)
+      .slice(0, 32)
+
+    const worktreePath =
+      typeof params?.worktreePath === 'string' && params.worktreePath.trim()
+        ? params.worktreePath.trim().slice(0, 512)
+        : null
+    const repoQuery =
+      typeof params?.repoQuery === 'string' && params.repoQuery.trim()
+        ? params.repoQuery.trim().slice(0, 160)
+        : null
+    const agentId =
+      typeof params?.agentId === 'string' && params.agentId.trim()
+        ? params.agentId.trim().slice(0, 80)
+        : null
+    const threadId =
+      typeof params?.threadId === 'string' && params.threadId.trim()
+        ? params.threadId.trim().slice(0, 128)
+        : null
+
+    let sinceTs = null
+    if (params?.sinceTs !== undefined && params?.sinceTs !== null && params?.sinceTs !== '' && Number.isFinite(Number(params.sinceTs))) {
+      sinceTs = Number(params.sinceTs)
+    } else if (
+      params?.sinceHours !== undefined &&
+      params?.sinceHours !== null &&
+      params?.sinceHours !== '' &&
+      Number.isFinite(Number(params.sinceHours)) &&
+      Number(params.sinceHours) > 0
+    ) {
+      sinceTs = Date.now() - Math.round(Number(params.sinceHours) * 3600 * 1000)
+    }
+
+    const untilTs =
+      params?.untilTs !== undefined && params?.untilTs !== null && params?.untilTs !== '' && Number.isFinite(Number(params.untilTs))
+        ? Number(params.untilTs)
+        : null
+
+    const rawLimit = Number(params?.limit)
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 50
+    const persist = params?.persist !== false
+
+    return await queryCrossThreadEventsAsync({
+      threadsBaseDir,
+      types: types.length > 0 ? types : null,
+      worktreePath,
+      repoQuery,
+      agentId,
+      threadId,
+      sinceTs,
+      untilTs,
+      limit,
+      persist
+    })
+  }
+
   return {
     getSnapshot: lifecycle.getSnapshot,
     listSlashCommands: lifecycle.listSlashCommands,
@@ -1284,6 +1349,7 @@ export function createSupervisorChatManager({
     writeMemory: lifecycle.writeMemory,
     clearMemory: lifecycle.clearMemory,
     readEvents: lifecycle.readEvents,
+    queryEventIndex,
     listThreadScratch: lifecycle.listThreadScratch,
     readThreadScratchFile: lifecycle.readThreadScratchFile,
     deleteThreadScratchItem: lifecycle.deleteThreadScratchItem,

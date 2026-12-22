@@ -2,6 +2,19 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.4.0] — 2026-12-22
+
+### Added
+- **Per-Worker Skills & Allowlisted MCP Profile Grants** (`worker/knowledge/worker-capability-grants.mjs`, `worker/orchestrator/freehand-protocol.mjs`, `worker/orchestrator/dispatcher-ops.mjs`, `bin/sa-worker`):
+  - Extended `dispatch_worker` / `dispatch_batch` with strictly validated optional `skills: string[]` (up to 4) and `mcps: string[]` (up to 4) supporting batch-level inheritance and per-worker overrides.
+  - Added fail-closed allowlisted MCP profile registry (`~/.conductor/mcp-profiles.json` / `SA_MCP_PROFILES_PATH`) materializing private `0700`/`0600` canonical temp MCP configs with guaranteed exit/signal cleanup and zero JSON-excerpt or `env` secret leakage.
+  - Added cross-vendor per-worker skill resolution (`--skills` / `--skills-file`) with `realpathSync` root containment and full-content `scanSkillContent` security gating (`BLOCK` rejects dispatch fail-closed with allowlisted audit events; injects scanned skill instructions across Claude, Codex, and all worker CLIs).
+- **Batch Barrier Wakeup (`wakeupPolicy: "each" | "barrier"`)** (`worker/orchestrator/batch-wakeup-barrier.mjs`, `worker/orchestrator/async-job-plane.mjs`, `worker/orchestrator/turn-step-dispatcher.mjs`, `worker/orchestrator/turn-executor.mjs`):
+  - Added `wakeupPolicy: "barrier"` on `dispatch_batch` registering a `bar_<10hex>` barrier before spawning parallel workers so the Super-Agent Brain wakes **once** with a consolidated `[异步完成唤醒][批量全员完成]` summary (`<= 4200` chars) covering all siblings instead of waking N times, incrementing `consecutiveWakeupsByThread` once while immediately invalidating `session-sticky` on individual failures and handling single-job cancel / `cancelAllJobs` without deadlocks.
+- **Pure-Node Incremental Cross-Thread Event Index (`bin/sa-events` + `supervisor.queryEventIndex`) & Mid-Run Blackboard Sync** (`worker/orchestrator/event-index-store.mjs`, `bin/sa-events`, `worker/orchestrator/rpc-registry.mjs`, `editor/src/lib/supervisorApi.ts`, `bin/sa-mem`, `worker/orchestrator/wakeup-supervision.mjs`):
+  - Added pure-Node zero-dependency incremental `(mtimeMs, size)` read-only cross-thread event index cached at `~/.conductor/threads/.event-index.json` (`0600`, auto-rebuilds from `events.jsonl` on missing/corrupt index, skips symlinks, redacts secrets via `redactSecretTokens`), exposed via `bin/sa-events` CLI and 1:1 typed RPC `supervisor.queryEventIndex`.
+  - Upgraded `bin/sa-mem` (`board-put` / `board-claim` / `board-list` / `board-brief`) with `--worktree` and closed-enum `--scope repo|thread_global` provenance flags, and appended concise `[Mid-Run Blackboard Sync]` guidance into parallel/build worker blackboard briefs.
+
 ## [12.3.0] — 2026-12-21
 
 ### Added & Fixed

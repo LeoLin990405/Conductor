@@ -10,24 +10,28 @@
  *   sa-mem propose --title "<title>" --body "<body>" [--type decision]
  *     (validates via `memfw add --dry-run` and stages into `$SA_MEMORY_FILE` for human review;
  *      autonomous agents NEVER write directly to the persistent vault without human confirmation.)
- *   sa-mem board-put --thread <id> --kind <kind> --key <key> --summary "<text>" [--detail "<text>"] [--paths p1,p2] [--commit <sha>] [--author <name>]
- *   sa-mem board-list [--thread <id>] [--head <sha>] [--kind <kind>] [--json]
- *   sa-mem board-brief [--thread <id>] [--role <role>] [--paths p1,p2] [--head <sha>] [--max-chars 2800] [--write]
- *   sa-mem board-claim --paths p1,p2 [--thread <id>] [--key <key>] [--author <name>] [--release]
+ *   sa-mem board-put --thread <id> --kind <kind> --key <key> --summary "<text>" [--detail "<text>"] [--paths p1,p2] [--worktree <path>] [--scope repo|thread_global] [--commit <sha>] [--author <name>]
+ *   sa-mem board-list [--thread <id>] [--worktree <path>] [--head <sha>] [--kind <kind>] [--json]
+ *   sa-mem board-brief [--thread <id>] [--worktree <path>] [--role <role>] [--paths p1,p2] [--head <sha>] [--max-chars 2800] [--write]
+ *   sa-mem board-claim --paths p1,p2 [--thread <id>] [--worktree <path>] [--scope repo|thread_global] [--key <key>] [--author <name>] [--release]
+ *   sa-mem board-release --key <key> [--paths p1,p2] [--thread <id>] [--worktree <path>] [--scope repo|thread_global] [--author <name>]
  */
 
 import fs from 'node:fs'
 
 import {
+  BLACKBOARD_ENTRY_SCOPES,
   DEFAULT_MEMFW_VAULT,
   addMemfwMemory,
   appendStagedMemoryProposal,
   auditMemfwPrivacy,
   compileBlackboardBrief,
+  entryMatchesBlackboardWorktreeScope,
   getMemfwHandoff,
   listMemfwConversations,
   readSessionBlackboard,
   recallHydratedMemories,
+  releaseClaimLock,
   showMemfwMemory,
   upsertBlackboardEntry,
   writeBlackboardBriefFile
@@ -59,6 +63,10 @@ function parseFlags(args) {
     maxChars: 2800,
     baseDir: process.env.SA_BLACKBOARD_DIR || '',
     scratchDir: '',
+    worktree: '',
+    worktreeProvided: false,
+    scope: '',
+    scopeProvided: false,
     write: false,
     release: false,
     json: false
@@ -100,7 +108,19 @@ function parseFlags(args) {
       if (Number.isFinite(v) && v > 0) out.maxChars = Math.floor(v)
     } else if (a === '--base-dir') out.baseDir = args[++i] || ''
     else if (a === '--scratch-dir') out.scratchDir = args[++i] || ''
-    else if (a === '--write') out.write = true
+    else if (a === '--worktree') {
+      out.worktree = args[++i] || ''
+      out.worktreeProvided = true
+    } else if (a.startsWith('--worktree=')) {
+      out.worktree = a.slice('--worktree='.length)
+      out.worktreeProvided = true
+    } else if (a === '--scope') {
+      out.scope = args[++i] || ''
+      out.scopeProvided = true
+    } else if (a.startsWith('--scope=')) {
+      out.scope = a.slice('--scope='.length)
+      out.scopeProvided = true
+    } else if (a === '--write') out.write = true
     else if (a === '--release') out.release = true
     else if (a === '--json') out.json = true
     else out.pos.push(a)
@@ -115,7 +135,7 @@ async function main() {
 
   if (!sub || sub === '-h' || sub === '--help') {
     console.log(
-      'Usage: sa-mem search "<query>" [-n 4] | show <id> | conversations [--project <name>] | handoff <session_id> | propose --title "<t>" --body "<b>" | board-put | board-list | board-brief | board-claim'
+      'Usage: sa-mem search "<query>" [-n 4] | show <id> | conversations [--project <name>] | handoff <session_id> | propose --title "<t>" --body "<b>" | board-put | board-list | board-brief | board-claim | board-release'
     )
     process.exit(0)
   }
@@ -229,6 +249,22 @@ async function main() {
       console.error('[sa-mem] error: board-put requires --key <key>')
       process.exit(2)
     }
+    let validatedScope = ''
+    if (opts.scopeProvided) {
+      const candidate = String(opts.scope || '').trim().toLowerCase()
+      if (!BLACKBOARD_ENTRY_SCOPES.includes(candidate)) {
+        console.error(
+          `[sa-mem] error: invalid --scope "${opts.scope}" (allowed: ${BLACKBOARD_ENTRY_SCOPES.join(', ')})`
+        )
+        process.exit(2)
+      }
+      validatedScope = candidate
+    }
+    const effectiveWorktree = opts.worktreeProvided
+      ? String(opts.worktree || '').trim()
+      : validatedScope === 'thread_global'
+        ? ''
+        : String(process.env.SA_WORKTREE_PATH || '').trim()
     const summary = (opts.summary || opts.pos.slice(1).join(' ') || opts.title || key).trim()
     const detail = (opts.detail || opts.body || '').trim()
     const res = upsertBlackboardEntry(
@@ -241,6 +277,8 @@ async function main() {
         author: opts.author,
         commitSha: opts.commit || opts.head || '',
         paths: opts.paths,
+        ...(effectiveWorktree ? { worktreePath: effectiveWorktree } : {}),
+        ...(validatedScope ? { scope: validatedScope } : effectiveWorktree ? { scope: 'repo' } : {}),
         status: opts.status || 'active'
       },
       { baseDir: opts.baseDir || undefined }
@@ -260,7 +298,11 @@ async function main() {
       currentHead
     })
     const kindFilter = String(opts.kind || '').trim().toLowerCase()
-    const entries = kindFilter ? board.entries.filter((e) => e.kind === kindFilter) : board.entries
+    const worktreeFilter = String(opts.worktree || '').trim()
+    let entries = kindFilter ? board.entries.filter((e) => e.kind === kindFilter) : board.entries
+    if (worktreeFilter) {
+      entries = entries.filter((e) => entryMatchesBlackboardWorktreeScope(e, worktreeFilter))
+    }
     if (opts.json) {
       console.log(JSON.stringify({ ...board, entries }, null, 2))
       return
@@ -278,11 +320,13 @@ async function main() {
 
   if (sub === 'board-brief') {
     const currentHead = opts.head || opts.commit || ''
+    const worktreeFilter = String(opts.worktree || '').trim()
     const brief = compileBlackboardBrief({
       threadId: opts.thread,
       baseDir: opts.baseDir || undefined,
       role: opts.role,
       targetPaths: opts.paths,
+      worktreePath: worktreeFilter || null,
       currentHead,
       maxChars: opts.maxChars
     })
@@ -305,19 +349,55 @@ async function main() {
     return
   }
 
-  if (sub === 'board-claim') {
+  if (sub === 'board-claim' || sub === 'board-release') {
     const claimedPaths = [...opts.paths, ...opts.pos].map((s) => String(s || '').trim()).filter(Boolean)
     const key = (opts.key || claimedPaths[0] || '').trim()
     if (!key) {
-      console.error('[sa-mem] error: board-claim requires --paths <p1,p2> or --key <key>')
+      console.error(`[sa-mem] error: ${sub} requires --paths <p1,p2> or --key <key>`)
       process.exit(2)
     }
-    const status = opts.release ? 'resolved' : opts.status || 'active'
-    const summary =
-      opts.summary ||
-      (status === 'resolved'
-        ? `Released write lock on ${claimedPaths.join(', ') || key}`
-        : `Claimed write lock on ${claimedPaths.join(', ') || key}`)
+    let validatedScope = ''
+    if (opts.scopeProvided) {
+      const candidate = String(opts.scope || '').trim().toLowerCase()
+      if (!BLACKBOARD_ENTRY_SCOPES.includes(candidate)) {
+        console.error(
+          `[sa-mem] error: invalid --scope "${opts.scope}" (allowed: ${BLACKBOARD_ENTRY_SCOPES.join(', ')})`
+        )
+        process.exit(2)
+      }
+      validatedScope = candidate
+    }
+    const effectiveWorktree = opts.worktreeProvided
+      ? String(opts.worktree || '').trim()
+      : validatedScope === 'thread_global'
+        ? ''
+        : String(process.env.SA_WORKTREE_PATH || '').trim()
+    const effectiveScope = validatedScope || (effectiveWorktree ? 'repo' : null)
+    const isRelease = sub === 'board-release' || opts.release
+
+    if (isRelease) {
+      const summary = opts.summary || `Released write lock on ${claimedPaths.join(', ') || key}`
+      const res = releaseClaimLock(opts.thread, key, {
+        baseDir: opts.baseDir || undefined,
+        worktreePath: effectiveWorktree || null,
+        scope: effectiveScope,
+        author: opts.author,
+        summary,
+        detail: opts.detail || opts.body || '',
+        ...(claimedPaths.length > 0 ? { paths: claimedPaths } : {})
+      })
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2))
+      } else if (res.released && res.entry) {
+        console.log(`[sa-mem] ${sub} resolved: ${res.entry.key} (${res.entry.paths.join(', ')})`)
+      } else {
+        console.log(`[sa-mem] ${sub} noop: no matching claim_lock for ${key}`)
+      }
+      return
+    }
+
+    const status = opts.status || 'active'
+    const summary = opts.summary || `Claimed write lock on ${claimedPaths.join(', ') || key}`
     const res = upsertBlackboardEntry(
       opts.thread,
       {
@@ -328,6 +408,8 @@ async function main() {
         author: opts.author,
         commitSha: opts.commit || opts.head || '',
         paths: claimedPaths.length > 0 ? claimedPaths : [key],
+        ...(effectiveWorktree ? { worktreePath: effectiveWorktree } : {}),
+        ...(effectiveScope ? { scope: effectiveScope } : {}),
         status
       },
       { baseDir: opts.baseDir || undefined }

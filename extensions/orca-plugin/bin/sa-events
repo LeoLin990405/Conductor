@@ -1,0 +1,245 @@
+#!/usr/bin/env node
+/**
+ * bin/sa-events — Read-only Cross-Thread Event Index CLI (Conductor v12.4.0).
+ *
+ * Imports backend functionality exclusively through `../worker/orchestrator/index.mjs`.
+ *
+ * Usage:
+ *   sa-events [--threads-dir <dir>] [--type <t1,t2>] [--repo <name-or-path>]
+ *             [--worktree <abs-path>] [--agent <id>] [--thread <id>]
+ *             [--since-hours <N>] [--limit <N>] [--stats] [--no-persist] [--json] [--help]
+ */
+
+import { queryCrossThreadEvents } from '../worker/orchestrator/index.mjs'
+
+const BOOLEAN_FLAGS = new Set(['stats', 'no-persist', 'json', 'help'])
+const VALUE_FLAGS = new Set([
+  'threads-dir',
+  'type',
+  'repo',
+  'worktree',
+  'agent',
+  'thread',
+  'since-hours',
+  'limit'
+])
+
+function printHelp() {
+  console.log(`sa-events — Read-only Cross-Thread Event Index CLI
+
+Usage:
+  sa-events [options]
+
+Options:
+  --threads-dir <dir>   Override threads base directory (default: ~/.conductor/threads)
+  --type <t1,t2>        Comma-separated event types (repeatable)
+  --repo <name-or-path> Case-insensitive substring match on repo name or path
+  --worktree <abs-path> Exact normalized worktree path match
+  --agent <id>          Exact lowercased agent ID match
+  --thread <id>         Filter to a single thread ID
+  --since-hours <N>     Only include events from the last N hours (positive number)
+  --limit <N>           Max events to return (positive integer, capped at 200; default: 50)
+  --stats               Show aggregated breakdown by type, repo, and agent
+  --no-persist          Query in-memory without writing .event-index.json
+  --json                Emit raw JSON output
+  --help, -h            Show this help message`)
+}
+
+function failUsage(msg) {
+  console.error(`[sa-events] error: ${msg}`)
+  process.exit(2)
+}
+
+function parseArgs(argv) {
+  const opts = {
+    threadsDir: '',
+    types: [],
+    repo: '',
+    worktree: '',
+    agent: '',
+    thread: '',
+    sinceHoursRaw: null,
+    limitRaw: null,
+    stats: false,
+    noPersist: false,
+    json: false,
+    help: false
+  }
+
+  const consumeValue = (flagName, rawVal) => {
+    if (rawVal === undefined || rawVal === '') {
+      failUsage(`flag --${flagName} requires a value`)
+    }
+    if (flagName === 'threads-dir') opts.threadsDir = rawVal
+    else if (flagName === 'type') {
+      const parts = String(rawVal)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+      opts.types.push(...parts)
+    } else if (flagName === 'repo') opts.repo = rawVal
+    else if (flagName === 'worktree') opts.worktree = rawVal
+    else if (flagName === 'agent') opts.agent = rawVal
+    else if (flagName === 'thread') opts.thread = rawVal
+    else if (flagName === 'since-hours') opts.sinceHoursRaw = rawVal
+    else if (flagName === 'limit') opts.limitRaw = rawVal
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i]
+    if (tok === '-h' || tok === '--help') {
+      opts.help = true
+      continue
+    }
+    if (!tok.startsWith('--')) {
+      failUsage(`unexpected positional argument: ${tok}`)
+    }
+    const eq = tok.indexOf('=')
+    const key = eq !== -1 ? tok.slice(2, eq) : tok.slice(2)
+    if (BOOLEAN_FLAGS.has(key)) {
+      if (eq !== -1) failUsage(`boolean flag --${key} does not accept a value`)
+      if (key === 'stats') opts.stats = true
+      else if (key === 'no-persist') opts.noPersist = true
+      else if (key === 'json') opts.json = true
+      else if (key === 'help') opts.help = true
+      continue
+    }
+    if (VALUE_FLAGS.has(key)) {
+      if (eq !== -1) {
+        consumeValue(key, tok.slice(eq + 1))
+      } else {
+        const next = argv[i + 1]
+        if (next === undefined) {
+          failUsage(`flag --${key} requires a value`)
+        }
+        consumeValue(key, next)
+        i += 1
+      }
+      continue
+    }
+    failUsage(`unknown option: --${key}`)
+  }
+
+  return opts
+}
+
+function parseStrictPositiveNumber(raw, flagName) {
+  const str = String(raw ?? '').trim()
+  if (!str) failUsage(`invalid --${flagName}: empty value`)
+  const n = Number(str)
+  if (!Number.isFinite(n) || n <= 0) {
+    failUsage(`invalid --${flagName} "${raw}" (must be a positive number)`)
+  }
+  return n
+}
+
+function parseStrictPositiveInt(raw, flagName) {
+  const str = String(raw ?? '').trim()
+  if (!str || !/^\d+$/.test(str)) {
+    failUsage(`invalid --${flagName} "${raw}" (must be a positive integer)`)
+  }
+  const n = Number(str)
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    failUsage(`invalid --${flagName} "${raw}" (must be a positive integer)`)
+  }
+  return n
+}
+
+function formatTs(ts) {
+  const n = Number(ts)
+  if (!Number.isFinite(n) || n <= 0) return '-'
+  try {
+    return new Date(n).toISOString().replace('T', ' ').slice(0, 19)
+  } catch {
+    return '-'
+  }
+}
+
+function escCell(val, maxLen = 64) {
+  const clean = String(val || '')
+    .replace(/\|/g, '\\|')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!clean) return '-'
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean
+}
+
+function renderCountMap(label, mapObj) {
+  const entries = Object.entries(mapObj || {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  if (entries.length === 0) return `## ${label}\n- (none)`
+  return [`## ${label}`, ...entries.map(([k, v]) => `- ${k}: ${v}`)].join('\n')
+}
+
+function formatHumanReport(res, { statsOnly = false } = {}) {
+  const s = res.stats || {}
+  const lines = [
+    `# Cross-Thread Event Index (threads=${res.threadsScanned}, rebuilt=${res.threadsRebuilt}, matched=${res.totalMatched})`,
+    `- Summary: failedSteps=${s.failedSteps || 0} | stalledJobs=${s.stalledJobs || 0} | idlePolling=${s.idlePollingEvents || 0} | securityBlocks=${s.securityBlocks || 0}`
+  ]
+
+  if (statsOnly) {
+    lines.push('', renderCountMap('By Type', s.byType))
+    lines.push('', renderCountMap('By Repo', s.byRepo))
+    lines.push('', renderCountMap('By Agent', s.byAgent))
+    return lines.join('\n')
+  }
+
+  if (!Array.isArray(res.events) || res.events.length === 0) {
+    lines.push('', 'No matching events.')
+    return lines.join('\n')
+  }
+
+  lines.push(
+    '',
+    '| Time (UTC) | Thread | Repo | Type | Agent | Detail |',
+    '| --- | --- | --- | --- | --- | --- |'
+  )
+  for (const ev of res.events) {
+    const detail = ev.errorPreview || ev.title || ev.status || ev.pillKey || ''
+    lines.push(
+      `| ${formatTs(ev.ts)} | ${escCell(ev.threadId, 28)} | ${escCell(ev.worktreeName || ev.worktreePath, 24)} | ${escCell(ev.type, 30)} | ${escCell(ev.agentId, 16)} | ${escCell(detail, 72)} |`
+    )
+  }
+  return lines.join('\n')
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  if (opts.help) {
+    printHelp()
+    process.exit(0)
+  }
+
+  let sinceTs = null
+  if (opts.sinceHoursRaw !== null) {
+    const hours = parseStrictPositiveNumber(opts.sinceHoursRaw, 'since-hours')
+    sinceTs = Date.now() - Math.round(hours * 3600 * 1000)
+  }
+
+  let limit = 50
+  if (opts.limitRaw !== null) {
+    limit = parseStrictPositiveInt(opts.limitRaw, 'limit')
+  }
+
+  const threadsBaseDir = opts.threadsDir || process.env.CONDUCTOR_THREADS_DIR || undefined
+
+  const res = queryCrossThreadEvents({
+    threadsBaseDir,
+    types: opts.types.length > 0 ? opts.types : null,
+    repoQuery: opts.repo || null,
+    worktreePath: opts.worktree || null,
+    agentId: opts.agent || null,
+    threadId: opts.thread || null,
+    sinceTs,
+    limit,
+    persist: !opts.noPersist
+  })
+
+  if (opts.json) {
+    console.log(JSON.stringify(res, null, 2))
+  } else {
+    console.log(formatHumanReport(res, { statsOnly: opts.stats }))
+  }
+}
+
+main()

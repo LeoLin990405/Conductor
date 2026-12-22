@@ -27,7 +27,9 @@ import {
   compileBlackboardBrief,
   readSessionBlackboard,
   recallHydratedMemories,
-  upsertBlackboardEntry
+  upsertBlackboardEntry,
+  validateMcpProfileNames,
+  validateSkillNames
 } from '../knowledge/index.mjs'
 import { MAX_ADAPTIVE_TIMEOUT_SEC } from './freehand-protocol.mjs'
 
@@ -302,6 +304,24 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '', parallel
     const outResolved = resolveSafeScratchOutputPath(act.outputFile, scratchDir)
     if (!outResolved.ok) return fail(outResolved.error)
 
+    let skills = []
+    if (hasOwn('skills')) {
+      const skCheck = validateSkillNames(act.skills)
+      if (!skCheck.ok) {
+        return fail(`Invalid dispatch_worker skills: ${skCheck.error}`)
+      }
+      skills = skCheck.skills || []
+    }
+
+    let mcps = []
+    if (hasOwn('mcps')) {
+      const mcpCheck = validateMcpProfileNames(act.mcps)
+      if (!mcpCheck.ok) {
+        return fail(`Invalid dispatch_worker mcps: ${mcpCheck.error}`)
+      }
+      mcps = mcpCheck.mcps || []
+    }
+
     let subagents = null
     if (hasOwn('subagents')) {
       if (typeof act.subagents === 'number') {
@@ -356,6 +376,12 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '', parallel
     for (const ex of excludeVendors) {
       parts.push('--exclude-vendor', ex)
     }
+    if (skills.length > 0) {
+      parts.push('--skills', shellSingleQuote(skills.join(',')))
+    }
+    if (mcps.length > 0) {
+      parts.push('--mcp-profile', shellSingleQuote(mcps.join(',')))
+    }
     if (outResolved.value) {
       parts.push('--output-file', outResolved.isEnvPath ? `"${outResolved.value}"` : shellSingleQuote(outResolved.value))
     }
@@ -382,6 +408,8 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '', parallel
         context: context || null,
         ...(subagents !== null ? { subagents } : {}),
         ...(parallelCount !== null ? { parallelCount } : {}),
+        ...(skills.length > 0 ? { skills } : {}),
+        ...(mcps.length > 0 ? { mcps } : {}),
         excludeVendors,
         outputFile: outResolved.value || null,
         withMemory,
@@ -1096,10 +1124,11 @@ export function isBlockedRawShellFallback(act, { allowOrchestratorRead = false }
 const SA_WORKER_VALUE_FLAGS = new Set([
   '--agent', '-a', '--role', '-r', '--mode', '--effort', '--tier',
   '--model', '-m', '--context', '--subagents', '--parallel-count', '--exclude-vendor', '-x',
+  '--skills', '--skill', '--skills-file', '--mcp-profile', '--mcp-config',
   '--cwd', '-C', '--timeout', '-t', '--idle-timeout', '--prompt-file', '-f',
   '--output-file', '-o'
 ])
-const SA_WORKER_BOOL_FLAGS = new Set(['--with-memory', '--dry-run', '--list', '-l', '--help', '-h'])
+const SA_WORKER_BOOL_FLAGS = new Set(['--with-memory', '--allow-mcp', '--dry-run', '--list', '-l', '--help', '-h'])
 
 function stripShellTokenQuotes(tok) {
   const s = String(tok || '')
@@ -1224,6 +1253,10 @@ export function parseSaWorkerCommandSpec(command) {
   const outputFile = getFlagVal('--output-file', '-o') || null
   const excludeVendors = []
   const seenExcluded = new Set()
+  const skills = []
+  const seenSkills = new Set()
+  const mcps = []
+  const seenMcps = new Set()
   for (const [k, v] of flags) {
     if ((k === '--exclude-vendor' || k === '-x') && v !== null) {
       const clean = stripShellTokenQuotes(v).trim()
@@ -1232,6 +1265,24 @@ export function parseSaWorkerCommandSpec(command) {
         if (norm && !seenExcluded.has(norm)) {
           seenExcluded.add(norm)
           excludeVendors.push(norm)
+        }
+      }
+    } else if ((k === '--skills' || k === '--skill') && v !== null) {
+      const clean = stripShellTokenQuotes(v).trim()
+      for (const part of clean.split(',')) {
+        const item = part.trim()
+        if (item && !seenSkills.has(item)) {
+          seenSkills.add(item)
+          skills.push(item)
+        }
+      }
+    } else if (k === '--mcp-profile' && v !== null) {
+      const clean = stripShellTokenQuotes(v).trim()
+      for (const part of clean.split(',')) {
+        const item = part.trim()
+        if (item && !seenMcps.has(item)) {
+          seenMcps.add(item)
+          mcps.push(item)
         }
       }
     }
@@ -1259,6 +1310,8 @@ export function parseSaWorkerCommandSpec(command) {
     context,
     ...(subagents ? { subagents } : {}),
     ...(parallelCount !== null ? { parallelCount } : {}),
+    ...(skills.length > 0 ? { skills } : {}),
+    ...(mcps.length > 0 ? { mcps } : {}),
     outputFile,
     excludeVendor,
     excludeVendors,

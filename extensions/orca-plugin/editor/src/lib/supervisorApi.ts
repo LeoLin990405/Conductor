@@ -65,6 +65,7 @@ export const RPC_METHODS = {
   WRITE_MEMORY: 'supervisor.writeMemory',
   CLEAR_MEMORY: 'supervisor.clearMemory',
   EVENTS: 'supervisor.events',
+  QUERY_EVENT_INDEX: 'supervisor.queryEventIndex',
   LIST_SCRATCH: 'supervisor.listScratch',
   READ_SCRATCH: 'supervisor.readScratch',
   DELETE_SCRATCH: 'supervisor.deleteScratch',
@@ -171,6 +172,57 @@ export interface ConsultAdvisorResponse {
   interruptId?: string | null
   interrupt?: InterruptRecord | null
   blackboardIncluded?: boolean
+  error?: string
+}
+
+export interface EventIndexQueryParams {
+  types?: string[]
+  worktreePath?: string
+  repoQuery?: string
+  agentId?: string
+  threadId?: string
+  sinceTs?: number
+  untilTs?: number
+  sinceHours?: number
+  limit?: number
+  persist?: boolean
+}
+
+export interface IndexedThreadEvent {
+  seq: number
+  ts: number
+  threadId: string
+  turnId: string | null
+  type: string
+  worktreePath: string | null
+  worktreeName: string
+  agentId: string
+  vendor: string
+  pillKey: string
+  title: string
+  status: string
+  errorPreview: string
+  elapsedMs: number | null
+}
+
+export interface EventIndexStats {
+  byType: Record<string, number>
+  byRepo: Record<string, number>
+  byAgent: Record<string, number>
+  failedSteps: number
+  stalledJobs: number
+  idlePollingEvents: number
+  securityBlocks: number
+}
+
+export interface EventIndexQueryResponse {
+  ok: boolean
+  indexPath: string
+  threadsScanned: number
+  threadsRebuilt: number
+  totalMatched: number
+  events: IndexedThreadEvent[]
+  stats: EventIndexStats
   error?: string
 }
 
@@ -345,6 +397,9 @@ export const supervisorApi = {
 
   getEvents: (params: { threadId: string | null; limit?: number; worktreeOnly?: boolean }) =>
     callWorker<any>(RPC_METHODS.EVENTS, params, 10000),
+
+  queryEventIndex: (params: EventIndexQueryParams = {}): Promise<EventIndexQueryResponse> =>
+    callWorker<EventIndexQueryResponse>(RPC_METHODS.QUERY_EVENT_INDEX, params, 12000),
 
   listScratch: (threadId: string | null) =>
     callWorker<any>(RPC_METHODS.LIST_SCRATCH, { threadId }, 12000),

@@ -302,6 +302,27 @@ function registerSupervisorCoreHandlers(ctx) {
   )
 
   trackDisposable(
+    orca.panels.handle('supervisor.queryEventIndex', async (input) =>
+      supervisorChat.queryEventIndex({
+        types: Array.isArray(input?.types)
+          ? input.types
+          : typeof input?.types === 'string'
+            ? input.types.split(',').map((s) => s.trim()).filter(Boolean)
+            : undefined,
+        worktreePath: typeof input?.worktreePath === 'string' ? input.worktreePath : undefined,
+        repoQuery: typeof input?.repoQuery === 'string' ? input.repoQuery : undefined,
+        agentId: typeof input?.agentId === 'string' ? input.agentId : undefined,
+        threadId: typeof input?.threadId === 'string' ? input.threadId : undefined,
+        sinceTs: input?.sinceTs !== undefined ? Number(input.sinceTs) : undefined,
+        untilTs: input?.untilTs !== undefined ? Number(input.untilTs) : undefined,
+        sinceHours: input?.sinceHours !== undefined ? Number(input.sinceHours) : undefined,
+        limit: input?.limit !== undefined ? Number(input.limit) : undefined,
+        persist: input?.persist !== false
+      })
+    )
+  )
+
+  trackDisposable(
     orca.panels.handle('supervisor.listScratch', async (input) =>
       supervisorChat.listThreadScratch(input?.threadId || null)
     )

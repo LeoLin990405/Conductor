@@ -17,6 +17,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import {
+  MAX_SKILL_FILE_BYTES,
+  materializeWorkerMcpConfig,
+  materializeWorkerSkillsFile,
+  scanSkillContent,
+  validateMcpProfileNames,
+  validateSkillNames
+} from '../worker/knowledge/index.mjs'
+import {
   CODEXBAR_SNAPSHOT_PATH,
   ROUTING_POLICY_PATH,
   buildQuotaAwareRoster,
@@ -67,6 +75,46 @@ function normalizeParallelCountFlag(raw) {
   return Math.max(1, Math.min(MAX_PARALLEL_COUNT, Math.floor(n)))
 }
 
+function validateRegularSkillsFileFlag(rawPath) {
+  if (rawPath === undefined) {
+    return { ok: false, error: 'missing value for --skills-file' }
+  }
+  const clean = String(rawPath || '').trim()
+  if (!clean) {
+    return { ok: false, error: 'invalid --skills-file: path must be non-empty' }
+  }
+  if (clean.includes('\0') || /[\r\n]/.test(clean)) {
+    return { ok: false, error: 'invalid --skills-file: path must not contain NUL or newline characters' }
+  }
+  if (clean.startsWith('-')) {
+    return { ok: false, error: 'invalid --skills-file: path must not start with "-"' }
+  }
+  let realPath
+  try {
+    realPath = fs.realpathSync(clean)
+  } catch {
+    return { ok: false, error: `invalid --skills-file: file not found or inaccessible (${path.basename(clean)})` }
+  }
+  let st
+  try {
+    st = fs.statSync(realPath)
+  } catch {
+    return { ok: false, error: `invalid --skills-file: file not found or inaccessible (${path.basename(clean)})` }
+  }
+  if (!st.isFile()) {
+    return { ok: false, error: 'invalid --skills-file: target must be a regular file' }
+  }
+  if (st.size > MAX_SKILL_FILE_BYTES) {
+    return { ok: false, error: 'invalid --skills-file: file exceeds maximum allowed size' }
+  }
+  try {
+    fs.accessSync(realPath, fs.constants.R_OK)
+  } catch {
+    return { ok: false, error: 'invalid --skills-file: file is unreadable' }
+  }
+  return { ok: true, path: realPath }
+}
+
 function parseArgs(argv) {
   const opts = {
     list: false,
@@ -81,6 +129,9 @@ function parseArgs(argv) {
     parallelCount: null,
     allowGlobalMcp: false,
     mcpConfigPath: null,
+    mcpProfiles: [],
+    skills: [],
+    skillsFile: null,
     dryRun: false,
     excludeVendors: [],
     cwd: process.env.SA_WORKTREE_PATH || process.cwd(),
@@ -93,6 +144,12 @@ function parseArgs(argv) {
   }
   let hasMcpConfigFlag = false
   let rawMcpConfigFlag = undefined
+  let hasMcpProfileFlag = false
+  const rawMcpProfileTokens = []
+  let hasSkillsFlag = false
+  const rawSkillTokens = []
+  let hasSkillsFileFlag = false
+  let rawSkillsFileFlag = undefined
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]
     if (a === '--') {
@@ -123,10 +180,46 @@ function parseArgs(argv) {
     }
     else if (a === '--parallel-count') opts.parallelCount = normalizeParallelCountFlag(argv[++i])
     else if (a.startsWith('--parallel-count=')) opts.parallelCount = normalizeParallelCountFlag(a.slice('--parallel-count='.length))
+    else if (a === '--skills' || a.startsWith('--skills=') || a === '--skill' || a.startsWith('--skill=')) {
+      hasSkillsFlag = true
+      const isEq = a.includes('=')
+      const rawVal = isEq ? a.slice(a.indexOf('=') + 1) : argv[++i]
+      if (rawVal === undefined) {
+        console.error(`[sa-worker] error: missing value for ${a}`)
+        process.exit(2)
+      }
+      if (rawVal === '') {
+        console.error(`[sa-worker] error: invalid ${isEq ? a.slice(0, a.indexOf('=')) : a} value: must not be empty`)
+        process.exit(2)
+      }
+      for (const tok of String(rawVal).split(',')) {
+        rawSkillTokens.push(tok)
+      }
+    }
+    else if (a === '--skills-file' || a.startsWith('--skills-file=')) {
+      hasSkillsFileFlag = true
+      rawSkillsFileFlag = a === '--skills-file' ? argv[++i] : a.slice('--skills-file='.length)
+    }
     else if (a === '--allow-mcp') opts.allowGlobalMcp = true
     else if (a === '--mcp-config' || a.startsWith('--mcp-config=')) {
       hasMcpConfigFlag = true
       rawMcpConfigFlag = a === '--mcp-config' ? argv[++i] : a.slice('--mcp-config='.length)
+    }
+    else if (a === '--mcp-profile' || a.startsWith('--mcp-profile=')) {
+      hasMcpProfileFlag = true
+      const isEq = a.startsWith('--mcp-profile=')
+      const rawVal = isEq ? a.slice('--mcp-profile='.length) : argv[++i]
+      if (rawVal === undefined) {
+        console.error('[sa-worker] error: missing value for --mcp-profile')
+        process.exit(2)
+      }
+      if (rawVal === '') {
+        console.error('[sa-worker] error: invalid --mcp-profile value: must not be empty')
+        process.exit(2)
+      }
+      for (const tok of String(rawVal).split(',')) {
+        rawMcpProfileTokens.push(tok)
+      }
     }
     else if (a === '--dry-run') opts.dryRun = true
     else if (a === '--exclude-vendor' || a === '-x') {
@@ -156,15 +249,47 @@ function parseArgs(argv) {
     else if (a === '--output-file' || a === '-o') opts.outputFile = argv[++i] || null
     else if (a === '--with-memory') opts.withMemory = true
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: sa-worker --list | sa-worker [--agent <id|auto>] [--role <role>] [--mode <plan|build>] [--effort <low|medium|high|max>] [--tier <fast|balanced|deep>] [--model <id>] [--subagents <auto|max|0..6>] [--parallel-count <M>] [--allow-mcp | --mcp-config <file>] [--exclude-vendor <v>] [--cwd <dir>] [--timeout <sec|auto|0>] [--idle-timeout <sec>] [--prompt-file <file>] [--output-file <scratch-file>] [--dry-run] "<prompt>"')
+      console.log('Usage: sa-worker --list | sa-worker [--agent <id|auto>] [--role <role>] [--mode <plan|build>] [--effort <low|medium|high|max>] [--tier <fast|balanced|deep>] [--model <id>] [--subagents <auto|max|0..6>] [--parallel-count <M>] [--skills <csv>] [--skills-file <file>] [--allow-mcp | --mcp-config <file> | --mcp-profile <csv>] [--exclude-vendor <v>] [--cwd <dir>] [--timeout <sec|auto|0>] [--idle-timeout <sec>] [--prompt-file <file>] [--output-file <scratch-file>] [--dry-run] "<prompt>"')
       process.exit(0)
     } else {
       opts.promptParts.push(a)
     }
   }
+  if (hasSkillsFlag) {
+    const skCheck = validateSkillNames(rawSkillTokens)
+    if (!skCheck.ok) {
+      console.error(`[sa-worker] error: ${skCheck.error}`)
+      process.exit(2)
+    }
+    opts.skills = skCheck.skills || []
+  }
+  if (hasSkillsFileFlag) {
+    const sfCheck = validateRegularSkillsFileFlag(rawSkillsFileFlag)
+    if (!sfCheck.ok) {
+      console.error(`[sa-worker] error: ${sfCheck.error}`)
+      process.exit(2)
+    }
+    opts.skillsFile = sfCheck.path
+  }
   if (opts.allowGlobalMcp && hasMcpConfigFlag) {
     console.error('[sa-worker] error: conflicting flags --allow-mcp and --mcp-config cannot be used together')
     process.exit(2)
+  }
+  if (opts.allowGlobalMcp && hasMcpProfileFlag) {
+    console.error('[sa-worker] error: conflicting flags --allow-mcp and --mcp-profile cannot be used together')
+    process.exit(2)
+  }
+  if (hasMcpConfigFlag && hasMcpProfileFlag) {
+    console.error('[sa-worker] error: conflicting flags --mcp-config and --mcp-profile cannot be used together')
+    process.exit(2)
+  }
+  if (hasMcpProfileFlag) {
+    const mcpCheck = validateMcpProfileNames(rawMcpProfileTokens)
+    if (!mcpCheck.ok) {
+      console.error(`[sa-worker] error: ${mcpCheck.error}`)
+      process.exit(2)
+    }
+    opts.mcpProfiles = mcpCheck.mcps || []
   }
   if (hasMcpConfigFlag) {
     if (rawMcpConfigFlag === undefined) {
@@ -286,6 +411,21 @@ async function runDirectBridge(agent, prompt, timeoutMs, onProgress = null, pare
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
+  const cleanupFns = []
+  let cleanedUp = false
+  const runCleanups = () => {
+    if (cleanedUp) return
+    cleanedUp = true
+    while (cleanupFns.length > 0) {
+      const fn = cleanupFns.pop()
+      try {
+        fn()
+      } catch {
+        // ignore temp cleanup errors
+      }
+    }
+  }
+  process.on('exit', runCleanups)
   // Propagate parent SIGTERM/SIGINT into detached headless CLI children (PGID_B) so cancelling a
   // background job never leaves orphan claude/codex/pi/zcode workers running & committing!
   const workerAbort = new AbortController()
@@ -299,12 +439,14 @@ async function main() {
       // ignore
     }
     const forceExit = setTimeout(() => {
+      runCleanups()
       process.exit(sig === 'SIGINT' ? 130 : 143)
     }, 4500)
     forceExit.unref?.()
   }
   process.on('SIGTERM', () => handleShutdownSignal('SIGTERM'))
   process.on('SIGINT', () => handleShutdownSignal('SIGINT'))
+  try {
   const { roster, policy, policyDisabledVendors } = await loadLiveRoster()
   const envExcludeRaw = String(process.env.SA_EXCLUDE_VENDORS || '').trim()
   const envDisabledRaw = String(process.env.SA_DISABLED_VENDORS || '').trim()
@@ -450,6 +592,59 @@ async function main() {
     }
   }
 
+  let assignedSkills = []
+  let assignedMcpProfiles = []
+
+  if (opts.skills.length > 0) {
+    const matSkills = materializeWorkerSkillsFile({ skills: opts.skills })
+    if (!matSkills.ok) {
+      console.error(`[sa-worker] error: ${matSkills.error}`)
+      runCleanups()
+      process.exit(2)
+    }
+    cleanupFns.push(matSkills.cleanup)
+    assignedSkills = matSkills.appliedSkills.map((s) => s.skillName)
+    if (matSkills.content) {
+      prompt = `${prompt}\n\n---\n${matSkills.content}`
+    }
+  }
+
+  if (opts.skillsFile) {
+    let rawSkillsFileText = ''
+    try {
+      rawSkillsFileText = fs.readFileSync(opts.skillsFile, 'utf8').trim()
+    } catch {
+      console.error('[sa-worker] error: unable to read --skills-file')
+      runCleanups()
+      process.exit(2)
+    }
+    if (rawSkillsFileText) {
+      const sfScan = scanSkillContent(rawSkillsFileText, {
+        skillName: path.basename(opts.skillsFile),
+        sourcePath: opts.skillsFile
+      })
+      if (sfScan.verdict === 'BLOCK') {
+        const codes = sfScan.findings.map((f) => f.code).join(', ')
+        console.error(`[sa-worker] error: Blocked unsafe --skills-file${codes ? ` (${codes})` : ''}`)
+        runCleanups()
+        process.exit(2)
+      }
+      prompt = `${prompt}\n\n---\n${rawSkillsFileText}`
+    }
+  }
+
+  if (opts.mcpProfiles.length > 0) {
+    const matMcp = materializeWorkerMcpConfig({ mcps: opts.mcpProfiles })
+    if (!matMcp.ok) {
+      console.error(`[sa-worker] error: ${matMcp.error}`)
+      runCleanups()
+      process.exit(2)
+    }
+    cleanupFns.push(matMcp.cleanup)
+    opts.mcpConfigPath = matMcp.configPath
+    assignedMcpProfiles = matMcp.profileNames
+  }
+
 const AGENT_SHORT_ALIASES = Object.freeze({
   zcode: 'glm-53',
   glm: 'glm-53',
@@ -469,6 +664,23 @@ const AGENT_SHORT_ALIASES = Object.freeze({
   manus: 'manus-research',
   deepseek: 'dsh'
 })
+
+function agentSupportsMcpConfigGrant(agent) {
+  if (!agent || typeof agent !== 'object') return false
+  if (
+    agent.directBridge ||
+    agent.cloudOnly ||
+    String(agent.kind || '').trim().toLowerCase() === 'direct-bridge' ||
+    Boolean(agent.bridgeUrl)
+  ) {
+    return false
+  }
+  const id = String(agent.id || '').trim().toLowerCase()
+  const cli = String(agent.cli || '').trim().toLowerCase()
+  const orcaAgent = String(agent.orcaAgent || '').trim().toLowerCase()
+  if (orcaAgent && orcaAgent !== 'claude') return false
+  return id === 'claude' || cli === 'claude'
+}
 
 function resolveAgentByQuery(roster, query) {
   const q = String(query || '').trim().toLowerCase()
@@ -519,8 +731,22 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     return Boolean(prof?.supportsSubagents)
   }
 
+  const hasExplicitMcpGrant = Boolean(
+    opts.mcpConfigPath || (Array.isArray(opts.mcpProfiles) && opts.mcpProfiles.length > 0)
+  )
   const activeCooldowns = readActiveVendorCooldowns()
-  const requestedAgent = opts.agent && opts.agent !== 'auto' ? resolveAgentByQuery(roster, opts.agent) : null
+  const explicitAgentRequested = Boolean(opts.agent && String(opts.agent).trim().toLowerCase() !== 'auto')
+  const requestedAgent = explicitAgentRequested ? resolveAgentByQuery(roster, opts.agent) : null
+  if (hasExplicitMcpGrant && explicitAgentRequested) {
+    if (!requestedAgent || !agentSupportsMcpConfigGrant(requestedAgent)) {
+      const rejectedId = requestedAgent?.id || opts.agent
+      console.error(
+        `[sa-worker] error: agent "${rejectedId}" cannot enforce --mcp-profile/--mcp-config grants; select an MCP-capable agent (e.g. claude)`
+      )
+      runCleanups()
+      process.exit(2)
+    }
+  }
   const requestedExcluded = requestedAgent ? isAgentExcluded(requestedAgent, hardExcludedSet) : false
   const requestedCoolingDown = requestedAgent ? isAgentInVendorCooldown(requestedAgent, activeCooldowns) : false
   const pinnedRoleBinding =
@@ -532,7 +758,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       : null
   let chosen = requestedAgent
   if (!chosen || !chosen.available || chosen.depleted || requestedExcluded || requestedCoolingDown) {
-    if (opts.agent && opts.agent !== 'auto') {
+    if (explicitAgentRequested) {
       const reason = !chosen
         ? '未匹配到该 Agent ID/别名'
         : requestedExcluded
@@ -544,10 +770,13 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
               : '额度已触红线'
       emitWorkerMeta(`[sa-worker] notice: requested agent "${opts.agent}" (${reason}), auto-routing via CodexBar`)
     }
-    const eligible = filterEligibleRoster(roster, [], activeCooldowns)
+    const rawEligible = filterEligibleRoster(roster, [], activeCooldowns)
+    const eligible = hasExplicitMcpGrant
+      ? rawEligible.filter((a) => agentSupportsMcpConfigGrant(a))
+      : rawEligible
     const preferSubagentCapable =
       subagentBudget.maxSubagents >= 2 &&
-      (!opts.agent || opts.agent === 'auto') &&
+      !explicitAgentRequested &&
       !pinnedRoleBinding
     const subagentEligible = preferSubagentCapable
       ? eligible.filter(
@@ -566,8 +795,16 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         })
       : null
   }
+  if (hasExplicitMcpGrant && (!chosen || !agentSupportsMcpConfigGrant(chosen))) {
+    console.error(
+      '[sa-worker] error: no available MCP-capable worker agent in roster to enforce --mcp-profile/--mcp-config grants (e.g. claude)'
+    )
+    runCleanups()
+    process.exit(2)
+  }
   if (!chosen || isAgentExcluded(chosen, hardExcludedSet) || isAgentInVendorCooldown(chosen, activeCooldowns)) {
     console.error('[sa-worker] error: no available eligible worker agent in roster')
+    runCleanups()
     process.exit(1)
   }
 
@@ -608,13 +845,20 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         mode: profile.mode,
         effort: profile.effort,
         mcpIsolation,
+        mcpGrantEnforced: hasExplicitMcpGrant
+          ? agentSupportsMcpConfigGrant(chosen)
+          : (chosen?.id === 'claude' && mcpIsolation === 'strict'),
         ...(opts.mcpConfigPath ? { mcpConfigPath: opts.mcpConfigPath } : {}),
+        assignedSkills,
+        assignedMcpProfiles,
+        effectiveMcpProfiles: agentSupportsMcpConfigGrant(chosen) ? assignedMcpProfiles : [],
         parallelL1Count,
         subagentBudget,
         env: subagentBudget.maxSubagents > 0 ? { SA_MAX_SUBAGENTS: String(subagentBudget.maxSubagents) } : {},
         prompt
       }, null, 2)}\n`
     )
+    runCleanups()
     process.exit(0)
   }
 
@@ -732,7 +976,16 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     // Re-read shared cooldown file on every hop so concurrent sa-worker processes immediately
     // skip any vendor just marked depleted by a sibling worker.
     const freshCooldowns = readActiveVendorCooldowns()
-    const eligibleAlts = filterEligibleRoster(roster, [...triedVendors], freshCooldowns)
+    const rawEligibleAlts = filterEligibleRoster(roster, [...triedVendors], freshCooldowns)
+    const eligibleAlts = hasExplicitMcpGrant
+      ? rawEligibleAlts.filter((a) => agentSupportsMcpConfigGrant(a))
+      : rawEligibleAlts
+    if (hasExplicitMcpGrant && eligibleAlts.length === 0) {
+      emitWorkerMeta(
+        `[sa-worker] notice: skipping cross-vendor failover from ${lastAgent.id} because no remaining MCP-capable agent can enforce --mcp-profile/--mcp-config grants`
+      )
+      break
+    }
     const alt = eligibleAlts.length > 0
       ? pickBestAgent(eligibleAlts, {
           role: opts.role,
@@ -745,6 +998,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       alt.id === lastAgent.id ||
       !alt.available ||
       alt.depleted ||
+      (hasExplicitMcpGrant && !agentSupportsMcpConfigGrant(alt)) ||
       isAgentExcluded(alt, triedVendors) ||
       isAgentInVendorCooldown(alt, freshCooldowns)
     ) {
@@ -835,11 +1089,16 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       }
     }
     process.stdout.write(`${cleanOut}\n`)
+    runCleanups()
     process.exit(0)
   }
   if (res.output) process.stdout.write(`${String(res.output).trim()}\n`)
   emitWorkerMeta(`[sa-worker] failed: ${formatCleanErrorSummary(res.error, 240, 'unknown error')}`)
+  runCleanups()
   process.exit(1)
+  } finally {
+    runCleanups()
+  }
 }
 
 main().catch((err) => {

@@ -13,6 +13,10 @@
 import os from 'node:os'
 
 import {
+  validateMcpProfileNames,
+  validateSkillNames
+} from '../knowledge/index.mjs'
+import {
   getBlockedFleetHosts,
   getFleetHosts,
   getLocalHostId,
@@ -47,6 +51,7 @@ const VALID_WORKER_ROLES = new Set(['research', 'architect', 'implement', 'revie
 const VALID_WORKER_MODES = new Set(['plan', 'build'])
 const VALID_WORKER_EFFORTS = new Set(['low', 'medium', 'high', 'max'])
 const VALID_WORKER_TIERS = new Set(['fast', 'balanced', 'deep'])
+const VALID_WAKEUP_POLICIES = new Set(['each', 'barrier'])
 const VALID_BOARD_OPS = new Set(['brief', 'list', 'put', 'list_artifacts', 'read_artifact'])
 const VALID_MEMORY_OPS = new Set(['read', 'append', 'replace', 'search_memfw'])
 
@@ -263,6 +268,28 @@ function validateDispatchWorkerFields(raw, { requireBrief = true, prefix = 'disp
     fields.subagents = subCheck.value
   }
 
+  if (hasExplicitProp(raw, 'skills')) {
+    const skCheck = validateSkillNames(raw.skills)
+    if (!skCheck.ok) {
+      for (const e of skCheck.errors || [skCheck.error]) {
+        errors.push(`${prefix}: ${e}`)
+      }
+    } else if (skCheck.skills !== undefined) {
+      fields.skills = skCheck.skills
+    }
+  }
+
+  if (hasExplicitProp(raw, 'mcps')) {
+    const mcpCheck = validateMcpProfileNames(raw.mcps)
+    if (!mcpCheck.ok) {
+      for (const e of mcpCheck.errors || [mcpCheck.error]) {
+        errors.push(`${prefix}: ${e}`)
+      }
+    } else if (mcpCheck.mcps !== undefined) {
+      fields.mcps = mcpCheck.mcps
+    }
+  }
+
   return { ok: errors.length === 0, errors, fields }
 }
 
@@ -316,8 +343,8 @@ export function buildFreehandSystemPrompt({
 
   const lines = [
     'You are the single-pane Super-Agent Router in Orca (dsh-superagent; PURE DISPATCHER v2). Reply ONLY with a single JSON object (or one JSON per line / `dispatch_batch` for parallel dispatches; no prose/XML/DSML):',
-    '1) {"action":"dispatch_worker","role":"research|architect|implement|review|debug","label":"<中文短标题>","brief":"<任务说明>","mode":"plan|build","effort":"low|medium|high|max","agent":"auto","subagents":"auto","model":"","excludeVendors":[],"outputFile":"","withMemory":false,"timeoutSec":"auto"}',
-    '2) {"action":"dispatch_batch","workers":[{"role":"...","label":"<中文短标题>","brief":"<独立切片>","mode":"plan|build","effort":"medium|high|max","agent":"auto","subagents":"auto","outputFile":""}]}',
+    '1) {"action":"dispatch_worker","role":"research|architect|implement|review|debug","label":"<中文短标题>","brief":"<任务说明>","mode":"plan|build","effort":"low|medium|high|max","agent":"auto","subagents":"auto","model":"","excludeVendors":[],"skills":[],"mcps":[],"outputFile":"","withMemory":false,"timeoutSec":"auto"}',
+    '2) {"action":"dispatch_batch","wakeupPolicy":"each|barrier","workers":[{"role":"...","label":"<中文短标题>","brief":"<独立切片>","mode":"plan|build","effort":"medium|high|max","agent":"auto","subagents":"auto","skills":[],"mcps":[],"outputFile":""}]}',
     '3) {"action":"dispatch_fleet","host":"<node>","hosts":[],"label":"<中文短标题>","command":"<remote cmd>","ego":false,"timeoutSec":"auto"}',
     '4) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":4000}',
     '5) {"action":"memory","op":"read|append|replace|search_memfw","content":"","query":"","limit":6}',
@@ -586,6 +613,8 @@ function normalizeFreehandActionObject(obj) {
     const withMemory = parseBoolParam(obj.withMemory ?? obj.with_memory ?? false)
     const timeoutSec = normalizeTimeoutSec(obj.timeoutSec ?? obj.timeout_s)
     const subagents = validated.fields.subagents
+    const skills = validated.fields.skills
+    const mcps = validated.fields.mcps
     const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 72) : ''
     return {
       action: 'dispatch_worker',
@@ -599,6 +628,8 @@ function normalizeFreehandActionObject(obj) {
       ...(context ? { context } : {}),
       ...(tier ? { tier } : {}),
       ...(subagents !== undefined ? { subagents } : {}),
+      ...(skills !== undefined ? { skills } : {}),
+      ...(mcps !== undefined ? { mcps } : {}),
       excludeVendors,
       outputFile,
       withMemory,
@@ -751,7 +782,7 @@ function parseWorkersArray(raw) {
   return null
 }
 
-function expandFreehandActionObject(obj) {
+function expandFreehandActionObject(obj, { nextBatchGroupId = null } = {}) {
   const empty = { actions: [], structuredErrors: [], batchErrors: [] }
   if (!obj || typeof obj !== 'object') return empty
   const rawAction = String(obj.action || '').trim().toLowerCase()
@@ -781,6 +812,20 @@ function expandFreehandActionObject(obj) {
     const batchFieldCheck = validateDispatchWorkerFields(obj, { requireBrief: false, prefix: rawAction })
     if (!batchFieldCheck.ok) {
       errors.push(...batchFieldCheck.errors)
+    }
+
+    let wakeupPolicy = 'each'
+    if (hasExplicitProp(obj, 'wakeupPolicy')) {
+      if (typeof obj.wakeupPolicy !== 'string') {
+        errors.push(`${rawAction}: invalid "wakeupPolicy" ${formatDiagnosticValue(obj.wakeupPolicy)} (allowed: each, barrier)`)
+      } else {
+        const normPolicy = obj.wakeupPolicy.trim().toLowerCase()
+        if (!VALID_WAKEUP_POLICIES.has(normPolicy)) {
+          errors.push(`${rawAction}: invalid "wakeupPolicy" ${formatDiagnosticValue(obj.wakeupPolicy)} (allowed: each, barrier)`)
+        } else {
+          wakeupPolicy = normPolicy
+        }
+      }
     }
 
     const inherited = { ...batchFieldCheck.fields }
@@ -815,6 +860,20 @@ function expandFreehandActionObject(obj) {
       } else {
         delete merged.subagents
       }
+      if (itemCheck.fields.skills !== undefined) {
+        merged.skills = itemCheck.fields.skills
+      } else if (batchFieldCheck.fields.skills !== undefined) {
+        merged.skills = batchFieldCheck.fields.skills
+      } else {
+        delete merged.skills
+      }
+      if (itemCheck.fields.mcps !== undefined) {
+        merged.mcps = itemCheck.fields.mcps
+      } else if (batchFieldCheck.fields.mcps !== undefined) {
+        merged.mcps = batchFieldCheck.fields.mcps
+      } else {
+        delete merged.mcps
+      }
       const normalized = normalizeFreehandActionObject(merged)
       if (!normalized) {
         errors.push(`${rawAction}: workers[${i}]: invalid worker entry`)
@@ -828,10 +887,13 @@ function expandFreehandActionObject(obj) {
     }
 
     const batchSize = expanded.length
+    const batchGroupId = typeof nextBatchGroupId === 'function' ? nextBatchGroupId() : 'bg_0'
     const tagged = expanded.map((w, idx) => ({
       ...w,
       _batchSize: batchSize,
-      _batchIndex: idx
+      _batchIndex: idx,
+      _batchGroupId: batchGroupId,
+      ...(wakeupPolicy === 'barrier' ? { _wakeupPolicy: 'barrier' } : {})
     }))
     return { actions: tagged, structuredErrors: [], batchErrors: [] }
   }
@@ -862,7 +924,8 @@ function tagParallelWorkerBatch(actions) {
     return {
       ...act,
       _batchSize: total,
-      _batchIndex: orderByIndex.get(idx) ?? 0
+      _batchIndex: orderByIndex.get(idx) ?? 0,
+      ...(act._batchGroupId !== undefined ? { _batchGroupId: act._batchGroupId } : {})
     }
   })
 }
@@ -878,6 +941,8 @@ function parseDsmlToolCalls(txt) {
   const results = []
   const structuredErrors = []
   const batchErrors = []
+  let batchGroupCounter = 0
+  const nextBatchGroupId = () => `bg_${batchGroupCounter++}`
   let invokeMatch
   while ((invokeMatch = invokeRe.exec(txt)) !== null) {
     let fnName = String(invokeMatch[1] || '').trim().toLowerCase()
@@ -914,7 +979,21 @@ function parseDsmlToolCalls(txt) {
         // leave raw
       }
     }
-    const expanded = expandFreehandActionObject({ ...params, action: fnName })
+    if (params.skills && typeof params.skills === 'string') {
+      try {
+        params.skills = JSON.parse(params.skills)
+      } catch {
+        // leave raw
+      }
+    }
+    if (params.mcps && typeof params.mcps === 'string') {
+      try {
+        params.mcps = JSON.parse(params.mcps)
+      } catch {
+        // leave raw
+      }
+    }
+    const expanded = expandFreehandActionObject({ ...params, action: fnName }, { nextBatchGroupId })
     if (expanded.structuredErrors.length > 0) structuredErrors.push(...expanded.structuredErrors)
     if (expanded.batchErrors.length > 0) batchErrors.push(...expanded.batchErrors)
     if (expanded.actions.length > 0) results.push(...expanded.actions)
@@ -997,8 +1076,10 @@ export function parseFreehandActions(rawText) {
   const collectedActions = []
   const structuredErrors = []
   const batchErrors = []
+  let batchGroupCounter = 0
+  const nextBatchGroupId = () => `bg_${batchGroupCounter++}`
   for (const obj of objs) {
-    const expanded = expandFreehandActionObject(obj)
+    const expanded = expandFreehandActionObject(obj, { nextBatchGroupId })
     if (expanded.structuredErrors.length > 0) structuredErrors.push(...expanded.structuredErrors)
     if (expanded.batchErrors.length > 0) batchErrors.push(...expanded.batchErrors)
     if (expanded.actions.length > 0) collectedActions.push(...expanded.actions)

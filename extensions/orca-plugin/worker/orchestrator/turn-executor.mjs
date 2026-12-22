@@ -113,6 +113,9 @@ export function createTurnExecutor({
   schedulePersist,
   getEventScheduler,
   spawnAsyncBackgroundJob,
+  registerBatchBarrier = null,
+  failPreSpawnJobInBarrier = null,
+  dropJobFromBarrier = null,
   callSupervisorBrain,
   SUPERVISOR_BRAINS,
   getMemProposalHandlers,
@@ -141,7 +144,10 @@ export function createTurnExecutor({
     persistAndNotify,
     schedulePersist,
     getEventScheduler,
-    spawnAsyncBackgroundJob
+    spawnAsyncBackgroundJob,
+    registerBatchBarrier,
+    failPreSpawnJobInBarrier,
+    dropJobFromBarrier
   })
 
   async function runOfflineSaWorkerFallback(
@@ -577,10 +583,16 @@ export function createTurnExecutor({
               command: compiled.command,
               timeoutSec: compiled.timeoutSec ?? act.timeoutSec ?? 'auto',
               label: compiled.label || act.label || '',
+              wakeupPolicy: act._wakeupPolicy || act.wakeupPolicy || null,
+              batchGroupId: act._batchGroupId || act.batchGroupId || null,
               _structuredSpec: compiled.structuredSpec || workerAct
             })
           } else if (act.action === 'bash') {
-            normalizedDispatches.push(act)
+            const wp = act._wakeupPolicy || act.wakeupPolicy || null
+            const bg = act._batchGroupId || act.batchGroupId || null
+            normalizedDispatches.push(
+              wp || bg ? { ...act, ...(wp ? { wakeupPolicy: wp } : {}), ...(bg ? { batchGroupId: bg } : {}) } : act
+            )
           }
         }
         if (structuredDispatchErrors.length > 0) {

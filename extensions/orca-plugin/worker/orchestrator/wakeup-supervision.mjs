@@ -592,6 +592,22 @@ export const collectGroundingFacts = buildGroundingExecutionFacts
  *      whenever the user did not pin an explicit agent, falling back cleanly once unique vendors exhaust.
  */
 
+export function buildMidRunBlackboardSyncBlock(threadId) {
+  const rawTid = String(threadId || '').trim()
+  const safeTid = rawTid && /^[a-zA-Z0-9._-]{1,26}$/.test(rawTid) ? rawTid : '$SA_THREAD_ID'
+  const block = [
+    '[Mid-Run Blackboard Sync]',
+    `- Contract change: \`sa-mem board-put --thread ${safeTid} --kind finding --key <slug> --summary "<change>" --worktree "$SA_WORKTREE_PATH"\``,
+    `- Peer check: \`sa-mem board-list --thread ${safeTid} --worktree "$SA_WORKTREE_PATH"\``
+  ].join('\n')
+  if (block.length <= 280) return block
+  return [
+    '[Mid-Run Blackboard Sync]',
+    '- Contract change: `sa-mem board-put --thread "$SA_THREAD_ID" --kind finding --key <slug> --summary "<change>" --worktree "$SA_WORKTREE_PATH"`',
+    '- Peer check: `sa-mem board-list --thread "$SA_THREAD_ID" --worktree "$SA_WORKTREE_PATH"`'
+  ].join('\n')
+}
+
 export function prepareWorkerBlackboardContext({
   threadId,
   threadsBaseDir,
@@ -646,7 +662,13 @@ export function prepareWorkerBlackboardContext({
         repoIntelBlock = formatRepoCapabilitiesBrief(caps, matched)
       }
     }
-    const combinedBrief = [bbCompiled?.text || '', repoIntelBlock].filter(Boolean).join('\n\n').trim()
+    const shouldIncludeMidRunSync =
+      stepCmdSpec?.mode === 'build' || isWriteStep || claimedPaths.length > 0
+    const midRunSyncBlock = shouldIncludeMidRunSync ? buildMidRunBlackboardSyncBlock(threadId) : ''
+    const combinedBrief = [bbCompiled?.text || '', repoIntelBlock, midRunSyncBlock]
+      .filter(Boolean)
+      .join('\n\n')
+      .trim()
     if (combinedBrief) {
       blackboardBriefFile = writeBlackboardBriefFile(threadId, combinedBrief, {
         scratchDir,

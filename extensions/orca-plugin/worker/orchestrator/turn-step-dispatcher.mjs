@@ -37,6 +37,7 @@ import {
   parseModelIdentity,
   resolveEffectiveModelLabel
 } from '../runtime/index.mjs'
+import { buildAsyncDispatchFeedback, spawnAsyncBatchWithOptionalBarrier } from './batch-wakeup-barrier.mjs'
 import {
   diffChangedFiles,
   mergeChangedFileLists,
@@ -294,7 +295,10 @@ export function createTurnStepDispatcher({
   persistAndNotify,
   schedulePersist,
   getEventScheduler,
-  spawnAsyncBackgroundJob
+  spawnAsyncBackgroundJob,
+  registerBatchBarrier = null,
+  failPreSpawnJobInBarrier = null,
+  dropJobFromBarrier = null
 }) {
   async function dispatchBashBatch({
     thread,
@@ -1240,50 +1244,18 @@ export function createTurnStepDispatcher({
       const asyncEntries = batchEntries.filter((e) => e.meta.isWorker || e.meta.isFleet)
       if (asyncEntries.length > 0) {
         const syncSettled = syncEntries.length > 0 ? await Promise.all(syncEntries.map(runOneEntry)) : []
-        const spawnedJobs = asyncEntries.map((entry) =>
-          spawnAsyncBackgroundJob(entry, runOneEntry, {
-            thread,
-            assistantMsg,
-            worktreeInfo,
-            brainId,
-            targetHost,
-            ws
-          })
-        )
+        const { spawnedJobs, preSpawnFailures, allPreSpawnFailed } = spawnAsyncBatchWithOptionalBarrier({
+          asyncEntries, isParallelBatch, runOneEntry, spawnAsyncBackgroundJob,
+          registerBatchBarrier, failPreSpawnJobInBarrier, dropJobFromBarrier,
+          thread, assistantMsg, worktreeInfo, brainId, targetHost, ws, recordThreadEvent
+        })
         const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
-        const dispatchLines = spawnedJobs.map(
-          (j) =>
-            `- [ASYNC_JOB_DISPATCHED jobId=${j.id} title="${j.pill.title}" agent=${j.act?._resolvedAgent || j.pill.agentLabel} status=running${j.act?._autoRoutedNote ? ` ${j.act._autoRoutedNote}` : ''}]`
-        )
-        const syncLines = syncSettled.map(
-          ({ act, pill, res }) =>
-            `[BASH (${act.label || pill.title}) exit=${res.exitCode}]\n${res.output || '(no output)'}`
-        )
-        loopMessages.push({
-          role: 'assistant',
-          content: batchEntries
-            .map(({ act }) =>
-              JSON.stringify({
-                action: 'bash',
-                command: act.command,
-                timeout_s: act.timeoutSec,
-                ...(act.label ? { label: act.label } : {})
-              })
-            )
-            .join('\n')
-        })
-        loopMessages.push({
-          role: 'user',
-          content: [
-            ...syncLines,
-            ...dispatchLines,
-            'Background worker job(s) are now running asynchronously in the background. Reply concisely right now via {"action":"reply","content":"..."} confirming what was dispatched and reminding the user they can keep chatting or dispatch additional tasks anytime; you will be automatically woken up when each job completes.',
-            nextMeter
-          ].join('\n\n')
-        })
+        const fb = buildAsyncDispatchFeedback({ batchEntries, syncSettled, spawnedJobs, preSpawnFailures, nextMeter })
+        loopMessages.push({ role: 'assistant', content: fb.assistantContent })
+        loopMessages.push({ role: 'user', content: fb.userContent })
         prefixTracker.compactLoopAndTrackPrefix()
         persistAndNotify()
-        return { outcome: 'async_dispatched' }
+        return allPreSpawnFailed ? { outcome: 'dispatch_failed', preSpawnFailures } : { outcome: fb.outcome }
       }
     }
 

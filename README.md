@@ -9,7 +9,7 @@ Zero runtime npm dependencies · Pure Node.js ESM · 4 native Orca plugins · **
 **English** · [**简体中文**](README.zh-CN.md)
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
-<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.3.0"><img src="https://img.shields.io/badge/release-v12.3.0-2563EB?style=flat-square" alt="v12.3.0"></a>
+<a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.4.0"><img src="https://img.shields.io/badge/release-v12.4.0-2563EB?style=flat-square" alt="v12.4.0"></a>
 <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
 <a href="#included-orca-plugins"><img src="https://img.shields.io/badge/orca_plugins-4-8B5CF6?style=flat-square" alt="4 Orca plugins"></a>
 <a href="#verification-engineering-v103"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
