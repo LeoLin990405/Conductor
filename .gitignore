@@ -7,8 +7,8 @@ __pycache__/
 build/
 develop-eggs/
 dist/
-!extensions/orca-workspace-views/panel/dist/
-!extensions/orca-workspace-views/panel/dist/**
+!extensions/orca-toolkit/views-panel/dist/
+!extensions/orca-toolkit/views-panel/dist/**
 !extensions/orca-plugin/panel/dist/
 !extensions/orca-plugin/panel/dist/**
 !extensions/orca-plugin/editor/dist/
@@ -21,8 +21,8 @@ eggs/
 lib64/
 parts/
 sdist/
-!extensions/orca-workspace-views/panel/dist/
-!extensions/orca-workspace-views/panel/dist/**
+!extensions/orca-toolkit/views-panel/dist/
+!extensions/orca-toolkit/views-panel/dist/**
 !extensions/orca-plugin/panel/dist/
 !extensions/orca-plugin/panel/dist/**
 !extensions/orca-plugin/editor/dist/
@@ -90,8 +90,8 @@ Thumbs.db
 node_modules/
 ts/node_modules/
 ts/**/dist/
-!extensions/orca-workspace-views/panel/dist/
-!extensions/orca-workspace-views/panel/dist/**
+!extensions/orca-toolkit/views-panel/dist/
+!extensions/orca-toolkit/views-panel/dist/**
 !extensions/orca-plugin/panel/dist/
 !extensions/orca-plugin/panel/dist/**
 !extensions/orca-plugin/editor/dist/
