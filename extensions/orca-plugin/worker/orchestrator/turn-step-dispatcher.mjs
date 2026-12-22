@@ -47,9 +47,10 @@ import {
 import {
   analyzeParallelBatchPlan,
   applyWorkerMetaToPill,
+  detectDestructiveCommandMatch,
   evaluateBatchDispatchActions,
   handleWorkerStickyAndCooldown,
-  isDestructiveOrBlockingCommand,
+  resolveGuardUserConstraint,
   resolveInitialWorkerPillIdentity,
   resolveReviewWorkerVerdict
 } from './dispatch-planner.mjs'
@@ -421,9 +422,12 @@ export function createTurnStepDispatcher({
       }
     }
 
-    // Gate 1: SystemOne Pre-Dispatch AutoMode Guard (v8.2)
-    // Checks write/build workers against user constraints; ENFORCE is fail-closed
-    // (escalates to human DispatchApprovalCard even when confirmMode === 'off').
+    // Gate 1: SystemOne Pre-Dispatch AutoMode Guard (v8.2 + v12.4.1 chronological constraint anchoring)
+    // Preserves all non-followup historical constraints (including short boundaries like "只读，不要改代码"
+    // and later reversals). ENFORCE is fail-closed; SHADOW is telemetry-only.
+    const effectiveUserConstraint = !skipConfirmThisStep
+      ? resolveGuardUserConstraint(thread, userText)
+      : String(userText || '').trim()
     const guardResults = skipConfirmThisStep
       ? bashActions.map(() => null)
       : await Promise.all(
@@ -434,8 +438,8 @@ export function createTurnStepDispatcher({
               ['implement', 'architect', 'debug'].includes(spec.role) || spec.mode === 'build'
             if (!isWriteAction) return null
             const guardConstraint = livePolicy.domainAddendum
-              ? `${userText}\n[Domain Harness Rules]\n${livePolicy.domainAddendum}`
-              : userText
+              ? `${effectiveUserConstraint}\n[Domain Harness Rules]\n${livePolicy.domainAddendum}`
+              : effectiveUserConstraint
             const verdict = await evaluateDispatchGuard({
               mode: harnessCfg.guard,
               policy: livePolicy,
@@ -476,7 +480,13 @@ export function createTurnStepDispatcher({
           })
         )
     const guardForcedConfirm = !skipConfirmThisStep && guardResults.some((g) => Boolean(g?.shouldBlock))
-    const hasDestructiveAction = bashActions.some((act) => isDestructiveOrBlockingCommand(act?.command || ''))
+    const destructiveSnippets = bashActions
+      .map((act) => detectDestructiveCommandMatch(act?.command || ''))
+      .filter(Boolean)
+    const hasDestructiveAction = destructiveSnippets.length > 0
+    const destructiveReason = hasDestructiveAction
+      ? `检测到高危命令片段（${destructiveSnippets[0]}），需人工二次确认`
+      : ''
     // v11.1 Autonomous Experience-Driven Pairing:
     // Default `confirmBeforeDispatch: 'off'` (经验自动) dispatches directly by pair experience
     // without popping pairing confirmations, while STILL gating genuinely destructive commands
@@ -519,6 +529,8 @@ export function createTurnStepDispatcher({
           confirmMode,
           learningMode,
           guardTriggered: guardForcedConfirm,
+          destructiveTriggered: hasDestructiveAction,
+          ...(destructiveReason ? { destructiveReason } : {}),
           createdAt: Date.now(),
           resolvedAt: null,
           decision: null,

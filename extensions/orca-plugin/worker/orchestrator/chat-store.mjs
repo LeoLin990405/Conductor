@@ -148,6 +148,8 @@ export function slimDispatchApprovalForTransport(ap) {
     status: ap.status || ap.decision || 'resolved',
     decision: ap.decision || null,
     ...(ap.guardTriggered ? { guardTriggered: true } : {}),
+    ...(ap.destructiveTriggered ? { destructiveTriggered: true } : {}),
+    ...(ap.destructiveReason ? { destructiveReason: ap.destructiveReason } : {}),
     resolvedAt: ap.resolvedAt || null,
     items: (ap.items || []).map((it) => ({
       index: it.index,

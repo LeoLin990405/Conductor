@@ -2,6 +2,13 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.4.1] — 2026-12-22
+
+### Fixed
+- **Destructive Command Regex False Positive** (`worker/orchestrator/dispatch-planner.mjs`, `worker/orchestrator/turn-step-dispatcher.mjs`): `detectDestructiveCommandMatch` / `isDestructiveOrBlockingCommand` now splits by sentence and shell clause boundaries and ignores negated safety instructions (e.g. `git push origin main。禁止 --force`, `git push origin main without --force`, `不要执行 rm -rf /`) while still gating affirmative destructive commands.
+- **Gate 1 Short Follow-Up Goal Anchoring** (`worker/orchestrator/turn-step-dispatcher.mjs`, `worker/orchestrator/dispatch-planner.mjs`): `evaluateDispatchGuard` now anchors on `resolveSubstantiveTaskGoal(thread)` (and recognizes `请继续` / `请开始` as short control follow-ups) so continuation turns inherit the original task boundaries.
+- **Shadow Guard Copy & Confirmation Transparency** (`worker/decision/systemone-engine.mjs`, `worker/orchestrator/chat-store.mjs`, `editor/src/components/chat/AttentionCard.tsx`, `editor/src/lib/types.ts`): `shadow`-mode guard verdicts no longer claim `执行防护拦停` or render misleading `FAIL` banners on confirmation cards; genuine destructive-command confirmations now surface a dedicated `高危命令二次确认` badge with the exact matched command snippet.
+
 ## [12.4.0] — 2026-12-22
 
 ### Added

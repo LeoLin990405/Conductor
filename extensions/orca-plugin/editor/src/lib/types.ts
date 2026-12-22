@@ -122,6 +122,8 @@ export interface DispatchApproval {
   status?: string
   decision?: string | null
   guardTriggered?: boolean
+  destructiveTriggered?: boolean
+  destructiveReason?: string
   resolvedAt?: number | null
   items: DispatchApprovalItem[]
 }

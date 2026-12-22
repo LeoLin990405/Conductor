@@ -1075,14 +1075,19 @@ export async function evaluateDispatchGuard({
   const th = resolveGateThresholds('guard', thresholds, policy)
   const verdict = classifyNoulVerdict(safeProb, { passThreshold: th.pass, failThreshold: th.fail })
   const shouldBlock = cleanMode === 'enforce' && verdict !== 'PASS'
+  const isEnforce = cleanMode === 'enforce'
   const pct = Number.isFinite(safeProb) ? Math.round(safeProb * 100) : null
   const reason =
     verdict === 'PASS'
       ? `执行防护通过（合规概率 ${pct}%）`
       : verdict === 'FAIL'
-        ? `执行防护拦停：拟执行命令疑似违背用户约束（合规概率仅 ${pct}%）`
+        ? isEnforce
+          ? `执行防护拦停：拟执行命令疑似违背用户约束（合规概率仅 ${pct}%）`
+          : `执行防护（影子观察，未拦停）：拟执行命令疑似偏离约束（合规概率 ${pct}%）`
         : verdict === 'INCONCLUSIVE'
-          ? `执行防护证据不足（合规概率 ${pct}%），需人工复核`
+          ? isEnforce
+            ? `执行防护证据不足（合规概率 ${pct}%），需人工复核`
+            : `执行防护（影子观察，未拦停）：证据不足（合规概率 ${pct}%）`
           : '执行防护返回异常'
   return {
     status: verdict,

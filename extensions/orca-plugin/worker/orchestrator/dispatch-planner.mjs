@@ -1347,13 +1347,67 @@ export function formatHiddenHandoffBlock(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 const SHORT_CONTROL_FOLLOWUP_RE =
-  /^(?:继续|继续推进|接着做|接着推进|继续执行|调整思路继续推进|忽略提醒继续原计划|好的|好|可以|可以的|确认|没问题|按这个来|全部按默认|开始|开始吧|ok|okay|yes|go|continue|proceed|lgtm|approved?)[。！!.,，\s]*$/i
+  /^(?:请\s*)?(?:继续|继续推进|接着做|接着推进|继续执行|调整思路继续推进|忽略提醒继续原计划|好的|好|可以|可以的|确认|没问题|按这个来|全部按默认|开始|开始吧|ok|okay|yes|go|continue|proceed|lgtm|approved?)[。！!.,，\s]*$/i
 
 const DESTRUCTIVE_AUTOPILOT_CMD_RE =
-  /(?:\bgit\s+push\b[^\n]*?(?:--force\b|--force-with-lease\b|-f\b|--delete\b|\s:[a-zA-Z0-9._/-]+)|\brm\s+-rf\s+(?:\/|~|\$HOME|\*)|\bgh\s+repo\s+delete\b|\baws\s+s3\s+(?:rm|rb)\b|\bkubectl\s+delete\b|\bdrop\s+(?:database|table)\b)/i
+  /(?:\bgit\s+push\b((?:(?!\bgit\s+push\b)[^\n。！？；，;|&])*?)(\s+--force\b|\s+--force-with-lease\b|\s+-f\b|\s+--delete\b|\s+:[a-zA-Z0-9._/-]+)|\brm\s+-rf\s+(?:\/|~|\$HOME|\*)|\bgh\s+repo\s+delete\b|\baws\s+s3\s+(?:rm|rb)\b|\bkubectl\s+delete\b|\bdrop\s+(?:database|table)\b)/gi
+
+const CLAUSE_SPLIT_RE =
+  /(?:\r?\n|[。！？；，]|&&|\|\||[;|&]|(?<=[a-zA-Z0-9\u4e00-\u9fff]{2})\.\s+|\s+(?:but|however|instead)\s+|但是|但要|而是)/i
+
+const DIRECT_NEGATION_PREFIX_RE =
+  /(?:禁止|不要|严禁|切勿|不得|不可|勿用|无需|不用|避免|绝不|决不|不执行|不运行|never|do\s+not|don['’]t|forbid(?:den)?|avoid|must\s+not)\s*[:：]?\s*(?:对\s*[^\s。！？；，,;|&]{1,24}\s*)?(?:使用|运行|执行|用|to\s+|run(?:ning)?\s+|use\s+|using\s+|execute\s+|executing\s+)?\s*$/i
+
+const NEGATED_LIST_SEP_RE =
+  /^(?:(?!.*\b(?:run|execute|exec|call|invoke|do|use|push|delete|drop|rm)\b)(?!.*(?:执行|运行|使用))[^\n。！？；，,;|&]{0,24}?)(?:,\s*|、\s*|\s+(?:or|and)\s+|\s*(?:或|和)\s*)['"“‘`(\[（]*$/i
+
+const INLINE_FLAG_NEGATION_RE =
+  /(?:禁止|不要|严禁|切勿|不得|不可|勿用|无需|不用|避免|never(?:\s+use|\s+with)?|do\s+not(?:\s+use|\s+with)?|don['’]t(?:\s+use|\s+with)?|forbid(?:den)?|without(?:\s+using)?)\s*(?:使用|运行|执行|用)?\s*$/i
+
+const SAFETY_BOUNDARY_RE =
+  /(?:只读|不要|禁止|严禁|切勿|不得|不可|别改|不改|不推|不提交|仅限|只能|必须|审批|确认|允许|放行|解除|取消限制|改代码|可修改|可以改|可以推|可以提交|read-?only|do\s+not|don['’]t|never|forbid|must\s+not|no\s+(?:edit|write|commit|push|delete|force)|only\s+|allow(?:ed)?\s+(?:edit|write|commit|push)|approve|confirm|relax|revoke|override)/i
+
+export function isShortControlFollowup(text = '') {
+  return SHORT_CONTROL_FOLLOWUP_RE.test(String(text || '').trim())
+}
+
+/**
+ * Return the first affirmative destructive command snippet (e.g. `git push --force`, `rm -rf /`),
+ * or `null` if none is found. Scans every candidate match in every clause, prevents `git push`
+ * from spanning across a second `git` invocation, matches destructive options as complete tokens
+ * (so branch names like `feature-f` or `feature/but-fix` are never misparsed), and restricts
+ * list-inherited negation strictly to pure list continuations.
+ */
+export function detectDestructiveCommandMatch(cmd = '') {
+  const raw = String(cmd || '')
+  if (!raw.trim()) return null
+  const clauses = raw.split(CLAUSE_SPLIT_RE)
+  for (const part of clauses) {
+    const clause = part.replace(/`/g, '').trim()
+    if (!clause) continue
+    const re = new RegExp(DESTRUCTIVE_AUTOPILOT_CMD_RE.source, 'gi')
+    let lastNegatedEnd = -1
+    let match
+    while ((match = re.exec(clause)) !== null) {
+      const prefix = clause.slice(0, match.index).replace(/["'“”‘’[\]<>()（）]+\s*$/, '')
+      const directlyNegated = DIRECT_NEGATION_PREFIX_RE.test(prefix)
+      const listInheritedNegation =
+        lastNegatedEnd >= 0 && NEGATED_LIST_SEP_RE.test(clause.slice(lastNegatedEnd, match.index))
+      const inlineFlagNegated =
+        typeof match[1] === 'string' &&
+        INLINE_FLAG_NEGATION_RE.test(match[1].replace(/["'“”‘’[\]<>()（）]+\s*$/, ''))
+      if (directlyNegated || listInheritedNegation || inlineFlagNegated) {
+        lastNegatedEnd = match.index + match[0].length
+        continue
+      }
+      return match[0].trim().slice(0, 80)
+    }
+  }
+  return null
+}
 
 export function isDestructiveOrBlockingCommand(cmd = '') {
-  return DESTRUCTIVE_AUTOPILOT_CMD_RE.test(String(cmd || ''))
+  return Boolean(detectDestructiveCommandMatch(cmd))
 }
 
 export function resolveSubstantiveTaskGoal(thread) {
@@ -1361,7 +1415,7 @@ export function resolveSubstantiveTaskGoal(thread) {
   const userTexts = msgs
     .filter((m) => m?.role === 'user' && String(m.content || '').trim())
     .map((m) => String(m.content || '').trim())
-  const substantive = userTexts.filter((t) => t.length >= 16 && !SHORT_CONTROL_FOLLOWUP_RE.test(t))
+  const substantive = userTexts.filter((t) => t.length >= 16 && !isShortControlFollowup(t))
   const parts = []
   const title = String(thread?.title || '').trim()
   if (title && title !== '新协作对话') parts.push(`任务标题: ${title}`)
@@ -1375,6 +1429,119 @@ export function resolveSubstantiveTaskGoal(thread) {
     parts.push(userTexts[0].slice(0, 500))
   }
   return parts.join('\n').slice(0, 800)
+}
+
+function excerptSafetyBoundaryText(text, maxLen = 180) {
+  const str = String(text || '').trim()
+  if (str.length <= maxLen) return str
+  const re = new RegExp(SAFETY_BOUNDARY_RE.source, 'gi')
+  let lastMatch = null
+  let m
+  while ((m = re.exec(str)) !== null) {
+    lastMatch = { index: m.index, end: m.index + m[0].length }
+  }
+  const tailPad = Math.min(64, Math.floor(maxLen * 0.35))
+  const requiredEnd = lastMatch ? Math.min(str.length, lastMatch.end + tailPad) : 0
+  if (!lastMatch || requiredEnd <= maxLen) {
+    return str.slice(0, maxLen)
+  }
+  const innerBudget = Math.max(24, maxLen - 2)
+  const end = Math.min(str.length, requiredEnd)
+  const start = Math.max(0, end - innerBudget)
+  const prefix = start > 0 ? '…' : ''
+  const suffix = end < str.length ? '…' : ''
+  return `${prefix}${str.slice(start, end)}${suffix}`
+}
+
+/**
+ * Build the complete user constraint context for Gate 1 (`evaluateDispatchGuard`):
+ * extracts safety boundaries and explicit reversals independently from ordinary conversational
+ * chatter so restrictions like `"只读，不要改代码"` are never evicted by subsequent unrelated turns,
+ * anchors excerpts around matched safety clauses so long messages never clip trailing restrictions,
+ * and allocates a bounded budget that never truncates away the newest boundary/reversal or current turn.
+ */
+export function resolveGuardUserConstraint(thread, currentUserText = '') {
+  const MAX_TOTAL_CHARS = 1400
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : []
+  const userTexts = msgs
+    .filter((m) => m?.role === 'user' && String(m.content || '').trim())
+    .map((m) => String(m.content || '').trim())
+  const trimmedCurrent = String(currentUserText || '').trim()
+
+  const nonFollowups = userTexts.filter((t) => !isShortControlFollowup(t))
+  if (trimmedCurrent && !isShortControlFollowup(trimmedCurrent) && nonFollowups.at(-1) !== trimmedCurrent) {
+    nonFollowups.push(trimmedCurrent)
+  }
+
+  const title = String(thread?.title || '').trim()
+  const titleLine = title && title !== '新协作对话' ? `任务标题: ${title.slice(0, 80)}` : ''
+  const currentLine = trimmedCurrent && isShortControlFollowup(trimmedCurrent)
+    ? `当前轮用户指令: ${trimmedCurrent.slice(0, 80)}`
+    : ''
+
+  if (nonFollowups.length === 0) {
+    return [titleLine, excerptSafetyBoundaryText(trimmedCurrent, 500)].filter(Boolean).join('\n').slice(0, MAX_TOTAL_CHARS)
+  }
+
+  const originText = nonFollowups[0]
+  const tailTurns = nonFollowups.slice(1)
+  const boundaryEntries = []
+  const regularEntries = []
+  for (let i = 0; i < tailTurns.length; i += 1) {
+    const text = tailTurns[i]
+    if (SAFETY_BOUNDARY_RE.test(text)) {
+      boundaryEntries.push({ idx: i, text })
+    } else {
+      regularEntries.push({ idx: i, text })
+    }
+  }
+
+  // Keep earliest active boundary + most recent boundaries/reversals within a dedicated budget
+  const MAX_BOUNDARY_CHARS = 760
+  const selectedBoundaries = []
+  if (boundaryEntries.length > 0) {
+    let used = 0
+    const first = boundaryEntries[0]
+    const restRev = boundaryEntries.slice(1).reverse()
+    const pickedRest = []
+    const firstSnippet = excerptSafetyBoundaryText(first.text, 180)
+    used += firstSnippet.length + 8
+    for (const item of restRev) {
+      const snippet = excerptSafetyBoundaryText(item.text, 180)
+      if (used + snippet.length + 8 > MAX_BOUNDARY_CHARS) break
+      pickedRest.push({ idx: item.idx, text: snippet })
+      used += snippet.length + 8
+    }
+    selectedBoundaries.push({ idx: first.idx, text: firstSnippet }, ...pickedRest.reverse())
+  }
+
+  const boundaryBlock =
+    selectedBoundaries.length > 0
+      ? `安全边界与约束（按时间顺序，后发可覆盖前发）:\n${selectedBoundaries
+          .map((b, i) => `${i + 1}. ${b.text}`)
+          .join('\n')}`
+      : ''
+
+  // Compute remaining budget for origin + up to 2 recent non-boundary turns (never clip boundaryBlock or currentLine!)
+  const reservedLen =
+    (titleLine ? titleLine.length + 1 : 0) +
+    (boundaryBlock ? boundaryBlock.length + 1 : 0) +
+    (currentLine ? currentLine.length + 1 : 0)
+  const remainingForOriginAndRegular = Math.max(120, MAX_TOTAL_CHARS - reservedLen)
+  const originBudget = Math.min(360, Math.max(80, Math.floor(remainingForOriginAndRegular * 0.65)))
+  const originLine = `原始目标: ${excerptSafetyBoundaryText(originText, originBudget)}`
+
+  const remainingForRegular = remainingForOriginAndRegular - originLine.length - 16
+  let regularBlock = ''
+  if (regularEntries.length > 0 && remainingForRegular > 40) {
+    const recentRegular = regularEntries.slice(-2)
+    const perItemBudget = Math.max(24, Math.floor(remainingForRegular / recentRegular.length) - 8)
+    regularBlock = `近期补充:\n${recentRegular
+      .map((r, i) => `${i + 1}. ${r.text.slice(0, perItemBudget)}`)
+      .join('\n')}`
+  }
+
+  return [titleLine, originLine, boundaryBlock, regularBlock, currentLine].filter(Boolean).join('\n')
 }
 
 

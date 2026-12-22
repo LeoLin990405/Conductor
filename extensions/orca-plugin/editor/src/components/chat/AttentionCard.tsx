@@ -1,6 +1,10 @@
 import React, { useState } from 'react'
 import { Check, Play } from 'lucide-react'
 import { AttentionPayload, DispatchApproval, SupervisorSnapshot } from '../../lib/types'
+import {
+  resolveDispatchApprovalPresentation,
+  shouldRenderItemGuardBanner
+} from './dispatch-approval-view.mjs'
 
 export function AttentionCard({
   attention,
@@ -138,25 +142,14 @@ export function DispatchApprovalCard({
     }
     return init
   })
-  const settled = Boolean(approval.resolvedAt || approval.decision || (approval.status && approval.status !== 'pending'))
+  const presentation = resolveDispatchApprovalPresentation(approval)
+  const { settled } = presentation
 
   return (
     <div className={`fd-decision-card fd-dispatch-card${settled ? ' is-answered' : ''}`}>
       <div className="fd-decision-head">
-        <span className={`fd-status-pill ${settled ? 'tone-ok' : approval.guardTriggered ? 'tone-danger' : 'tone-warn'}`}>
-          {settled
-            ? approval.decision === 'rejected'
-              ? '已取消派发'
-              : '已确认派发'
-            : approval.guardTriggered
-              ? '执行防护拦停 · 需人工确认'
-              : '派前配队确认'}
-        </span>
-        <span className="fd-decision-ctx">
-          {approval.guardTriggered
-            ? 'SystemOne 执行防护检测到潜在约束冲突或不确定风险，请复核后再放行'
-            : '可微调 Agent、模型、思考强度与上下文窗口后再放行'}
-        </span>
+        <span className={`fd-status-pill ${presentation.pillTone}`}>{presentation.pillText}</span>
+        <span className="fd-decision-ctx">{presentation.subtitle}</span>
       </div>
 
       <div className="fd-dispatch-items">
@@ -176,7 +169,7 @@ export function DispatchApprovalCard({
                 <span className="fd-dispatch-role">{it.role}</span>
                 <span className="fd-dispatch-label">{it.label}</span>
               </div>
-              {it.guardVerdict && it.guardVerdict.status !== 'PASS' && it.guardVerdict.status !== 'SKIPPED' && (
+              {shouldRenderItemGuardBanner(it.guardVerdict) && it.guardVerdict && (
                 <div className={`fd-guard-banner ${it.guardVerdict.shouldBlock ? 'is-block' : 'is-warn'}`}>
                   <span className="fd-guard-tag mono">{it.guardVerdict.status}</span>
                   <span>{it.guardVerdict.reason || '执行防护提示：请复核该命令是否符合当前约束'}</span>
