@@ -140,6 +140,23 @@ test('Skill Hub ingests packs, recalls bilingual queries (via memfw notes when p
     assert.equal(beCtx.matched.length, 0)
     assert.equal(beCtx.promptBlock, '')
 
+    // Backend retrieval/memory pipeline design & async-wakeup turns must NOT trigger frontend UI skills
+    const wakeupBeCtx = await buildSkillHubDispatchContext({
+      title: 'memfw',
+      goal: '[异步完成唤醒] 自研组合检索管道设计',
+      hubDir
+    })
+    assert.equal(wakeupBeCtx.matched.length, 0)
+    assert.equal(wakeupBeCtx.engine, 'skipped_off_domain')
+
+    const retrievalDesignCtx = await buildSkillHubDispatchContext({
+      title: 'memfw',
+      goal: '自研组合检索管道设计：用 BM25 + PageIndex 做知识库召回',
+      hubDir
+    })
+    assert.equal(retrievalDesignCtx.matched.length, 0)
+    assert.equal(retrievalDesignCtx.engine, 'skipped_off_domain')
+
     // CLI smoke test
     const { stdout } = await execFileAsync(process.execPath, [
       SA_SKILL_HUB_BIN,

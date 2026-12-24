@@ -82,16 +82,28 @@ test('cost × complexity × quota routing steers trivial/low chores to high-quot
   assert.notEqual(chorePick.chosen.agentId, 'claude')
   assert.equal(chorePick.chosen.costTier, 'economy')
 
-  // 2. If Claude is the ONLY available agent on a medium task, model is capped to sonnet (never opus)
-  const onlyClaude = scoreWithLocalBandit({
+  // 2. If Claude is the ONLY available agent on a medium task:
+  //    - default (`balanced`) preserves native/opus model without forced sonnet downgrade
+  //    - explicit `economy` budgetPreset downgrades routine Claude tasks to sonnet
+  const onlyClaudeDefault = scoreWithLocalBandit({
     role: 'implement',
     repo: 'DemoApp',
     features: { taskKind: 'backend', scopeSize: 'medium', riskLevel: 'medium', effort: 'medium' },
     roster: [roster[0]],
     entries: [{ role: 'implement', repo: 'DemoApp', agentId: 'claude', model: 'opus', verifierStatus: 'verified_pass', ok: true, ts: Date.now() }]
   })
-  assert.equal(onlyClaude.chosen.agentId, 'claude')
-  assert.equal(onlyClaude.chosen.model, 'sonnet')
+  assert.equal(onlyClaudeDefault.chosen.agentId, 'claude')
+  assert.equal(onlyClaudeDefault.chosen.model, 'opus')
+
+  const onlyClaudeEconomy = scoreWithLocalBandit({
+    role: 'implement',
+    repo: 'DemoApp',
+    features: { taskKind: 'backend', scopeSize: 'medium', riskLevel: 'medium', effort: 'medium', budgetPreset: 'economy' },
+    roster: [roster[0]],
+    entries: [{ role: 'implement', repo: 'DemoApp', agentId: 'claude', model: 'opus', verifierStatus: 'verified_pass', ok: true, ts: Date.now() }]
+  })
+  assert.equal(onlyClaudeEconomy.chosen.agentId, 'claude')
+  assert.equal(onlyClaudeEconomy.chosen.model, 'sonnet')
 
   // 3. Single-authority reroute drops Brain's foreign `--model opus` when switching to an economy agent
   const unified = resolveUnifiedWorkerDispatch({

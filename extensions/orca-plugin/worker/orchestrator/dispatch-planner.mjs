@@ -1528,9 +1528,28 @@ function excerptSafetyBoundaryText(text, maxLen = 180) {
 export function resolveGuardUserConstraint(thread, currentUserText = '') {
   const MAX_TOTAL_CHARS = 1400
   const msgs = Array.isArray(thread?.messages) ? thread.messages : []
-  const userTexts = msgs
-    .filter((m) => m?.role === 'user' && String(m.content || '').trim())
-    .map((m) => String(m.content || '').trim())
+  const timeline = []
+  for (const m of msgs) {
+    if (m?.role === 'user' && String(m.content || '').trim()) {
+      timeline.push({ kind: 'user', text: String(m.content || '').trim() })
+    } else if (
+      m?.role === 'assistant' &&
+      m.dispatchApproval?.decision === 'approved' &&
+      (m.dispatchApproval.readOnlyTriggered === true ||
+        (Array.isArray(m.dispatchApproval.items) &&
+          m.dispatchApproval.items.some(
+            (it) =>
+              String(it?.mode || '').trim().toLowerCase() === 'build' ||
+              (!it?.mode && ['implement', 'debug'].includes(String(it?.role || '').trim().toLowerCase()))
+          )))
+    ) {
+      timeline.push({
+        kind: 'approval',
+        text: '用户已显式点击确认派发改码任务（解除此前更早的只读限制，允许继续修改代码与执行构建）'
+      })
+    }
+  }
+  const userTexts = timeline.filter((e) => e.kind === 'user').map((e) => e.text)
   const trimmedCurrent = String(currentUserText || '').trim()
 
   const nonFollowups = userTexts.filter((t) => !isShortControlFollowup(t))
@@ -1549,15 +1568,36 @@ export function resolveGuardUserConstraint(thread, currentUserText = '') {
   }
 
   const originText = nonFollowups[0]
-  const tailTurns = nonFollowups.slice(1)
   const boundaryEntries = []
   const regularEntries = []
-  for (let i = 0; i < tailTurns.length; i += 1) {
-    const text = tailTurns[i]
-    if (SAFETY_BOUNDARY_RE.test(text)) {
-      boundaryEntries.push({ idx: i, text })
+  let seenOrigin = false
+  let tailIdx = 0
+  for (const entry of timeline) {
+    if (entry.kind === 'user') {
+      if (isShortControlFollowup(entry.text)) continue
+      if (!seenOrigin && entry.text === originText) {
+        seenOrigin = true
+        continue
+      }
+      if (SAFETY_BOUNDARY_RE.test(entry.text)) {
+        boundaryEntries.push({ idx: tailIdx++, text: entry.text })
+      } else {
+        regularEntries.push({ idx: tailIdx++, text: entry.text })
+      }
+    } else if (entry.kind === 'approval' && seenOrigin) {
+      // Collapse consecutive approval markers so only the latest approval checkpoint consumes budget
+      if (boundaryEntries.at(-1)?.isApproval) {
+        boundaryEntries[boundaryEntries.length - 1] = { idx: tailIdx++, text: entry.text, isApproval: true }
+      } else {
+        boundaryEntries.push({ idx: tailIdx++, text: entry.text, isApproval: true })
+      }
+    }
+  }
+  if (trimmedCurrent && !isShortControlFollowup(trimmedCurrent) && userTexts.at(-1) !== trimmedCurrent) {
+    if (SAFETY_BOUNDARY_RE.test(trimmedCurrent)) {
+      boundaryEntries.push({ idx: tailIdx++, text: trimmedCurrent })
     } else {
-      regularEntries.push({ idx: i, text })
+      regularEntries.push({ idx: tailIdx++, text: trimmedCurrent })
     }
   }
 

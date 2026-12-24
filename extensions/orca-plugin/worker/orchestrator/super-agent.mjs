@@ -12,6 +12,11 @@ import {
   readDshRuntimeModel
 } from '../runtime/index.mjs'
 import {
+  DEFAULT_MAX_PEER_REVIEW_ROUNDS,
+  clampPeerReviewRounds,
+  recordPeerReviewRound
+} from './peer-review-loop.mjs'
+import {
   CODEXBAR_SNAPSHOT_PATH,
   DEFAULT_ROUTING_POLICY,
   MISSIONS_STORE_PATH,
@@ -1212,12 +1217,36 @@ export function createSuperAgentManager({
                 mission.reviewVerdict = task.reviewVerdict
                 const policy = loadRoutingPolicy(policyPath)
                 const shouldAutoIterate = Boolean(mission.autoIterate || policy.autoFixOnReviewReject)
-                const maxRounds = mission.autoIterate
-                  ? Math.max(2, Number(policy.maxAutoRemediateRounds || 1))
-                  : Number(policy.maxAutoRemediateRounds || 0)
+                const configuredMax = clampPeerReviewRounds(
+                  policy.maxAutoRemediateRounds,
+                  DEFAULT_MAX_PEER_REVIEW_ROUNDS
+                )
+                const maxRounds = mission.autoIterate ? Math.max(2, configuredMax) : configuredMax
+                const prevPeerState = mission.peerReviewState || {
+                  round: Number(mission.remediateRounds || 0),
+                  maxRounds,
+                  history: [],
+                  status: 'reviewing'
+                }
+                const { state: nextPeerState, convergence } = recordPeerReviewRound(
+                  { ...prevPeerState, maxRounds },
+                  {
+                    reviewerAgent: task.agentId || '',
+                    reviewerVendor: task.vendor || '',
+                    text: task.lastMessage || '',
+                    verdict:
+                      task.reviewVerdict === 'changes_requested'
+                        ? 'REQUEST_CHANGES'
+                        : task.reviewVerdict === 'approved'
+                          ? 'APPROVE'
+                          : null
+                  }
+                )
+                mission.peerReviewState = nextPeerState
                 if (
                   task.reviewVerdict === 'changes_requested' &&
                   shouldAutoIterate &&
+                  convergence.status === 'needs_remediation' &&
                   Number(mission.remediateRounds || 0) < maxRounds
                 ) {
                   queueRemediationRound(mission, task, { auto: true })

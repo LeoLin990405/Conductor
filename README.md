@@ -10,7 +10,7 @@ Coordinate parallel coding agents across isolated git worktrees, route tasks wit
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.12.0"><img src="https://img.shields.io/badge/release-v12.12.0-2563EB?style=flat-square" alt="Release v12.12.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v13.0.0"><img src="https://img.shields.io/badge/release-v13.0.0-2563EB?style=flat-square" alt="Release v13.0.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 Orca Plugins"></a>
   <a href="#3-verification-engineering-and-anti-entropy"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -152,7 +152,8 @@ Cross-domain imports must pass through each domain's `index.mjs` barrel, and all
 - **Structured Pure Dispatcher with Native Tool Calling & Anti-Ghost-Dispatch Cure**: Replaces fragile shell-string assembly with typed actions (`dispatch_worker`, `dispatch_batch`, `dispatch_pipeline`, `dispatch_fleet`, in-process `board` and `memory`, `ask`, `reply`), supported by native OpenAI Function Calling (`SUPERVISOR_OPENAI_TOOLS` with automatic `400/422` fallback), deterministic host-rendered async dispatch receipts, and an Anti-Ghost-Dispatch safety gate.
 - **L1 × L2 Parallel Fan-Out & Multi-Wave Queues**: Dispatch up to 8 fine-grained parallel L1 workers in a single batch with a bounded `M × N ≤ 18` L2 sub-agent budget and per-role watchdog ceilings (`research/review: 1800s`, `architect: 2400s`, `implement/debug: 5400s`); chain 1–6 waves (`plan → implement → cross-vendor review → fix → merge`) automatically via `dispatch_pipeline` and `wakeupPolicy: "each" | "barrier"`.
 - **Per-Worker Capability Grants**: Assign specific `skills` and allowlisted `mcps` per worker with fail-closed static scanning and ephemeral `0700`/`0600` configs; isolate headless `claude -p` workers with `--strict-mcp-config` by default.
-- **Pre-Send Prompt Refiner, Autopilot & Live Telemetry**: Refine ambiguous requests with an emergent local profile (`~/.conductor/personal-profile.json`), confirm once at entry to enable mid-run Autopilot (gating only genuinely destructive actions), monitor 2s live worker logs/traces/diffs, and receive one consolidated delivery ledger at completion.
+- **Autonomous Multi-Round Peer Review & Zero-Confirm Delivery**: Loops `implement → cross-vendor review → fix → re-review` up to 3 rounds (configurable `0..5`, rotating reviewer vendors, with a stagnation circuit breaker) until `P0=0 && P1=0`, reserving human interruption strictly for missing external credentials or truly destructive commands (`git push --force`, `rm -rf`).
+- **Dual-Gate Peer-Reviewed `memfw` Auto-Commit**: Clean `memfw` memory proposals pass deterministic evidence/dedup checks + independent Gate 4 review and auto-commit with a 1-click Undo receipt; tainted items are strictly blocked (`DET-13`), and `skill`/`harness` mutations remain human-confirmed.
 
 ### 2. Unified Decision Plane, Model Radar & Warm-Start FuguNano
 - **Single Dispatch Kernel (`decideDispatch`)**: Evaluates human-locked FuguNano `trusted` rules (strict hard priority with non-blocking warnings if a verified capability card flags `avoidRoles`), automatic `avoidRoles` rerouting for unpinned dispatches, Jev 4D cost-to-outcome `model@effort` utility (`economy` / `balanced` / `quality`), pre-softmax cooldown masking, session-sticky locking, and live ECE temperature scaling (`calibrationTemperatures`).
@@ -268,7 +269,7 @@ Conductor/
 │   └── shared-ui/                # Shared UI primitives synced across plugins
 ├── scripts/                      # Panel bundlers, parity checks, CodexBar snapshot script
 ├── DESIGN.md                     # Architecture & design notes
-├── CHANGELOG.md                  # Full release history (v6.0.0 → v12.12.0)
+├── CHANGELOG.md                  # Full release history (v6.0.0 → v13.0.0)
 └── package.json
 ```
 
@@ -288,5 +289,5 @@ npm run validate:all                       # Validate all 3 Orca plugin manifest
 
 ## Changelog & License
 
-- **Changelog**: Full version-by-version release history (`v6.0.0` → `v12.12.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
+- **Changelog**: Full version-by-version release history (`v6.0.0` → `v13.0.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
 - **License**: [MIT License](LICENSE) · Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

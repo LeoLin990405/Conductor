@@ -750,7 +750,7 @@ export async function executeInProcessDispatcherOp(
       }
       const raw = fs.readFileSync(resolved.absPath, 'utf8')
       const offset = Math.max(0, Math.floor(Number(act.offset) || 0))
-      const limit = Math.max(1, Math.min(32000, Math.floor(Number(act.limit) || 4000)))
+      const limit = Math.max(1, Math.min(32000, Math.floor(Number(act.limit) || 16000)))
       const slice = raw.slice(offset, offset + limit)
       const hasMore = offset + slice.length < raw.length
       const suffix = hasMore ? `\n\n...[truncated; nextOffset=${offset + slice.length}, totalChars=${raw.length}]` : ''

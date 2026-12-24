@@ -8,6 +8,7 @@
  * - `./skill-hub.mjs`       (On-demand Cold Skill Hub powered by `memfw notes` FTS5+jieba+hybrid engine)
  * - `./harness-profile.mjs`    (Per-domain Harness Profiles, `.conductor/harness.json` HCP & Delayed Memory Gate Policy)
  * - `./memory-proposal.mjs`    (Real-time in-chat memfw write confirmation proposals & pre-checks)
+ * - `./memory-peer-review.mjs` (Autonomous dual-gate peer review for zero-confirm clean memfw commits)
  * - `./session-blackboard.mjs` (Cross-worktree shared session blackboard with commit staleness & L2/L1/L0 briefs)
  * - `./aoci-adapter.mjs`       (Optional read-only AOCI-CODE FRAS + CodeGraph capability adapter)
  * - `./prompt-refiner.mjs`        (AlphaCN-aligned pre-send prompt refiner & emergent personal engineering profile)
@@ -22,6 +23,7 @@ export * from './okf-engine.mjs'
 export * from './skill-hub.mjs'
 export * from './harness-profile.mjs'
 export * from './memory-proposal.mjs'
+export * from './memory-peer-review.mjs'
 export * from './session-blackboard.mjs'
 export * from './aoci-adapter.mjs'
 export * from './prompt-refiner.mjs'

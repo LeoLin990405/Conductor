@@ -46,6 +46,7 @@ import {
   normalizeMemfwCliType,
   normalizeMemfwPrivacy
 } from './memfw-format.mjs'
+import { peerReviewMemoryProposalBundle } from './memory-peer-review.mjs'
 
 export const PROPOSAL_ALLOWED_TYPES = new Set(['decision', 'pitfall', 'preference', 'fact', 'open-question'])
 export const PROPOSAL_ALLOWED_PRIVACY = CANONICAL_MEMFW_PRIVACY_SET
@@ -1207,6 +1208,166 @@ export function createMemoryProposalHandlers({
           type: sanitized.type || 'security.memory_tainted',
           payload: sanitized
         })
+      }
+
+      // v13.0 Autonomous Dual-Gate Memory Peer Review:
+      // When enabled (`autonomousDelivery !== false && memoryAutoCommitMode === 'peer_reviewed'`),
+      // clean `memfw` proposals that pass deterministic quality/evidence + independent Gate 4 review
+      // are auto-committed with full receipts & 1-click undo; tainted items are strictly blocked,
+      // and `skill` / `harness` proposals remain deferred for explicit human confirmation.
+      const shouldPeerAutoCommit =
+        policy?.autonomousDelivery !== false &&
+        String(policy?.memoryAutoCommitMode || '').trim().toLowerCase() === 'peer_reviewed'
+
+      if (shouldPeerAutoCommit) {
+        const delegations = Array.isArray(assistantMsg?.delegations) ? assistantMsg.delegations : []
+        const turnEvidence = {
+          workerCalls: delegations.filter((d) => d?.role === 'worker' || d?.role === 'fleet').length,
+          changedFileCount: delegations.reduce(
+            (acc, d) => acc + (Array.isArray(d?.changedFiles) ? d.changedFiles.length : Number(d?.changedFileCount || 0)),
+            0
+          ),
+          verifiedPass: delegations.some((d) => d?.status === 'done' && Number(d?.exitCode ?? 0) === 0),
+          reviewApproved: /\bAPPROVE(?:_WITH_NITS)?\b|复核通过|审查通过/i.test(effectiveReplyText),
+          hasCommitHash: /\b[0-9a-f]{7,40}\b/.test(effectiveReplyText)
+        }
+        const reviewRes = await peerReviewMemoryProposalBundle({
+          bundle,
+          turnEvidence,
+          memoryGateEvaluator: evaluateMemoryGate,
+          policy,
+          fetchImpl
+        })
+        for (const ev of reviewRes.securityAuditEvents || []) {
+          const sanitized = sanitizeSecurityAuditEvent(ev)
+          if (!sanitized) continue
+          recordThreadEvent(thread.id, {
+            turnId: assistantMsg.id,
+            worktreePath: worktreeInfo?.path || null,
+            worktreeName: worktreeInfo?.displayName || '',
+            type: sanitized.type || 'security.memory_tainted',
+            payload: sanitized
+          })
+        }
+        recordThreadEvent(thread.id, {
+          turnId: assistantMsg.id,
+          worktreePath: worktreeInfo?.path || null,
+          worktreeName: worktreeInfo?.displayName || '',
+          type: 'memory.proposal_peer_reviewed',
+          payload: {
+            proposalId: bundle.id,
+            approvedCount: reviewRes.summary.approvedCount,
+            rejectedCount: reviewRes.summary.rejectedCount,
+            deferredCount: reviewRes.summary.deferredCount,
+            taintedBlockedCount: reviewRes.summary.taintedBlockedCount
+          }
+        })
+
+        let commitRes = null
+        if (reviewRes.approvedItems.length > 0) {
+          const defaultDomain = deriveProjectDomainKey({
+            worktreeName: worktreeInfo?.displayName || thread?.worktreeName || '',
+            worktreePath: worktreeInfo?.path || thread?.worktreePath || ''
+          })
+          commitRes = await commitMemoryProposal({
+            proposal: bundle,
+            selectedItems: reviewRes.approvedItems,
+            bridge,
+            vaultRoot: memfwVaultRoot,
+            hubDir: skillHubDir,
+            profilesDir: harnessProfilesDir,
+            defaultDomain,
+            autoCommit: true
+          })
+          for (const ev of commitRes.securityAuditEvents || []) {
+            const sanitized = sanitizeSecurityAuditEvent(ev)
+            if (!sanitized) continue
+            recordThreadEvent(thread.id, {
+              turnId: assistantMsg.id,
+              worktreePath: worktreeInfo?.path || null,
+              worktreeName: worktreeInfo?.displayName || '',
+              type: sanitized.type || 'security.memory_tainted',
+              payload: sanitized
+            })
+          }
+          if (commitRes.writtenCount > 0) {
+            invalidateMemfwHealth?.()
+          }
+        }
+
+        const now = Date.now()
+        const results = Array.isArray(commitRes?.results) ? commitRes.results : []
+        const resultById = new Map(results.map((r) => [r.itemId, r]))
+        const deferredIdSet = new Set(reviewRes.deferredItems.map((it) => it.id))
+        const updatedItems = bundle.items.map((it) => {
+          const row = resultById.get(it.id)
+          if (row?.ok) {
+            return {
+              ...it,
+              committed: true,
+              committedMemoryId: row.id || null,
+              committedAt: row.savedAt || now,
+              selected: false
+            }
+          }
+          if (deferredIdSet.has(it.id)) {
+            return { ...it, selected: true, requiresUserConfirm: true }
+          }
+          return { ...it, selected: false }
+        })
+
+        const committedOk = results.filter((r) => r.ok && !r.undoneAt)
+        const hasDeferred = reviewRes.deferredItems.length > 0
+        const nextStatus = hasDeferred
+          ? 'pending'
+          : committedOk.length > 0
+            ? 'committed'
+            : 'dismissed'
+
+        assistantMsg.memoryProposal = {
+          ...bundle,
+          status: nextStatus,
+          resolvedAt: nextStatus === 'pending' ? null : now,
+          autoCommitted: committedOk.length > 0,
+          peerReview: {
+            approvedCount: reviewRes.summary.approvedCount,
+            rejectedCount: reviewRes.summary.rejectedCount,
+            deferredCount: reviewRes.summary.deferredCount,
+            taintedBlockedCount: reviewRes.summary.taintedBlockedCount,
+            reviewedAt: reviewRes.summary.reviewedAt
+          },
+          items: updatedItems,
+          results
+        }
+        if (committedOk.length > 0) {
+          const firstOk = committedOk[0]
+          assistantMsg.savedToMemfw = {
+            id: firstOk.id || null,
+            title: firstOk.title,
+            type: firstOk.type || 'decision',
+            privacy: firstOk.privacy || null,
+            supersededMemoryId: firstOk.supersededMemoryId || null,
+            count: committedOk.length,
+            autoCommitted: true,
+            savedAt: now
+          }
+          recordThreadEvent(thread.id, {
+            turnId: assistantMsg.id,
+            worktreePath: worktreeInfo?.path || null,
+            worktreeName: worktreeInfo?.displayName || '',
+            type: 'memory.proposal_committed',
+            payload: {
+              proposalId: bundle.id,
+              writtenCount: committedOk.length,
+              supersededCount: commitRes?.supersededCount || 0,
+              failedCount: commitRes?.failedCount || 0,
+              autoCommitted: true,
+              partialCommit: hasDeferred,
+              blockedTaintedCount: reviewRes.summary.taintedBlockedCount
+            }
+          })
+        }
+        return assistantMsg.memoryProposal
       }
       return bundle
     } catch {

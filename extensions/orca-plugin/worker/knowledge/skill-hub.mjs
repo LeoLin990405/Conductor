@@ -991,7 +991,9 @@ const STRONG_UI_DOMAIN_SIGNAL_RE =
 const AMBIGUOUS_DESIGN_OR_COMPONENT_RE = /\b(?:component|components|design|designed|designing)\b|(?:组件|设计)/i
 
 const BACKEND_CLI_INFRA_SIGNAL_RE =
-  /(?:后端|命令行|终端|守护进程|数据库|迁移|脚本|单测|单元测试|集成测试|进程|看门狗|调度器|协议|路由|索引|归档|部署|容器|集群|机队|温控|内核|系统架构|模块化|重构后端|纯调度)|\b(?:backend|back[- ]?end|cli|daemon|server|api|rpc|grpc|sql|sqlite|postgres|postgresql|mysql|redis|docker|kubernetes|k8s|systemd|launchd|cron|ssh|tailscale|pytest|unittest|worktree|watchdog|dispatcher|orchestrator|protocol|schema|migration|wal|stdout|stderr|syscall|applesmc|kernel|infra|infrastructure|devops|ci\/cd|bash|shell)\b/i
+  /(?:后端|命令行|终端|守护进程|数据库|迁移|脚本|单测|单元测试|集成测试|进程|看门狗|调度器|协议|路由|索引|归档|部署|容器|集群|机队|温控|内核|系统架构|模块化|重构后端|纯调度|检索|管道|召回|知识库|记忆|架构|存储|同步|缓存|异步|唤醒)|\b(?:backend|back[- ]?end|cli|daemon|server|api|rpc|grpc|sql|sqlite|postgres|postgresql|mysql|redis|docker|kubernetes|k8s|systemd|launchd|cron|ssh|tailscale|pytest|unittest|worktree|watchdog|dispatcher|orchestrator|protocol|schema|migration|wal|stdout|stderr|syscall|applesmc|kernel|infra|infrastructure|devops|ci\/cd|bash|shell|pipeline|retrieval|recall|memory|storage|cache|graph|wiki|rag|embedding|bm25|vector)\b/i
+
+const ASYNC_WAKEUP_PREFIX_RE = /^\[(?:异步完成唤醒|ASYNC_JOB_EVENT)/i
 
 const FRONTEND_UI_SKILL_RE =
   /(?:emilkowalski|stylekit|frontend|animation|ui[-_ ]?polish|apple[-_ ]?design|design[-_ ]?eng|break[-_ ]?ui|layout[-_ ]?shift|gestures|motion|css|tailwind|popover|modal)/i
@@ -1000,6 +1002,7 @@ function hasExplicitUiDomainSignal(text) {
   const s = String(text || '').trim()
   if (!s) return false
   if (STRONG_UI_DOMAIN_SIGNAL_RE.test(s)) return true
+  if (ASYNC_WAKEUP_PREFIX_RE.test(s)) return false
   if (AMBIGUOUS_DESIGN_OR_COMPONENT_RE.test(s) && !BACKEND_CLI_INFRA_SIGNAL_RE.test(s)) return true
   return false
 }

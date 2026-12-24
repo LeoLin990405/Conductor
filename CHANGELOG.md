@@ -2,6 +2,25 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.0.0] — 2026-12-24
+
+### Added
+- **Autonomous Multi-Round Cross-Vendor Peer-Review Loop (`worker/orchestrator/peer-review-loop.mjs`, `roster-quota.mjs`, `super-agent.mjs`, `freehand-protocol.mjs`, `wakeup-supervision.mjs`)**:
+  - Enabled end-to-end autonomous delivery (`autonomousDelivery: true`, `confirmBeforeDispatch: 'off'`, `autoFixOnReviewReject: true`, `maxAutoRemediateRounds: 3`, configurable `0..5`) so the Super-Agent loops `implement → cross-vendor review → fix → re-review` with automatic reviewer vendor rotation (`pickNextCrossVendorReviewer`) until `P0=0 && P1=0`, reserving `ask` strictly for missing external credentials or truly destructive operations.
+  - Added `parseReviewIssueCounts`, `recordPeerReviewRound`, and `evaluatePeerReviewConvergence` with a stagnation circuit breaker (halts and reports round-by-round divergence if `P0+P1` fails to decrease across consecutive rounds or reaches the remediation cap).
+- **Autonomous Dual-Gate `memfw` Memory Peer Review (`worker/knowledge/memory-peer-review.mjs`, `memory-proposal.mjs`, `chat-store.mjs`, `editor/src/components/MemoryProposalCard.tsx`)**:
+  - Clean `memfw` memory proposals now pass a 2-pass peer review (Pass 1: deterministic noise/duplicate/evidence filter; Pass 2: independent Gate 4 `evaluateMemoryGate` cross-model review with strict deterministic-evidence fallback) and auto-commit cleanly with an `自动互审入库` receipt and 1-click Undo (`memoryAutoCommitMode: 'peer_reviewed'`).
+  - Strictly preserves security boundaries: tainted items are hard-blocked (`blocked: true, autoCommitted: false`, 0 `DET-13` bypasses), and `skill` / `.conductor/harness.json` mutations always defer to explicit human confirmation.
+
+### Fixed
+- **Claude Native Default Alignment (Option A)** (`worker/runtime/cli-command-builders.mjs`, `worker/decision/budget-router.mjs`, `worker/decision/decision-backend.mjs`):
+  - Removed hardcoded forced downgrades to `sonnet` for `claude` on routine `implement` / `debug` / `review` / `research` tasks; Claude now follows its native CLI default (`claude-opus-5-5` → future `5.6` / `6.x`) on `balanced` / `quality` presets and only downgrades to `sonnet` when explicitly running in `economy` budget mode or explicitly requested.
+- **Stale Historical Read-Only Constraint Clearing** (`worker/orchestrator/wakeup-supervision.mjs`, `dispatch-planner.mjs`, `editor/src/components/chat/dispatch-approval-view.mjs`):
+  - Explicit UI build approval (`dispatchApproval.decision === 'approved'` on a mutating/build dispatch) now supersedes earlier historical read-only restrictions in long multi-day threads (and records a chronological reversal marker for Gate 1 `resolveGuardUserConstraint`), eliminating perpetual false confirmation popups while still re-activating fail-closed on any later read-only prohibition.
+  - Updated `dispatch-approval-view.mjs` so genuine read-only confirmations display `只读约束确认` instead of misleadingly blaming SystemOne.
+- **Skill Hub Off-Domain Wakeup Guard & 16KB Artifact Reads** (`worker/knowledge/skill-hub.mjs`, `worker/orchestrator/dispatcher-ops.mjs`):
+  - Prevented backend retrieval/memory async wakeups (`[异步完成唤醒] ...设计`) from triggering off-domain frontend UI skill recalls (`DET-07`), and raised `board read_artifact` default chunk limit from `4000` → `16000` chars (cutting 21KB design doc reads from 5 round-trips to 1–2).
+
 ## [12.12.0] — 2026-12-24
 
 ### Added & Fixed

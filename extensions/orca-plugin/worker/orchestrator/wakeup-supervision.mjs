@@ -279,13 +279,24 @@ const PROHIBITION_CLAUSE_RE = new RegExp(
  */
 export function hasActiveReadOnlyUserConstraint(thread) {
   const msgs = Array.isArray(thread?.messages) ? thread.messages : []
-  const userTexts = msgs
-    .filter((m) => m?.role === 'user' && String(m.content || '').trim())
-    .map((m) => String(m.content || '').trim())
-  if (userTexts.length === 0) return false
+  if (msgs.length === 0) return false
 
   let readOnlyActive = false
-  for (const text of userTexts) {
+  for (const m of msgs) {
+    // An explicit UI approval click ("确认派发") authorizing a mutating/build worker
+    // supersedes earlier historical read-only restrictions in the same thread.
+    if (
+      m?.role === 'assistant' &&
+      m.dispatchApproval?.decision === 'approved' &&
+      (m.dispatchApproval.readOnlyTriggered === true || hasMutatingWorkerSpec(m.dispatchApproval.items || []))
+    ) {
+      readOnlyActive = false
+      continue
+    }
+    if (m?.role !== 'user') continue
+    const text = String(m.content || '').trim()
+    if (!text) continue
+
     const wholeMessage = text.replace(/\s*\r?\n\s*/g, ' ').trim()
     if (
       !/[?？]/.test(wholeMessage) &&
@@ -412,7 +423,7 @@ export function buildEndOfRunManifestBlock(thread, { completedJob = null } = {})
     `[End-of-Run Full Manifest — ALL background jobs finished (${workers.length} total: ${doneCount} done, ${failedCount} failed, sumElapsed=${totalElapsedSec}s)]`,
     ...rows,
     `All Changed Files (${uniqueFiles.length}): ${uniqueFiles.length > 0 ? uniqueFiles.slice(0, 40).join(', ') : 'none'}`,
-    'Wave Settlement & Delivery Instruction: All currently active workers have settled. FIRST check whether the user goal still requires a follow-up wave (e.g. research/architect -> implement, implement -> cross-vendor review, review REQUEST_CHANGES/P0/P1 -> fix & re-review, parallel branches -> merge & verify). If a next wave is needed, DO NOT stop on `reply` — immediately dispatch the next wave via {"action":"dispatch_batch","wakeupPolicy":"barrier",...} or {"action":"dispatch_worker",...}. ONLY when all planned phases & verification gates for the user goal are genuinely complete (or blocked on a high-risk/ambiguous decision requiring {"action":"ask",...}), output ONE complete, structured Chinese Markdown delivery ledger via {"action":"reply","content":"...","memoryProposals":[...]} covering: (1) 子任务完成矩阵（切片/厂商模型/耗时/状态/分支与合入结果）, (2) 改动文件全清单与核心变更摘要, (3) 验证与门禁结果（命令/退出码/通过与未覆盖项）, (4) 遗留风险与待拍板高危项, (5) 如有高价值跨会话经验，必须放到 JSON 顶层字段 "memoryProposals": [{"title":"简短标题","body":"完整事实或坑点","type":"pitfall|decision|preference|fact","tags":["repo"]}] 中，才能在界面弹出实时 memfw 选择确认卡供用户勾选入库（不要只写在 Markdown 正文里）。'
+    'Wave Settlement & Delivery Instruction: All currently active workers have settled. FIRST check whether the user goal still requires a follow-up wave (e.g. research/architect -> implement, implement -> cross-vendor review, review REQUEST_CHANGES/P0/P1 -> fix & cross-vendor re-review up to 3 rounds until P0=0 && P1=0, parallel branches -> merge & verify). If a next wave is needed, DO NOT stop on `reply` and DO NOT pause with `ask` — immediately dispatch the next wave via {"action":"dispatch_batch","wakeupPolicy":"each"|"barrier",...} or {"action":"dispatch_worker",...}. ONLY when all planned phases, multi-round peer reviews (P0=0 && P1=0), and verification gates are genuinely complete (or a multi-round stagnation/destructive-command/missing-credential hard stop is hit), output ONE complete, structured Chinese Markdown delivery ledger via {"action":"reply","content":"...","memoryProposals":[...]} covering: (1) 子任务完成矩阵（切片/厂商模型/耗时/状态/分支与合入结果）, (2) 多轮跨厂商互审记录（轮次/审查厂商/P0-P1清零情况）, (3) 改动文件全清单与核心变更摘要, (4) 验证与门禁结果（命令/退出码/通过与未覆盖项）, (5) 如有经过本轮实证的高价值跨会话经验，放到 JSON 顶层字段 "memoryProposals": [{"title":"简短标题","body":"完整事实或坑点","evidence":"文件/测试/提交证据","type":"pitfall|decision|preference|fact","tags":["repo"]}] 中，系统将自动双门禁互审并写入 memfw（无需人工确认，支持一键撤销）。'
   ].join('\n')
 }
 

@@ -9,8 +9,13 @@ export function resolveDispatchApprovalPresentation(approval = {}) {
     approval?.resolvedAt || approval?.decision || (approval?.status && approval.status !== 'pending')
   )
   const guardTriggered = Boolean(approval?.guardTriggered)
+  const readOnlyTriggered = Boolean(approval?.readOnlyTriggered)
   const destructiveTriggered = Boolean(approval?.destructiveTriggered)
   const destructiveReason = String(approval?.destructiveReason || '').trim()
+  const hasRealGuardBlock = (Array.isArray(approval?.items) ? approval.items : []).some((it) =>
+    Boolean(it?.guardVerdict?.shouldBlock)
+  )
+  const readOnlyOnly = readOnlyTriggered && !hasRealGuardBlock && !destructiveTriggered
 
   let pillTone = 'tone-warn'
   let pillText = '派前配队确认'
@@ -22,6 +27,9 @@ export function resolveDispatchApprovalPresentation(approval = {}) {
   } else if (guardTriggered && destructiveTriggered) {
     pillTone = 'tone-danger'
     pillText = '执行防护拦停 · 高危命令二次确认'
+  } else if (readOnlyOnly) {
+    pillTone = 'tone-warn'
+    pillText = '只读约束确认'
   } else if (guardTriggered) {
     pillTone = 'tone-danger'
     pillText = '执行防护拦停 · 需人工确认'
@@ -34,6 +42,8 @@ export function resolveDispatchApprovalPresentation(approval = {}) {
     subtitle = `SystemOne 执行防护检测到约束冲突；同时${
       destructiveReason || '检测到潜在高危命令（强推 / 删除）'
     }，请复核后再放行`
+  } else if (readOnlyOnly) {
+    subtitle = '本对话此前设定过只读约束；确认派发后将自动解除该只读约束，后续同对话改码不再重复弹窗'
   } else if (guardTriggered) {
     subtitle = 'SystemOne 执行防护检测到潜在约束冲突或不确定风险，请复核后再放行'
   } else if (destructiveTriggered) {

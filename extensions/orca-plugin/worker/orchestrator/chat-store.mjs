@@ -240,6 +240,18 @@ function slimMemoryProposalForTransport(mp) {
     resolvedAt: mp.resolvedAt || null,
     vaultRoot: mp.vaultRoot || null,
     ...(mp.hasTaintedItems ? { hasTaintedItems: true } : {}),
+    ...(mp.autoCommitted ? { autoCommitted: true } : {}),
+    ...(mp.peerReview && typeof mp.peerReview === 'object'
+      ? {
+          peerReview: {
+            approvedCount: Number(mp.peerReview.approvedCount || 0),
+            rejectedCount: Number(mp.peerReview.rejectedCount || 0),
+            deferredCount: Number(mp.peerReview.deferredCount || 0),
+            taintedBlockedCount: Number(mp.peerReview.taintedBlockedCount || 0),
+            reviewedAt: mp.peerReview.reviewedAt || null
+          }
+        }
+      : {}),
     ...(mp.partialCommit ? { partialCommit: true } : {}),
     ...(mp.requiresSecondConfirm ? { requiresSecondConfirm: true } : {}),
     ...(Array.isArray(mp.blockedTaintedIds) && mp.blockedTaintedIds.length > 0

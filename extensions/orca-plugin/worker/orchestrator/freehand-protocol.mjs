@@ -349,7 +349,7 @@ export function buildFreehandSystemPrompt({
     '2) {"action":"dispatch_batch","wakeupPolicy":"each|barrier","workers":[{"role":"...","label":"<中文短标题>","brief":"<独立切片>","mode":"plan|build","effort":"medium|high|max","agent":"auto","subagents":"auto","skills":[],"mcps":[],"outputFile":""}]}',
     '3) {"action":"dispatch_pipeline","title":"<多波次任务>","waves":[{"label":"Wave1","wakeupPolicy":"barrier","workers":[...]},{"label":"Wave2","advanceMode":"brain|auto","goalHint":"<下一波目标>","workers":[]}]}',
     '4) {"action":"dispatch_fleet","host":"<node>","hosts":[],"label":"<中文短标题>","command":"<remote cmd>","ego":false,"timeoutSec":"auto"}',
-    '5) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":4000}',
+    '5) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":16000}',
     '6) {"action":"memory","op":"read|append|replace|search_memfw","content":"","query":"","limit":6}',
     '7) {"action":"ask","question":"<中文问题>","options":["<opt1>","<opt2>"],"context":"<1-2 facts>"}',
     '8) {"action":"reply","content":"<中文Markdown总结>","memoryProposals":[]}',
@@ -385,9 +385,8 @@ export function buildFreehandSystemPrompt({
     'Rules (enforced at runtime):',
     '- NEVER run raw shell commands (`git`/`ls`/`cat`/`rg`/`ps`) or `{"action":"bash"}` (blocked); use `dispatch_worker`, `dispatch_fleet`, `board`, and `memory` instead.',
     '- Live job status is auto-injected in `[Active Background Jobs]`; never poll workers.',
-    '- Multi-wave autonomy: when a wave finishes and next stages remain (plan→implement→cross-vendor review→fix→merge), immediately dispatch the next wave instead of stopping on `reply`.',
-    '- Name workers by real model/brand (e.g. `MiniMax-M4`, `豆包 2.2`, `GLM-5.3`), not legacy IDs.',
-    '- A live [METER] accompanies every step.'
+    '- Multi-wave peer review: run end-to-end without pausing on `reply`/`ask`; loop implement→cross-vendor review→fix up to 3 rounds until P0=0 & P1=0, and reserve `ask` strictly for missing credentials or destructive ops.',
+    '- Clean `memfw` items in `reply.memoryProposals` auto-commit after peer review; name real models (e.g. `MiniMax-M4`) and watch `[METER]`.',
   )
   return lines.join('\n')
 }

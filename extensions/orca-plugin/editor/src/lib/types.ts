@@ -203,6 +203,14 @@ export interface MemoryProposalPayload {
   resolvedAt?: number | null
   vaultRoot?: string | null
   hasTaintedItems?: boolean
+  autoCommitted?: boolean
+  peerReview?: {
+    approvedCount: number
+    rejectedCount: number
+    deferredCount: number
+    taintedBlockedCount: number
+    reviewedAt?: number | null
+  }
   partialCommit?: boolean
   requiresSecondConfirm?: boolean
   blockedTaintedIds?: string[]

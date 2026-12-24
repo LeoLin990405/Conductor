@@ -268,14 +268,23 @@ export function sanitizeCalibrationTemperatures(raw) {
   return { ...out }
 }
 
+const VALID_MEMORY_AUTO_COMMIT_MODES = new Set(['peer_reviewed', 'manual'])
+
+function sanitizeMemoryAutoCommitMode(raw, fallback = 'peer_reviewed') {
+  const s = String(raw || '').trim().toLowerCase()
+  return VALID_MEMORY_AUTO_COMMIT_MODES.has(s) ? s : fallback
+}
+
 export const DEFAULT_ROUTING_POLICY = {
   policySchemaVersion: POLICY_SCHEMA_VERSION,
   autoPaused: false,
+  autonomousDelivery: true,
+  memoryAutoCommitMode: 'peer_reviewed',
   maxConcurrentWorkers: 4,
   maxAutoFailoverRetries: 1,
   maxConsecutiveAutoWakeups: 12,
-  autoFixOnReviewReject: false,
-  maxAutoRemediateRounds: 1,
+  autoFixOnReviewReject: true,
+  maxAutoRemediateRounds: 3,
   isolateParallelWorktrees: true,
   quotaHardStopPct: 95,
   failClosedOnUnknownQuota: false,
@@ -318,6 +327,11 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH, { autoMigrat
       const loaded = {
         policySchemaVersion: shouldMigrateLegacySmart ? POLICY_SCHEMA_VERSION : rawSchemaVersion,
         autoPaused: Boolean(raw?.autoPaused),
+        autonomousDelivery: raw?.autonomousDelivery !== false,
+        memoryAutoCommitMode: sanitizeMemoryAutoCommitMode(
+          raw?.memoryAutoCommitMode,
+          DEFAULT_ROUTING_POLICY.memoryAutoCommitMode
+        ),
         maxConcurrentWorkers: Math.max(1, Math.min(8, Number(raw?.maxConcurrentWorkers) || DEFAULT_ROUTING_POLICY.maxConcurrentWorkers)),
         maxAutoFailoverRetries: Math.max(
           0,
@@ -327,10 +341,13 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH, { autoMigrat
           raw?.maxConsecutiveAutoWakeups,
           DEFAULT_ROUTING_POLICY.maxConsecutiveAutoWakeups
         ),
-        autoFixOnReviewReject: Boolean(raw?.autoFixOnReviewReject),
+        autoFixOnReviewReject:
+          raw?.autoFixOnReviewReject !== undefined
+            ? Boolean(raw.autoFixOnReviewReject)
+            : DEFAULT_ROUTING_POLICY.autoFixOnReviewReject,
         maxAutoRemediateRounds: Math.max(
           0,
-          Math.min(2, raw?.maxAutoRemediateRounds !== undefined ? Number(raw.maxAutoRemediateRounds) : DEFAULT_ROUTING_POLICY.maxAutoRemediateRounds)
+          Math.min(5, raw?.maxAutoRemediateRounds !== undefined ? Number(raw.maxAutoRemediateRounds) : DEFAULT_ROUTING_POLICY.maxAutoRemediateRounds)
         ),
         isolateParallelWorktrees: raw?.isolateParallelWorktrees !== false,
         quotaHardStopPct: Math.max(50, Math.min(100, Number(raw?.quotaHardStopPct) || DEFAULT_ROUTING_POLICY.quotaHardStopPct)),
@@ -395,6 +412,12 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
   const next = {
     policySchemaVersion: POLICY_SCHEMA_VERSION,
     autoPaused: patch?.autoPaused !== undefined ? Boolean(patch.autoPaused) : current.autoPaused,
+    autonomousDelivery:
+      patch?.autonomousDelivery !== undefined ? Boolean(patch.autonomousDelivery) : current.autonomousDelivery,
+    memoryAutoCommitMode:
+      patch?.memoryAutoCommitMode !== undefined
+        ? sanitizeMemoryAutoCommitMode(patch.memoryAutoCommitMode, current.memoryAutoCommitMode)
+        : current.memoryAutoCommitMode,
     maxConcurrentWorkers:
       patch?.maxConcurrentWorkers !== undefined
         ? Math.max(1, Math.min(8, Number(patch.maxConcurrentWorkers) || current.maxConcurrentWorkers))
@@ -413,7 +436,7 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
         : current.autoFixOnReviewReject,
     maxAutoRemediateRounds:
       patch?.maxAutoRemediateRounds !== undefined
-        ? Math.max(0, Math.min(2, Number(patch.maxAutoRemediateRounds)))
+        ? Math.max(0, Math.min(5, Number(patch.maxAutoRemediateRounds)))
         : current.maxAutoRemediateRounds,
     isolateParallelWorktrees:
       patch?.isolateParallelWorktrees !== undefined

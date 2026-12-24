@@ -10,7 +10,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.12.0"><img src="https://img.shields.io/badge/release-v12.12.0-2563EB?style=flat-square" alt="Release v12.12.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v13.0.0"><img src="https://img.shields.io/badge/release-v13.0.0-2563EB?style=flat-square" alt="Release v13.0.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 个 Orca 插件"></a>
   <a href="#3-独立验证工程与反熵治理"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 四层验证"></a>
@@ -152,7 +152,8 @@ Conductor 包含 **3 个原生 Orca Desktop 插件**，可全部安装或按需�
 - **结构化 Pure Dispatcher + 原生 Function Calling 与三支柱反幽灵派发**：用类型化原语（`dispatch_worker`、`dispatch_batch`、`dispatch_pipeline`、`dispatch_fleet`、进程内零 Shell `board` / `memory`、`ask`、`reply`）替代脆弱 Shell 拼接，结合原生 OpenAI Function Calling（`SUPERVISOR_OPENAI_TOOLS` 及 `400/422` 自动降级）、宿主确定性异步派发回执与 Anti-Ghost-Dispatch 安全门禁，彻底根治“口头宣称已派发但未真正落盘”的幻觉。
 - **L1 × L2 细粒度并行扇出与多波次自动推进**：单次 `dispatch_batch` 最多并行派发 8 个细粒度 L1 Worker，按 `M × N ≤ 18` 预算分配 L2 子代理，并按角色配置看门狗上限（`research/review: 1800s`、`architect: 2400s`、`implement/debug: 5400s`）；通过 `dispatch_pipeline`（1–6 波次）与 `wakeupPolicy: "each" | "barrier"` 自动串联 `plan → implement → 跨厂 review → fix → merge`。
 - **逐 Worker 能力授权与 MCP 隔离**：支持为单个 Worker 按需授予 `skills` 与白名单 `mcps`（全量过静态安全门禁、私有临时配置退出自动清理）；无头 `claude -p` 默认启用 `--strict-mcp-config` 隔离空闲常驻 MCP。
-- **发送前提示词补全、自动推进与实时日志流**：基于本机零预设画像（`~/.conductor/personal-profile.json`）在发送前补全需求；入口确认后全程自动推进（仅拦高危破坏动作），提供 2 秒级实时日志/工具轨迹/一键 Diff，并在全部后台 Worker 落盘后输出完整收官清单。
+- **全自动多轮跨厂商互审与零弹窗交付**：默认开启 `autonomousDelivery` 与 `maxAutoRemediateRounds: 3`（可配 `0..5`），自动串联 `implement → 跨厂商 review → fix → 换厂复审` 直至 `P0=0 && P1=0`（内置停滞熔断防震荡烧额度），仅在缺外部凭据或真正不可逆破坏命令（`git push --force` / `rm -rf`）时拦停。
+- **记忆双门禁自动互审落库**：干净的 `memfw` 记忆经确定性去重实证过滤 + 独立 Gate 4 互审后自动入库，并在终版账本底部展示带「一键撤销」的绿色收据；投毒条目严格硬拦截（`DET-13` 零绕过），`skill` / `harness` 变更仍保持人工确认。
 
 ### 2. 统一决策平面、Model Radar 与三层热启动 FuguNano
 - **单一派发内核（`decideDispatch`）**：融合人工锁定 `trusted` 规则（硬优先；若实测命中弱项角色仅发非阻塞提醒）、未锁定派发自动规避弱项（`avoidRoles`）、Jev 四维成本-效果 `model@effort` 效用路由（`economy` / `balanced` / `quality`）、Softmax 前异常/冷却屏蔽、会话级粘性锁定与热路径 ECE 温度校准（`calibrationTemperatures`）。
@@ -268,7 +269,7 @@ Conductor/
 │   └── shared-ui/                # 跨插件共享 UI 组件
 ├── scripts/                      # 面板构建、共享模块一致性校验、CodexBar 采集脚本
 ├── DESIGN.md                     # 架构与设计文档
-├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v12.12.0）
+├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v13.0.0）
 └── package.json
 ```
 
@@ -288,5 +289,5 @@ npm run validate:all                        # 校验全部 3 个 Orca 插件清�
 
 ## 变更记录与许可证
 
-- **变更记录**：完整版本演进（`v6.0.0` → `v12.12.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
+- **变更记录**：完整版本演进（`v6.0.0` → `v13.0.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
 - **许可证**：[MIT License](LICENSE) · 第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

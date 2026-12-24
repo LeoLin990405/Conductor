@@ -259,6 +259,7 @@ export function scoreWithLocalBandit({
   excludeVendors = [],
   recentVendors = [],
   recentInfraFailures = null,
+  budgetPreset = '',
   now = Date.now(),
   confidenceThreshold = DEFAULT_CONFIDENCE_THRESHOLD
 } = {}) {
@@ -268,6 +269,7 @@ export function scoreWithLocalBandit({
   const scopeSize = String(features?.scopeSize || 'medium').toLowerCase()
   const riskLevel = String(features?.riskLevel || 'medium').toLowerCase()
   const effortHint = String(features?.effort || 'auto').toLowerCase()
+  const effectiveBudgetPreset = String(budgetPreset || features?.budgetPreset || '').trim().toLowerCase()
   const usable = filterUsableRoster(roster, cleanRole, excludeVendors)
 
   if (usable.length === 0) {
@@ -443,9 +445,15 @@ export function scoreWithLocalBandit({
       largeScopeBonus +
       infraCooldownPenalty
 
-    // Cap flagship model tier on low/medium complexity so Claude never defaults to Opus for routine tasks
+    // Only downgrade Claude to sonnet when explicitly running in `economy` budget preset;
+    // otherwise respect Claude CLI's native default (e.g. Opus 5.5+) or explicit rule/stat model.
     let pickedModel = (trustedRule?.agentId === a.id && trustedRule.model) || stat?.model || ''
-    if (a.id === 'claude' && !isHighComplexity && (!pickedModel || /opus|fable/i.test(pickedModel))) {
+    if (
+      a.id === 'claude' &&
+      effectiveBudgetPreset === 'economy' &&
+      !isHighComplexity &&
+      (!pickedModel || /opus|fable/i.test(pickedModel))
+    ) {
       pickedModel = 'sonnet'
     }
 

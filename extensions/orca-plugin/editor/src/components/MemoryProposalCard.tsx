@@ -324,7 +324,7 @@ export function MemoryProposalCard({
           <div className="fd-row-gap">
             <span className="fd-status-pill tone-ok">
               <BookmarkCheck size={11} />
-              <span>已确认沉淀</span>
+              <span>{proposal.autoCommitted ? '自动互审入库' : '已确认沉淀'}</span>
             </span>
             <span className="fd-mem-meta">
               生效 {activeCount} 项

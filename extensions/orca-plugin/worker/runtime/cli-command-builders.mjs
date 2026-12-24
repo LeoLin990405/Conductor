@@ -1030,10 +1030,11 @@ export const ROLE_EXECUTION_DEFAULTS = Object.freeze({
 })
 
 // Verified local CLI tier aliases (only map vendors with guaranteed official aliases).
-// Keep `balanced` on `sonnet` so routine implement/debug tasks do not burn Opus by default;
+// Follow each CLI's native default model for fast/balanced turns (e.g. Claude defaults to Opus 5.5+
+// rather than forcibly downgrading routine implement/debug/review/research tasks to Sonnet);
 // keep `deep` on `opus` (auto-tracks latest Claude Opus 5.5 -> 5.6 -> 6.x) instead of pinning `fable`.
 export const VENDOR_TIER_MODELS = Object.freeze({
-  claude: { fast: 'sonnet', balanced: 'sonnet', deep: 'opus' }
+  claude: { deep: 'opus' }
 })
 
 function readCodexDefaultModel() {

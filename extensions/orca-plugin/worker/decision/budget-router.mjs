@@ -208,7 +208,8 @@ export function buildModelEffortArms({
   recentInfraFailures = null,
   entries = [],
   now = Date.now(),
-  forcedEffort = ''
+  forcedEffort = '',
+  budgetPreset = 'balanced'
 } = {}) {
   const cleanRole = String(role || 'implement').trim().toLowerCase()
   const excludedSet = new Set(
@@ -289,10 +290,15 @@ export function buildModelEffortArms({
         : allowedEfforts
 
     for (const effort of efforts) {
-      // Model tier pairing for multi-tier providers (e.g. claude sonnet for low/medium, opus for high)
+      // Follow native default model for Claude unless explicitly in `economy` budget preset
       let model = String(agent.defaultModel || '').trim()
       if (aid === 'claude') {
-        model = effort === 'high' ? 'opus' : 'sonnet'
+        const isEconomyPreset = String(budgetPreset || '').trim().toLowerCase() === 'economy'
+        if (isEconomyPreset) {
+          model = effort === 'high' ? 'opus' : 'sonnet'
+        } else {
+          model = model || 'opus'
+        }
       }
       arms.push({
         armKey: `${aid}@${effort}`,
@@ -355,7 +361,8 @@ export function routeWithBudgetUtility({
     recentInfraFailures,
     entries,
     now,
-    forcedEffort
+    forcedEffort,
+    budgetPreset: cfg.preset
   })
 
   if (arms.length === 0) {

@@ -284,7 +284,7 @@ test('v4.8 resolveWorkerExecutionProfile & buildHeadlessCommandSpec translate mo
 
   const pRes = resolveWorkerExecutionProfile({ agent: { id: 'claude', orcaAgent: 'claude' }, role: 'research' })
   assert.equal(pRes.mode, 'plan')
-  assert.equal(pRes.model, 'sonnet')
+  assert.equal(pRes.model, null) // follows Claude CLI native default (Opus 5.5+) unless explicit --model or economy preset
 
   const pSaved = resolveWorkerExecutionProfile({
     agent: { id: 'codex', orcaAgent: 'codex' },

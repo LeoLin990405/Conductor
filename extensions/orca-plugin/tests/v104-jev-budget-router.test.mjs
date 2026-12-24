@@ -56,7 +56,7 @@ describe('Conductor v10.4 Jev Cost-to-Outcome Budget Router', () => {
     )
   })
 
-  it('expands valid model@effort arms honoring CLI constraints (zcode has no medium, claude pairs sonnet/opus)', () => {
+  it('expands valid model@effort arms honoring CLI constraints (claude keeps native opus on balanced, pairs sonnet on economy)', () => {
     const { arms, maskedUnhealthyAgents } = buildModelEffortArms({
       roster: MOCK_ROSTER,
       role: 'implement'
@@ -66,8 +66,16 @@ describe('Conductor v10.4 Jev Cost-to-Outcome Budget Router', () => {
     assert.deepEqual(glmArms, ['glm-53@low', 'glm-53@high'])
     const claudeLow = arms.find((a) => a.armKey === 'claude@low')
     const claudeHigh = arms.find((a) => a.armKey === 'claude@high')
-    assert.equal(claudeLow?.model, 'sonnet')
+    assert.equal(claudeLow?.model, 'opus')
     assert.equal(claudeHigh?.model, 'opus')
+
+    const ecoArms = buildModelEffortArms({
+      roster: MOCK_ROSTER,
+      role: 'implement',
+      budgetPreset: 'economy'
+    }).arms
+    assert.equal(ecoArms.find((a) => a.armKey === 'claude@low')?.model, 'sonnet')
+    assert.equal(ecoArms.find((a) => a.armKey === 'claude@high')?.model, 'opus')
   })
 
   it('switches routing frontier purely by 4D utility weights without retraining (economy vs quality)', () => {
