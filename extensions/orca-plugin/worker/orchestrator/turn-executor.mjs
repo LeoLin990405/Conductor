@@ -44,6 +44,7 @@ import {
   readThreadMemoryFile,
   validateDispatcherCommand
 } from './freehand-runtime.mjs'
+import { maybeSuppressAutonomousAsk } from './peer-review-loop.mjs'
 import {
   appendInitialMeterToLoopMessages,
   assembleTurnContext,
@@ -718,6 +719,8 @@ export function createTurnExecutor({
         }
 
         if (parsed?.action === 'ask') {
+          const askPolicy = resolvePolicyForWorktree((superAgent?.getSnapshot?.() || saSnap).policy || {}, worktreeInfo)
+          if (maybeSuppressAutonomousAsk({ parsed, raw, step, maxSteps, thread, assistantMsg, worktreeInfo, policy: askPolicy, turnState, loopMessages, updateMeter, recordThreadEvent, prefixTracker })) continue
           const diffStat = await diffStatReader(worktreeInfo.path)
           if (diffStat) assistantMsg.diffStat = diffStat
           assistantMsg.status = 'awaiting_answer'

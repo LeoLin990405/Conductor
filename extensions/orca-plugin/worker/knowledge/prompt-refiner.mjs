@@ -22,7 +22,7 @@ export const DEFAULT_DEV_DIMENSIONS = Object.freeze([
   Object.freeze({
     id: 'scope_boundaries',
     label: '目标范围与改动边界',
-    detail: '明确涉及模块、只读范围与禁止触碰的文件或域边界',
+    detail: '明确涉及模块、受保护范围与禁止触碰的文件或域边界',
     checked: true,
     source: 'default'
   }),

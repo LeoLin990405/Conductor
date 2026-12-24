@@ -6,6 +6,7 @@ import {
   collectIneligibleCatalogModelKeys,
   decideDispatch,
   getAgentCostProfile,
+  isLocalRepoResearchTask,
   isRosterAgentModelIneligible,
   normalizeBudgetUtilityConfig,
   recordStickySessionRoute,
@@ -423,9 +424,11 @@ export function resolveUnifiedWorkerDispatch({
     spec?.excludeVendor,
     ...(Array.isArray(livePolicy?.disabledVendors) ? livePolicy.disabledVendors : [])
   ])
+  const blockCloudOnly =
+    spec?.role !== 'research' || isLocalRepoResearchTask(spec?.prompt || userText || '')
   const isEligible = (a) => {
     if (!a || !a.available || a.depleted || a.disabledByPolicy) return false
-    if (a.cloudOnly && spec?.role !== 'research') return false
+    if (a.cloudOnly && blockCloudOnly) return false
     if (isAgentInVendorSet(a, excludedSet)) return false
     return true
   }
@@ -1067,7 +1070,8 @@ export async function evaluateBatchDispatchActions({
       excludeVendors,
       recentInfraFailures: activeInfraFailures,
       isParallelFanOut,
-      stickyEnabled: utilityCfg.stickySession !== false
+      stickyEnabled: utilityCfg.stickySession !== false,
+      budgetPreset: utilityCfg.preset
     })
     // P1-3: Invalidate stale sticky route if its pinned model was deprecated/dismissed in model-catalog.json!
     if (
@@ -1484,7 +1488,14 @@ export function resolveSubstantiveTaskGoal(thread) {
   const parts = []
   const title = String(thread?.title || '').trim()
   if (title && title !== '新协作对话') parts.push(`任务标题: ${title}`)
-  if (substantive.length > 0) {
+  if (substantive.length >= 3) {
+    // Long multi-phase thread: anchor supervision on the latest active stage while preserving concise origin context
+    const prevStage = substantive[substantive.length - 2]
+    const latestStage = substantive[substantive.length - 1]
+    parts.push(`当前阶段目标: ${latestStage.slice(0, 320)}`)
+    parts.push(`上一步背景: ${prevStage.slice(0, 200)}`)
+    parts.push(`原始目标: ${substantive[0].slice(0, 160)}`)
+  } else if (substantive.length > 0) {
     parts.push(`原始目标: ${substantive[0].slice(0, 460)}`)
     const latest = substantive.at(-1)
     if (latest && latest !== substantive[0]) {

@@ -10,7 +10,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v13.0.0"><img src="https://img.shields.io/badge/release-v13.0.0-2563EB?style=flat-square" alt="Release v13.0.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v13.2.0"><img src="https://img.shields.io/badge/release-v13.2.0-2563EB?style=flat-square" alt="Release v13.2.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 个 Orca 插件"></a>
   <a href="#3-独立验证工程与反熵治理"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 四层验证"></a>
@@ -186,6 +186,7 @@ Conductor 包含 **3 个原生 Orca Desktop 插件**，可全部安装或按需�
 |---|---|
 | `sa-worker` | 多厂商静默无头 Worker 执行器（Worktree 隔离、故障切换、provenance 溯源与 MCP 隔离） |
 | `sa-verify` | 四层独立验证工程执行器，产出带 `receiptSha256` 的防篡改 JSON 回执 |
+| `sa-pr-merge` | 多方两厂商会审 PR 自动合并门禁（4 层 fail-closed 校验）与 GitHub 仓库映射 PR/Issue 自动接单（`intake --dry-run`） |
 | `sa-models` | Model Radar 模型发现、5 角色热启动评测（`--full` / `--dataset`）与热路径 ECE 校准 |
 | `sa-entropy` | 确定性仓库反熵健康度扫描（`0–100` 分与带证据热点清单） |
 | `sa-events` | 零依赖纯 Node 跨线程 `events.jsonl` 增量索引与检索工具 |
@@ -215,6 +216,10 @@ extensions/orca-plugin/bin/sa-models calibrate --json
 
 # 运行仓库反熵基线扫描
 extensions/orca-plugin/bin/sa-entropy --cwd . --json
+
+# 多方会审 PR 自动合并与 GitHub PR/Issue 自动接单预演
+extensions/orca-plugin/bin/sa-pr-merge intake --dry-run --json
+extensions/orca-plugin/bin/sa-pr-merge merge --repo owner/repo --pr 123 --cwd /path/to/repo --dry-run --json
 ```
 
 ---
@@ -269,7 +274,7 @@ Conductor/
 │   └── shared-ui/                # 跨插件共享 UI 组件
 ├── scripts/                      # 面板构建、共享模块一致性校验、CodexBar 采集脚本
 ├── DESIGN.md                     # 架构与设计文档
-├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v13.0.0）
+├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v13.2.0）
 └── package.json
 ```
 
@@ -289,5 +294,5 @@ npm run validate:all                        # 校验全部 3 个 Orca 插件清�
 
 ## 变更记录与许可证
 
-- **变更记录**：完整版本演进（`v6.0.0` → `v13.0.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
+- **变更记录**：完整版本演进（`v6.0.0` → `v13.2.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
 - **许可证**：[MIT License](LICENSE) · 第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

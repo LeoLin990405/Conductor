@@ -86,13 +86,22 @@ export async function readGitChangedFiles(cwd) {
 }
 
 
+function stripWorkerDiagnosticLines(raw = '') {
+  const str = String(raw || '')
+  if (!/\[sa-worker(?::[a-z_-]+)?\]/.test(str)) return str
+  return str
+    .replace(/^[ \t]*\[sa-worker(?::[a-z_-]+)?\][^\n]*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 export function readBestDiskEvidence(primaryText = '', { outputFilePath = '', digestPath = '', logPath = '' } = {}, maxChars = 8000) {
-  let best = String(primaryText || '')
+  let best = stripWorkerDiagnosticLines(primaryText)
   const candidates = [outputFilePath, digestPath, logPath].filter((fp) => typeof fp === 'string' && fp.trim())
   for (const fp of candidates) {
     try {
       if (!fs.existsSync(fp)) continue
-      const diskOut = fs.readFileSync(fp, 'utf8').trim()
+      const diskOut = stripWorkerDiagnosticLines(fs.readFileSync(fp, 'utf8'))
       if (diskOut.length > best.length) {
         best = diskOut
       }

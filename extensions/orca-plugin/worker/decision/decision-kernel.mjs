@@ -401,6 +401,7 @@ export async function decideDispatch({
     confidenceThreshold: livePolicy.decisionConfidenceThreshold,
     role: cleanRole,
     repo,
+    stepPrompt,
     features,
     roster: trustedRule ? roster : automatedRoster,
     entries: activeEntries,
@@ -419,6 +420,7 @@ export async function decideDispatch({
   const budgetDecision = routeWithBudgetUtility({
     role: cleanRole,
     repo,
+    stepPrompt,
     features,
     stepPrompt,
     roster: trustedRule ? roster : automatedRoster,

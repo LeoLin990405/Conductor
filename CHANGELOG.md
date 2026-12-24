@@ -2,6 +2,26 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.2.0] — 2026-12-24
+
+### Added
+- **Multi-Party Quorum PR Auto-Merge Gate (`worker/orchestrator/pr-quorum-merge.mjs`, `bin/sa-pr-merge`)**:
+  - Enforces 4 fail-closed merge gates before merging any GitHub PR: (1) distinct multi-vendor review quorum (default 2 independent non-implementer vendors with `P0=0 && P1=0` & `APPROVE*`), (2) passing `sa-verify` verification receipt, (3) live `gh pr view` check (`OPEN`, non-Draft, `MERGEABLE`, green CI checks, exact `headRefOid` SHA match), and (4) safe `gh pr merge --squash --delete-branch` with an audit receipt comment (never `--admin` or `--force`).
+- **GitHub Repo-Mapped PR & Issue Intake (`worker/orchestrator/github-intake.mjs`, `scheduler.mjs`)**:
+  - Maps GitHub `owner/repo` directly to local worktrees via `git remote`, polls open PRs and Issues on scheduler ticks under strict `0600` `~/.conductor/github-intake.json` config (`trustedAuthors` / `allowedLabels`), runs `scanSkillContent` anti-injection screening, wraps external bodies in `<UNTRUSTED_GITHUB_INPUT>` fencing, and deduplicates by watermark before auto-dispatching.
+- **Runtime Autonomous Delivery `ask` Guard (`worker/orchestrator/peer-review-loop.mjs`, `turn-executor.mjs`)**:
+  - Intercepts premature `{"action":"ask"}` popups (`attention.ask_suppressed`) while sibling background workers are still in-flight or when the Brain asks about routine branch/PR/merge workflow choices under `autonomousDelivery: true`, with a bounded 2-retry cap and strict passthrough for destructive/force-push/credential blockers.
+
+### Fixed
+- **Prompt Refiner False Read-Only Lock** (`worker/knowledge/prompt-refiner.mjs`, `worker/orchestrator/wakeup-supervision.mjs`):
+  - Replaced `只读范围` with `受保护范围` in `DEFAULT_DEV_DIMENSIONS` and tightened `PROHIBITION_CLAUSE_RE` so scoped terms like `只读范围` no longer falsely lock an entire coding thread into read-only confirmation mode while preserving fail-closed global read-only detection.
+- **Cloud-Only Agent Blocked on Local Repository Research** (`worker/decision/budget-router.mjs`, `decision-backend.mjs`, `decision-kernel.mjs`, `worker/orchestrator/dispatch-planner.mjs`):
+  - Added `isLocalRepoResearchTask` across all routing layers (Jev budget router, local bandit, Nemotron SystemOne candidate filtering, and unified dispatch) so `cloudOnly` agents (`manus-research`) are masked out on local codebase/branch/file research while remaining available for external web research.
+- **ZCode Domestic BigModel Provider Adaptation & Read-Only Effort Tuning** (`worker/runtime/cli-command-builders.mjs`):
+  - Added non-secret `readZcodeConfiguredProvider` + `resolveZcodeModelArg` (`~/.zcode/v2/setting.json` & `provider_config.json`) so ZCode signed into domestic BigModel never receives `--model zai/...` (`Unknown model provider: zai`), and maps read-only `plan` + `medium` effort to `low` to prevent 20+ minute stalls.
+- **Async Wakeup Grounding Evidence Hygiene** (`worker/orchestrator/git-evidence.mjs`):
+  - Stripped trailing `[sa-worker:*]` telemetry lines in `readBestDiskEvidence` before length comparison and excerpt slicing so Gate 3 grounding inspects clean worker reports.
+
 ## [13.0.0] — 2026-12-24
 
 ### Added

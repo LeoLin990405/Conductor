@@ -40,7 +40,7 @@ test('P0-1: zcode auto-prefixes zai/ on bare model IDs and dsh does not invent a
 
   const bareZcode = buildHeadlessCommandSpec(
     { id: 'glm-53', orcaAgent: 'zcode' },
-    { prompt: 'review', cwd: os.tmpdir(), mode: 'plan', effort: 'high', model: 'glm-5.3' }
+    { prompt: 'review', cwd: os.tmpdir(), mode: 'plan', effort: 'high', model: 'glm-5.3', zcodeConfigDir: '' }
   )
   const mIdx = bareZcode.args.indexOf('--model')
   assert.ok(mIdx >= 0)

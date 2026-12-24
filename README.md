@@ -10,7 +10,7 @@ Coordinate parallel coding agents across isolated git worktrees, route tasks wit
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v13.0.0"><img src="https://img.shields.io/badge/release-v13.0.0-2563EB?style=flat-square" alt="Release v13.0.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v13.2.0"><img src="https://img.shields.io/badge/release-v13.2.0-2563EB?style=flat-square" alt="Release v13.2.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 Orca Plugins"></a>
   <a href="#3-verification-engineering-and-anti-entropy"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -186,6 +186,7 @@ All standalone CLIs live in [`extensions/orca-plugin/bin/`](extensions/orca-plug
 |---|---|
 | `sa-worker` | Silent multi-vendor headless worker runner with worktree isolation, failover, provenance & MCP isolation |
 | `sa-verify` | 4-layer independent verification runner emitting tamper-evident `VerificationReceipt` JSON |
+| `sa-pr-merge` | Multi-party 2-vendor quorum PR auto-merge gate (4 fail-closed gates) & GitHub repo-mapped PR/Issue intake (`intake --dry-run`) |
 | `sa-models` | Model Radar discovery, 5-role Warm-Start benchmarking (`--full` / `--dataset`), and live ECE calibration |
 | `sa-entropy` | Deterministic repository anti-entropy health scanner (`0–100` score + evidence-backed hotspots) |
 | `sa-events` | Pure-Node incremental cross-thread `events.jsonl` index and query tool |
@@ -215,6 +216,10 @@ extensions/orca-plugin/bin/sa-models calibrate --json
 
 # Repository anti-entropy baseline scan
 extensions/orca-plugin/bin/sa-entropy --cwd . --json
+
+# Multi-party quorum PR auto-merge & GitHub PR/Issue repo-mapped intake
+extensions/orca-plugin/bin/sa-pr-merge intake --dry-run --json
+extensions/orca-plugin/bin/sa-pr-merge merge --repo owner/repo --pr 123 --cwd /path/to/repo --dry-run --json
 ```
 
 ---
@@ -269,7 +274,7 @@ Conductor/
 │   └── shared-ui/                # Shared UI primitives synced across plugins
 ├── scripts/                      # Panel bundlers, parity checks, CodexBar snapshot script
 ├── DESIGN.md                     # Architecture & design notes
-├── CHANGELOG.md                  # Full release history (v6.0.0 → v13.0.0)
+├── CHANGELOG.md                  # Full release history (v6.0.0 → v13.2.0)
 └── package.json
 ```
 
@@ -289,5 +294,5 @@ npm run validate:all                       # Validate all 3 Orca plugin manifest
 
 ## Changelog & License
 
-- **Changelog**: Full version-by-version release history (`v6.0.0` → `v13.0.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
+- **Changelog**: Full version-by-version release history (`v6.0.0` → `v13.2.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
 - **License**: [MIT License](LICENSE) · Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -7,6 +7,12 @@
  *             `detectEmptyWorkerExit`, `extractStreamKey`, `reconcileInterruptedJobs`, ...)
  */
 
+import {
+  GITHUB_INTAKE_CONFIG_PATH,
+  GITHUB_INTAKE_STATE_PATH,
+  loadGithubIntakeConfig,
+  pollGithubIntakeItems
+} from './github-intake.mjs'
 import { execFile } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -176,11 +182,15 @@ export function createAutoScheduler({
   storePath = SCHEDULES_STORE_PATH,
   blurtDbPath = DEFAULT_BLURT_DB_PATH,
   blurtPoller = null,
+  githubIntakeConfigPath = GITHUB_INTAKE_CONFIG_PATH,
+  githubIntakeStatePath = GITHUB_INTAKE_STATE_PATH,
+  githubIntakePoller = null,
   onIdleTick = null,
   onNotify = null,
   onChange = null
 } = {}) {
   let store = loadSchedulerStore(storePath)
+  let lastGithubPollAt = 0
   let timer = null
   let ticking = false
   let stopped = false
@@ -278,6 +288,7 @@ export function createAutoScheduler({
     ticking = true
     const firedSchedules = []
     const ingestedBlurt = []
+    const ingestedGithub = []
 
     try {
       // 1. Evaluate due schedules (with stale-lock recovery & re-entrancy guard)
@@ -356,13 +367,55 @@ export function createAutoScheduler({
         }
       }
 
+      // 3. Evaluate whitelisted GitHub Issues & PRs mapped to local Orca repos (fail-closed)
+      const ghCfg = loadGithubIntakeConfig(githubIntakeConfigPath)
+      const ghIntervalMs = Math.max(30_000, Number(ghCfg.pollIntervalSec || 180) * 1000)
+      if (ghCfg.enabled && now.getTime() - lastGithubPollAt >= ghIntervalMs) {
+        lastGithubPollAt = now.getTime()
+        const ghPoller = typeof githubIntakePoller === 'function' ? githubIntakePoller : pollGithubIntakeItems
+        const envWorktrees = superAgent.getSnapshot?.()?.environment?.worktrees || []
+        const ghRes = await ghPoller({
+          config: ghCfg,
+          statePath: githubIntakeStatePath,
+          worktrees: envWorktrees,
+          limitPerRepo: 5
+        })
+        for (const item of ghRes?.items || []) {
+          try {
+            const mission = await superAgent.startMission(
+              {
+                goal: item.prompt,
+                strategy: 'build-review',
+                worktreeSelector: `path:${item.worktreePath}`,
+                autoIterate: true,
+                useLlm: false,
+                injectMemfw: true
+              },
+              { focusFirst: false }
+            )
+            ingestedGithub.push({ uid: item.uid, repo: item.repo, kind: item.kind, number: item.number, missionId: mission.id })
+            if (typeof onNotify === 'function') {
+              onNotify('GitHub 自动接单', `${item.repo}#${item.number} (${item.kind})`)
+            }
+          } catch {
+            // fail-open per item
+          }
+        }
+      }
+
       persist()
-      if (!stopped && firedSchedules.length === 0 && ingestedBlurt.length === 0 && typeof onIdleTick === 'function') {
+      if (
+        !stopped &&
+        firedSchedules.length === 0 &&
+        ingestedBlurt.length === 0 &&
+        ingestedGithub.length === 0 &&
+        typeof onIdleTick === 'function'
+      ) {
         void Promise.resolve()
           .then(() => onIdleTick({ now: now.getTime() }))
           .catch(() => {})
       }
-      return { ok: true, firedSchedules, ingestedBlurt }
+      return { ok: true, firedSchedules, ingestedBlurt, ingestedGithub }
     } finally {
       ticking = false
     }

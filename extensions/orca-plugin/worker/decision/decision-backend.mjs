@@ -15,6 +15,7 @@
  *   PASS | FAIL | INCONCLUSIVE | ERROR (plus SKIPPED when gate is off or SystemOne inactive).
  */
 
+import { isLocalRepoResearchTask } from './budget-router.mjs'
 import {
   FUGUNANO_ROLE_PRIORS,
   summarizeComboStats
@@ -53,14 +54,15 @@ export function normalizeSystemOneModel(rawModel) {
     : cleanModel
 }
 
-function filterUsableRoster(roster, role, excludeVendors = []) {
+function filterUsableRoster(roster, role, excludeVendors = [], { stepPrompt = '', repo = '' } = {}) {
   const cleanRole = String(role || '').trim().toLowerCase()
+  const blockCloudOnly = cleanRole !== 'research' || isLocalRepoResearchTask(stepPrompt, { repo })
   const excludedSet = new Set(
     (excludeVendors || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
   )
   return (roster || []).filter((a) => {
     if (!a || !a.id || !a.available || a.depleted) return false
-    if (a.cloudOnly && cleanRole !== 'research') return false
+    if (a.cloudOnly && blockCloudOnly) return false
     if (excludedSet.has(String(a.vendor || '').trim().toLowerCase())) return false
     return true
   })
@@ -251,6 +253,7 @@ function softmax(items, temperature = 12) {
 export function scoreWithLocalBandit({
   role = 'implement',
   repo = '',
+  stepPrompt = '',
   features = {},
   roster = [],
   entries = [],
@@ -270,7 +273,7 @@ export function scoreWithLocalBandit({
   const riskLevel = String(features?.riskLevel || 'medium').toLowerCase()
   const effortHint = String(features?.effort || 'auto').toLowerCase()
   const effectiveBudgetPreset = String(budgetPreset || features?.budgetPreset || '').trim().toLowerCase()
-  const usable = filterUsableRoster(roster, cleanRole, excludeVendors)
+  const usable = filterUsableRoster(roster, cleanRole, excludeVendors, { stepPrompt, repo })
 
   if (usable.length === 0) {
     return {
@@ -613,6 +616,7 @@ export async function runDecisionModel({
   confidenceThreshold = DEFAULT_CONFIDENCE_THRESHOLD,
   role = 'implement',
   repo = '',
+  stepPrompt = '',
   features = {},
   roster = [],
   entries = [],
@@ -631,6 +635,7 @@ export async function runDecisionModel({
   const bandit = scoreWithLocalBandit({
     role,
     repo,
+    stepPrompt,
     features,
     roster,
     entries,
@@ -648,7 +653,7 @@ export async function runDecisionModel({
   }
 
   const t0 = Date.now()
-  const usable = filterUsableRoster(roster, role, excludeVendors)
+  const usable = filterUsableRoster(roster, role, excludeVendors, { stepPrompt, repo })
   const allowedIds = new Set(usable.map((a) => a.id))
   const candidateOptions = usable.map((a) => ({
     id: a.id,

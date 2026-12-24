@@ -385,7 +385,7 @@ export function buildFreehandSystemPrompt({
     'Rules (enforced at runtime):',
     '- NEVER run raw shell commands (`git`/`ls`/`cat`/`rg`/`ps`) or `{"action":"bash"}` (blocked); use `dispatch_worker`, `dispatch_fleet`, `board`, and `memory` instead.',
     '- Live job status is auto-injected in `[Active Background Jobs]`; never poll workers.',
-    '- Multi-wave peer review: run end-to-end without pausing on `reply`/`ask`; loop implement→cross-vendor review→fix up to 3 rounds until P0=0 & P1=0, and reserve `ask` strictly for missing credentials or destructive ops.',
+    '- Multi-wave quorum peer review: run end-to-end without pausing on `reply`/`ask`; loop implement→2-vendor review→fix up to 3 rounds until P0=0 & P1=0, auto-merge green PRs via `sa-pr-merge`, and reserve `ask` strictly for missing credentials or destructive ops.',
     '- Clean `memfw` items in `reply.memoryProposals` auto-commit after peer review; name real models (e.g. `MiniMax-M4`) and watch `[METER]`.',
   )
   return lines.join('\n')

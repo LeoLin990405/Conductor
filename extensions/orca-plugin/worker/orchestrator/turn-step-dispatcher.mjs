@@ -1045,7 +1045,7 @@ export function createTurnStepDispatcher({
           }
           if (pill.traceEvents.length > 50) pill.traceEvents = pill.traceEvents.slice(-50)
         }
-        if (meta.isWorker && effectiveCwd) {
+        if (meta.isWorker && effectiveCwd && pill.execMode !== 'plan') {
           const [afterChangedFiles, committedFiles] = await Promise.all([
             readGitChangedFiles(effectiveCwd),
             readGitCommittedChangedFiles(effectiveCwd, beforeHead)

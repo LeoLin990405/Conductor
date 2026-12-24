@@ -751,9 +751,21 @@ export async function executeInProcessDispatcherOp(
       const raw = fs.readFileSync(resolved.absPath, 'utf8')
       const offset = Math.max(0, Math.floor(Number(act.offset) || 0))
       const limit = Math.max(1, Math.min(32000, Math.floor(Number(act.limit) || 16000)))
+      if (raw.length > 0 && offset >= raw.length) {
+        return {
+          ok: true,
+          op: 'read_artifact',
+          output: `[EOF — offset=${offset} 已达文件末尾 (${raw.length} chars)，全文已读完，无需再次读取]`,
+          summary: `读取产物 ${resolved.relPath} (0/${raw.length} chars, EOF)`
+        }
+      }
       const slice = raw.slice(offset, offset + limit)
       const hasMore = offset + slice.length < raw.length
-      const suffix = hasMore ? `\n\n...[truncated; nextOffset=${offset + slice.length}, totalChars=${raw.length}]` : ''
+      const suffix = hasMore
+        ? `\n\n...[truncated; nextOffset=${offset + slice.length}, totalChars=${raw.length}]`
+        : raw.length > 0
+          ? `\n\n[EOF — 已读完全文 (${raw.length}/${raw.length} chars)，无需再次读取]`
+          : ''
       return {
         ok: true,
         op: 'read_artifact',

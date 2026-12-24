@@ -316,7 +316,7 @@ test('v4.8 resolveWorkerExecutionProfile & buildHeadlessCommandSpec translate mo
   assert.ok(grokPlan.args.includes('--reasoning-effort') && grokPlan.args.includes('xhigh'))
   assert.equal(grokPlan.streamProtocol, 'claude-stream-json')
 
-  const zcodePlan = buildHeadlessCommandSpec({ orcaAgent: 'zcode' }, { prompt: 'plan', cwd, mode: 'plan', effort: 'high', model: 'zai/glm-5.3' })
+  const zcodePlan = buildHeadlessCommandSpec({ orcaAgent: 'zcode' }, { prompt: 'plan', cwd, mode: 'plan', effort: 'high', model: 'zai/glm-5.3', zcodeConfigDir: '' })
   assert.ok(zcodePlan.args.includes('--mode') && zcodePlan.args.includes('yolo'))
   assert.ok(zcodePlan.args.includes('--disallowed-tools') && zcodePlan.args.includes('Edit') && zcodePlan.args.includes('Write'))
   assert.ok(!zcodePlan.args.includes('plan') || zcodePlan.args.indexOf('plan') === 1) // prompt only, never `--mode plan`

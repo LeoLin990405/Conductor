@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+/**
+ * bin/sa-pr-merge — 4-Gate Multi-Party Quorum PR Auto-Merge & GitHub Intake CLI (v13.1).
+ *
+ * Strictly imports exclusively through `../worker/orchestrator/index.mjs` barrel.
+ * Usage:
+ *   sa-pr-merge --repo owner/repo --pr 42 --quorum-file reviews.json --verify-file receipt.json [--squash|--merge|--rebase] [--dry-run] [--json]
+ *   sa-pr-merge intake [--dry-run] [--json]
+ */
+
+import fs from 'node:fs'
+import process from 'node:process'
+import {
+  DEFAULT_PR_MERGE_METHOD,
+  DEFAULT_PR_QUORUM_SIZE,
+  evaluateQuorumConsensus,
+  executeQuorumPrMerge,
+  loadGithubIntakeConfig,
+  pollGithubIntakeItems
+} from '../worker/orchestrator/index.mjs'
+
+function printHelp() {
+  console.log(`Usage:
+  sa-pr-merge --repo <owner/repo> --pr <number> --quorum-file <reviews.json> --verify-file <receipt.json> [options]
+  sa-pr-merge intake [--config <path>] [--dry-run] [--json]
+
+Options:
+  --repo <owner/repo>      Target GitHub repository slug
+  --pr <number>            Pull Request number
+  --quorum-file <path>     JSON file with { implementerVendor, quorumSize, expectedHeadSha, reviews: [...] }
+  --verify-file <path>     JSON file with sa-verify VerificationReceipt ({ verdict: "PASS", ... })
+  --quorum-size <n>        Minimum distinct cross-vendor reviewers (default: ${DEFAULT_PR_QUORUM_SIZE})
+  --squash | --merge | --rebase  Merge strategy (default: ${DEFAULT_PR_MERGE_METHOD})
+  --keep-branch            Do not delete source branch on merge
+  --no-comment             Skip posting quorum receipt comment
+  --dry-run                Verify all 4 gates without executing gh pr merge
+  --json                   Print machine-readable JSON result
+  -h, --help               Show this help`)
+}
+
+function readJsonFile(filePath, label) {
+  if (!filePath) throw new Error(`Missing required ${label}`)
+  const st = fs.lstatSync(filePath)
+  if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Refusing non-regular file for ${label}: ${filePath}`)
+  return JSON.parse(fs.readFileSync(filePath, 'utf8'))
+}
+
+async function main() {
+  const args = process.argv.slice(2)
+  if (args.length === 0 || args.includes('-h') || args.includes('--help')) {
+    printHelp()
+    process.exit(0)
+  }
+
+  const asJson = args.includes('--json')
+  const dryRun = args.includes('--dry-run')
+
+  if (args[0] === 'intake') {
+    let configPath
+    for (let i = 1; i < args.length; i += 1) {
+      if (args[i] === '--config' && args[i + 1]) configPath = args[++i]
+    }
+    const cfg = loadGithubIntakeConfig(configPath)
+    const res = await pollGithubIntakeItems({ config: cfg, persistState: !dryRun })
+    if (asJson) {
+      console.log(JSON.stringify(res, null, 2))
+    } else {
+      console.log(`GitHub Intake (${res.enabled ? 'enabled' : 'disabled'}): ready=${res.items.length}, blocked=${res.blocked.length}, errors=${res.errors.length}`)
+      for (const it of res.items) {
+        console.log(`- [${it.kind}] ${it.repo}#${it.number} -> ${it.worktreePath} (${it.title})`)
+      }
+    }
+    process.exit(res.ok ? 0 : 1)
+  }
+
+  let repoSlug = ''
+  let prNumber = null
+  let quorumFile = ''
+  let verifyFile = ''
+  let quorumSize = DEFAULT_PR_QUORUM_SIZE
+  let mergeMethod = DEFAULT_PR_MERGE_METHOD
+  let deleteBranch = true
+  let postComment = true
+
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]
+    if (a === '--repo' && args[i + 1]) repoSlug = args[++i]
+    else if (a === '--pr' && args[i + 1]) prNumber = Number(args[++i])
+    else if (a === '--quorum-file' && args[i + 1]) quorumFile = args[++i]
+    else if (a === '--verify-file' && args[i + 1]) verifyFile = args[++i]
+    else if (a === '--quorum-size' && args[i + 1]) quorumSize = Number(args[++i])
+    else if (a === '--squash') mergeMethod = 'squash'
+    else if (a === '--merge') mergeMethod = 'merge'
+    else if (a === '--rebase') mergeMethod = 'rebase'
+    else if (a === '--keep-branch') deleteBranch = false
+    else if (a === '--no-comment') postComment = false
+  }
+
+  try {
+    const quorumPayload = readJsonFile(quorumFile, '--quorum-file')
+    const verifyReceipt = readJsonFile(verifyFile, '--verify-file')
+    const quorumResult = evaluateQuorumConsensus({
+      implementerVendor: quorumPayload.implementerVendor || '',
+      reviews: quorumPayload.reviews || [],
+      quorumSize: quorumPayload.quorumSize || quorumSize,
+      expectedHeadSha: quorumPayload.expectedHeadSha || ''
+    })
+    const res = await executeQuorumPrMerge({
+      repoSlug,
+      prNumber,
+      quorumResult,
+      verifyReceipt,
+      expectedHeadSha: quorumPayload.expectedHeadSha || quorumResult.reviewedHeadSha || '',
+      mergeMethod,
+      deleteBranch,
+      postComment,
+      dryRun
+    })
+    const out = { ...res, quorum: quorumResult }
+    if (asJson) {
+      console.log(JSON.stringify(out, null, 2))
+    } else if (out.ok) {
+      console.log(dryRun ? `DRY-RUN PASS: all 4 gates green for ${repoSlug}#${prNumber}` : `MERGED: ${repoSlug}#${prNumber} (${mergeMethod})`)
+    } else {
+      console.error(`BLOCKED (${repoSlug}#${prNumber}):\n- ${(out.blockedReasons || []).join('\n- ')}`)
+    }
+    process.exit(out.ok ? 0 : 2)
+  } catch (err) {
+    const msg = String(err?.message || err)
+    if (asJson) console.log(JSON.stringify({ ok: false, merged: false, error: msg }, null, 2))
+    else console.error(`ERROR: ${msg}`)
+    process.exit(2)
+  }
+}
+
+main()

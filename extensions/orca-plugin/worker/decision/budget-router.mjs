@@ -198,12 +198,43 @@ export function assessSemanticDifficulty({ features = {}, role = 'implement', st
   return 'medium'
 }
 
+const LOCAL_REPO_RESEARCH_RE = new RegExp(
+  [
+    '(?:^|[\\s(\'"`:/])(?:\\/Users\\/|\\/home\\/|\\/opt\\/|\\/var\\/|\\/srv\\/|~\\/|C:\\\\)[\\w./-]+',
+    '(?:本地仓库|当前仓库|本仓库|基线分支|当前\\s*HEAD|worktree|git\\s+(?:diff|log|status|show|blame|branch|rev-parse))',
+    '\\b(?:commit|HEAD)\\s*(?:@|[:=])?\\s*[0-9a-f]{7,40}\\b',
+    '(?:^|[\\s(\'"`])(?:src|tests?|lib|worker|extensions|packages|apps|bin|docs|scripts)\\/[a-zA-Z0-9._/-]+(?:\\.[a-zA-Z0-9]{1,8})?',
+    '仓库\\s+\\/[\\w./-]+'
+  ].join('|'),
+  'i'
+)
+
+/**
+ * Detect whether a `research` task inspects a local repository / worktree / source files
+ * on disk (where `cloudOnly` web-research agents like `manus-research` have zero local
+ * filesystem access and must be masked out before routing).
+ */
+export function isLocalRepoResearchTask(stepPrompt = '', { repo = '', cwd = '' } = {}) {
+  const txt = String(stepPrompt || '').trim()
+  if (!txt) return false
+  if (LOCAL_REPO_RESEARCH_RE.test(txt)) return true
+  const cleanRepo = String(repo || '').trim()
+  if (cleanRepo && (txt.includes(`/${cleanRepo}`) || new RegExp(`(?:仓库|repo|分支|branch|代码|源码)[^\\n]{0,24}${cleanRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(txt))) {
+    return true
+  }
+  const cleanCwd = String(cwd || '').trim()
+  if (cleanCwd && txt.includes(cleanCwd)) return true
+  return false
+}
+
 /**
  * Expand healthy candidate agents into valid joint `(agentId, model, effort)` arms.
  */
 export function buildModelEffortArms({
   roster = [],
   role = 'implement',
+  repo = '',
+  stepPrompt = '',
   excludeVendors = [],
   recentInfraFailures = null,
   entries = [],
@@ -212,6 +243,7 @@ export function buildModelEffortArms({
   budgetPreset = 'balanced'
 } = {}) {
   const cleanRole = String(role || 'implement').trim().toLowerCase()
+  const blockCloudOnly = cleanRole !== 'research' || isLocalRepoResearchTask(stepPrompt, { repo })
   const excludedSet = new Set(
     (excludeVendors || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
   )
@@ -246,8 +278,11 @@ export function buildModelEffortArms({
       maskedUnhealthyAgents.push({ agentId: a.id, reason: a.depleted ? 'depleted' : 'unavailable' })
       continue
     }
-    if (a.cloudOnly && cleanRole !== 'research') {
-      maskedUnhealthyAgents.push({ agentId: a.id, reason: 'cloud_only_role_mismatch' })
+    if (a.cloudOnly && blockCloudOnly) {
+      maskedUnhealthyAgents.push({
+        agentId: a.id,
+        reason: cleanRole === 'research' ? 'cloud_only_local_repo' : 'cloud_only_role_mismatch'
+      })
       continue
     }
     if (excludedSet.has(vendor)) {
@@ -274,7 +309,7 @@ export function buildModelEffortArms({
               a.id &&
               a.available &&
               !a.depleted &&
-              (!a.cloudOnly || cleanRole === 'research') &&
+              (!a.cloudOnly || !blockCloudOnly) &&
               !excludedSet.has(String(a.vendor || '').trim().toLowerCase())
           )
           .map((agent) => ({ agent, infraHits: infraFailCountByAgent.get(String(agent.id).toLowerCase()) || 1 }))
@@ -357,6 +392,8 @@ export function routeWithBudgetUtility({
   const { arms, maskedUnhealthyAgents } = buildModelEffortArms({
     roster,
     role: cleanRole,
+    repo,
+    stepPrompt,
     excludeVendors,
     recentInfraFailures,
     entries,
@@ -614,7 +651,8 @@ export function resolveStickySessionRoute({
   excludeVendors = [],
   recentInfraFailures = null,
   isParallelFanOut = false,
-  stickyEnabled = true
+  stickyEnabled = true,
+  budgetPreset = ''
 } = {}) {
   const cleanRole = String(role || 'implement').trim().toLowerCase()
   if (!stickyEnabled || !thread || typeof thread !== 'object') {
@@ -631,6 +669,15 @@ export function resolveStickySessionRoute({
   const excludedSet = new Set(
     (excludeVendors || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
   )
+  // Expire legacy pre-v13.0 persisted `claude + sonnet` sticky locks unless explicitly in `economy` mode
+  const effectivePreset = String(budgetPreset || lock.utilityPreset || DEFAULT_UTILITY_PRESET).trim().toLowerCase()
+  if (
+    String(lock.agentId || '').trim().toLowerCase() === 'claude' &&
+    /^sonnet$/i.test(String(lock.model || '').trim()) &&
+    effectivePreset !== 'economy'
+  ) {
+    return { hit: false, lock, breakReason: 'stale_claude_sonnet_downgrade' }
+  }
   const agent = (roster || []).find((a) => a && a.id === lock.agentId) || null
   if (!agent || !agent.available || agent.depleted) {
     return { hit: false, lock, breakReason: 'upstream_unhealthy' }

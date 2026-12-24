@@ -1124,6 +1124,84 @@ export function readCatalogDefaultModel(agentId, { catalogPath = DEFAULT_MODEL_C
   }
 }
 
+const DEFAULT_ZCODE_CONFIG_DIR = path.join(os.homedir(), '.zcode', 'v2')
+let _zcodeProviderCache = { dir: '', mtimeKey: '', value: null }
+
+/**
+ * Read non-secret local ZCode provider selection (`bigmodel` vs `zai`) from `~/.zcode/v2/`
+ * (`setting.json` + `provider_config.json` ONLY; never reads `credentials.json`).
+ */
+export function readZcodeConfiguredProvider({ configDir = DEFAULT_ZCODE_CONFIG_DIR } = {}) {
+  const dir = String(configDir || '').trim()
+  if (!dir) return { domain: '', providerId: '', modelId: '' }
+  try {
+    const settingPath = path.join(dir, 'setting.json')
+    const providerPath = path.join(dir, 'provider_config.json')
+    const safeStat = (p) => {
+      try {
+        const st = fs.lstatSync(p)
+        if (st.isSymbolicLink() || !st.isFile() || st.size > 512 * 1024) return null
+        return st
+      } catch {
+        return null
+      }
+    }
+    const stSet = safeStat(settingPath)
+    const stProv = safeStat(providerPath)
+    const mtimeKey = `${stSet ? `${stSet.mtimeMs}:${stSet.size}` : '-'}|${stProv ? `${stProv.mtimeMs}:${stProv.size}` : '-'}`
+    if (_zcodeProviderCache.dir === dir && _zcodeProviderCache.mtimeKey === mtimeKey && _zcodeProviderCache.value) {
+      return _zcodeProviderCache.value
+    }
+    let domain = ''
+    let providerId = ''
+    let modelId = ''
+    if (stSet) {
+      const parsed = JSON.parse(fs.readFileSync(settingPath, 'utf8'))
+      domain = String(parsed?.providerFamilyDomain || '').trim().toLowerCase()
+    }
+    if (stProv) {
+      const parsed = JSON.parse(fs.readFileSync(providerPath, 'utf8'))
+      const sel = parsed?.ModelSelection || parsed?.modelSelection || null
+      if (sel && typeof sel === 'object') {
+        providerId = String(sel.providerId || '').trim()
+        modelId = String(sel.modelId || '').trim()
+      }
+    }
+    const value = { domain, providerId, modelId }
+    _zcodeProviderCache = { dir, mtimeKey, value }
+    return value
+  } catch {
+    return { domain: '', providerId: '', modelId: '' }
+  }
+}
+
+/**
+ * Normalize a requested ZCode `--model` value against the user's authenticated ZCode provider
+ * domain (`bigmodel` vs `zai`). Prevents `Error: Unknown model provider: zai` when ZCode is
+ * signed into domestic BigModel (`account:bigmodel-*`) while Orca's catalog lists `zai/glm-*`.
+ * Returns `null` when `--model` should be omitted so ZCode uses its native saved default.
+ */
+export function resolveZcodeModelArg(model, { configDir = DEFAULT_ZCODE_CONFIG_DIR } = {}) {
+  const raw = String(model || '').trim()
+  if (!raw) return null
+  const cfg = readZcodeConfiguredProvider({ configDir })
+  const isBigModel = cfg.domain === 'bigmodel' || /^account:bigmodel/i.test(cfg.providerId)
+  if (!isBigModel) {
+    return raw.includes('/') ? raw : `zai/${raw}`
+  }
+  const hasSlash = raw.includes('/')
+  const isZaiPrefixed = /^zai\//i.test(raw)
+  if (hasSlash && !isZaiPrefixed) {
+    return raw
+  }
+  const bare = isZaiPrefixed ? raw.slice(4).trim() : raw
+  if (!bare) return null
+  if (!cfg.providerId || (cfg.modelId && bare.toLowerCase() === cfg.modelId.toLowerCase())) {
+    return null
+  }
+  return `${cfg.providerId}/${bare}`
+}
+
 /**
  * Resolve the effective model name for UI badges, dispatch logs, and event store
  * even when `--model` was not passed explicitly (never returns inner parens).
@@ -1496,6 +1574,7 @@ export function buildHeadlessCommandSpec(
     context = null,
     allowGlobalMcp = false,
     mcpConfigPath = null,
+    zcodeConfigDir = undefined,
     env = process.env
   } = {}
 ) {
@@ -1601,8 +1680,7 @@ export function buildHeadlessCommandSpec(
       return { cmd: 'omp', args, stdinText: null, cwd: workDir, streamProtocol: 'pi-jsonl' }
     }
     case 'zcode': {
-      // zcode 0.18.4 rejects `--mode plan` in headless `-p` mode; enforce read-only via `--disallowed-tools`
-      // and requires `--model` to be a `<provider>/<model>` ID (e.g. `zai/glm-5.3`).
+      // zcode 0.18.4 rejects `--mode plan` in headless `-p` mode; enforce read-only via `--disallowed-tools`.
       // `--output-format stream-json` (documented in zcode docs/HEADLESS.md) streams live JSONL session
       // events + a terminal `result` record so long-running GLM tasks never go silent until completion.
       const args = ['-p', text, '--mode', 'yolo']
@@ -1611,18 +1689,24 @@ export function buildHeadlessCommandSpec(
       }
       args.push('--cwd', workDir, '--output-format', 'stream-json')
       if (cleanEffort) {
-        // zcode only supports `low | high | max` (rejects `medium`); map medium -> high cleanly.
+        // zcode only supports `low | high | max` (rejects `medium`): keep read-only `plan` medium
+        // slices lightweight (`low`) to avoid 20+ minute research stalls, while `build` medium -> `high`.
         const zcodeEffort =
           cleanEffort === 'xhigh' || cleanEffort === 'ultra'
             ? 'max'
             : cleanEffort === 'medium'
-              ? 'high'
+              ? cleanMode === 'plan'
+                ? 'low'
+                : 'high'
               : cleanEffort
         args.push('--effort', zcodeEffort)
       }
       if (model) {
-        const zcodeModel = model.includes('/') ? model : `zai/${model}`
-        args.push('--model', zcodeModel)
+        const zcodeModel = resolveZcodeModelArg(
+          model,
+          zcodeConfigDir !== undefined ? { configDir: zcodeConfigDir } : undefined
+        )
+        if (zcodeModel) args.push('--model', zcodeModel)
       }
       return {
         cmd: 'zcode',

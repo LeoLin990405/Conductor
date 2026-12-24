@@ -20,8 +20,9 @@ import {
   slimMessageForTransport
 } from '../worker/orchestrator/index.mjs'
 import { hasActiveReadOnlyUserConstraint } from '../worker/orchestrator/wakeup-supervision.mjs'
-import { resolveGuardUserConstraint } from '../worker/orchestrator/dispatch-planner.mjs'
-import { evaluateDet13Signals } from '../worker/decision/index.mjs'
+import { resolveGuardUserConstraint, resolveSubstantiveTaskGoal } from '../worker/orchestrator/dispatch-planner.mjs'
+import { executeInProcessDispatcherOp } from '../worker/orchestrator/dispatcher-ops.mjs'
+import { evaluateDet13Signals, resolveStickySessionRoute } from '../worker/decision/index.mjs'
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'conductor-v130-'))
@@ -266,4 +267,57 @@ test('v13.0 hasActiveReadOnlyUserConstraint clears stale read-only after explici
   // A subsequent explicit read-only restriction re-activates fail-closed protection
   thread.messages.push({ role: 'user', content: '接下来只读检查，禁止修改任何文件' })
   assert.equal(hasActiveReadOnlyUserConstraint(thread), true)
+})
+
+test('v13.0.1 trace polish: stale claude+sonnet sticky expires on balanced, read_artifact marks EOF, and long-thread goal tracks latest stage', async () => {
+  // 1. Stale `claude + sonnet` sticky lock expires under balanced/quality, preserved only on economy
+  const roster = [{ id: 'claude', vendor: 'anthropic', available: true, depleted: false }]
+  const stickyThread = {
+    stickyRoutes: {
+      implement: { agentId: 'claude', model: 'sonnet', effort: 'medium', utilityPreset: 'balanced' }
+    }
+  }
+  const bal = resolveStickySessionRoute({ thread: stickyThread, role: 'implement', roster, budgetPreset: 'balanced' })
+  assert.equal(bal.hit, false)
+  assert.equal(bal.breakReason, 'stale_claude_sonnet_downgrade')
+
+  const eco = resolveStickySessionRoute({ thread: stickyThread, role: 'implement', roster, budgetPreset: 'economy' })
+  assert.equal(eco.hit, true)
+  assert.equal(eco.lock.model, 'sonnet')
+
+  // 2. read_artifact appends explicit [EOF] marker on full read & past-EOF offset
+  const tmpDir = makeTmpDir()
+  try {
+    const scratchDir = path.join(tmpDir, 'scratch')
+    fs.mkdirSync(scratchDir, { recursive: true })
+    fs.writeFileSync(path.join(scratchDir, 'review.md'), 'VERDICT: APPROVE\nAll checks passed.', 'utf8')
+    const full = await executeInProcessDispatcherOp(
+      { action: 'board', op: 'read_artifact', path: 'review.md' },
+      { threadId: 'st_eof', threadsBaseDir: tmpDir, scratchDir }
+    )
+    assert.equal(full.ok, true)
+    assert.match(full.output, /\[EOF — 已读完全文/)
+
+    const pastEof = await executeInProcessDispatcherOp(
+      { action: 'board', op: 'read_artifact', path: 'review.md', offset: 9999 },
+      { threadId: 'st_eof', threadsBaseDir: tmpDir, scratchDir }
+    )
+    assert.equal(pastEof.ok, true)
+    assert.match(pastEof.output, /\[EOF — offset=9999/)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  // 3. Long multi-phase thread anchors resolveSubstantiveTaskGoal on latest active stage first
+  const longThread = {
+    title: 'memfw',
+    messages: [
+      { role: 'user', content: '四天前的旧任务：只读终审旧 PR 禁止修改任何文件' },
+      { role: 'user', content: '先只做 S1+S2（证据 schema + SectionMap + PageIndex 行号）' },
+      { role: 'user', content: '继续完成 S3 契约文档修正并把 evidence/section_map 迁入 runtime 分层' }
+    ]
+  }
+  const goal = resolveSubstantiveTaskGoal(longThread)
+  assert.ok(goal.includes('当前阶段目标: 继续完成 S3 契约文档修正'))
+  assert.ok(goal.indexOf('当前阶段目标') < goal.indexOf('原始目标'))
 })

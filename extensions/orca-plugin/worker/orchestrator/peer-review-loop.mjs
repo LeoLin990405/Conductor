@@ -247,3 +247,131 @@ export function buildMultiRoundReviewWakeupDirective({ state, convergence, nextR
   }
   return `[PEER_REVIEW_HALTED status=${convergence.status} round=${convergence.round}/${convergence.maxRounds} reason=${convergence.reason}] Autonomous multi-round review tripped its circuit breaker. Stop remediation and present the full round-by-round divergence and remaining P0/P1 items to the user.`
 }
+
+const CRITICAL_HUMAN_ASK_RE =
+  /(?:force[-\s]?push|git\s+push\s+(?:-f|--force)|reset\s+--hard|rm\s+-rf|drop\s+(?:table|database)|删除仓库|改写公开历史|重写公开历史|覆盖远端历史|强推|密钥|凭据|凭证|密码|token\s*(?:失效|过期|缺失)|api\s*key|登录|授权|oauth|2fa|captcha|验证码|付费|付款|账单|权限不足|permission\s+denied|circuit\s*breaker|无法收敛|熔断)/i
+
+const ROUTINE_DELIVERY_WORKFLOW_ASK_RE =
+  /(?:怎么处理这[条个]分支|如何处理这[条个]分支|现在要怎么处理|推到远端|推送并|直接合并到\s*main|合并到\s*main|开\s*PR|创建\s*PR|是否推送|是否合并|要不要合并|要合并吗|是否继续|下一步[^\n]{0,16}(?:怎么|如何|选)|继续留在本地分支|等[^\n]{0,20}复核[^\n]{0,12}再|确认[^\n]{0,12}派发|should\s+i\s+(?:push|merge|open\s+a?\s*pr|continue|wait))/i
+
+/**
+ * Count active in-flight sibling delegations on a thread (excluding the job that just woke us up).
+ */
+export function countActiveThreadDelegations(thread, { excludeJobId = null } = {}) {
+  const msgs = Array.isArray(thread?.messages) ? thread.messages : []
+  const seen = new Set()
+  let count = 0
+  for (const m of msgs) {
+    if (m?.role !== 'assistant' || !Array.isArray(m.delegations)) continue
+    for (const d of m.delegations) {
+      if (!d || d.status !== 'working') continue
+      if (excludeJobId && d.jobId && d.jobId === excludeJobId) continue
+      const k = d.jobId || `${m.id}:${d.key || d.title || count}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      count += 1
+    }
+  }
+  return count
+}
+
+/**
+ * Runtime autonomous-delivery guard for `action === 'ask'` (`attention.asked`).
+ * Prevents the Brain from prematurely popping a "需你拍板" dialog when:
+ *   1. Sibling background workers are still actively running in the same thread (`runningJobsCount > 0`), or
+ *   2. The question is a routine branch/push/PR/merge delivery workflow choice under `autonomousDelivery: true`.
+ * Always passes through genuine human-only blockers (credentials, destructive/force-push ops, circuit-breaker halts)
+ * and enforces a hard retry cap (`maxRetries = 2`) so the loop can never stall.
+ */
+export function evaluateAutonomousAskGuard({
+  parsed = null,
+  policy = {},
+  runningJobsCount = 0,
+  askGuardRetries = 0,
+  maxRetries = 2
+} = {}) {
+  if (!parsed || parsed.action !== 'ask') {
+    return { intercept: false, reason: null, nudgeMessage: '' }
+  }
+  if (policy?.autonomousDelivery === false) {
+    return { intercept: false, reason: 'autonomous_delivery_disabled', nudgeMessage: '' }
+  }
+  if (Number(askGuardRetries || 0) >= Math.max(1, Number(maxRetries || 2))) {
+    return { intercept: false, reason: 'max_guard_retries_reached', nudgeMessage: '' }
+  }
+
+  const question = String(parsed.question || '').trim()
+  const context = String(parsed.context || '').trim()
+  const optionsText = Array.isArray(parsed.options) ? parsed.options.join(' | ') : ''
+  const combined = `${question}\n${context}\n${optionsText}`
+
+  if (CRITICAL_HUMAN_ASK_RE.test(combined)) {
+    return { intercept: false, reason: 'critical_human_blocker', nudgeMessage: '' }
+  }
+
+  const inFlight = Math.max(0, Number(runningJobsCount || 0))
+  if (inFlight > 0) {
+    return {
+      intercept: true,
+      reason: 'in_flight_siblings',
+      nudgeMessage: `[AUTONOMOUS_DELIVERY_GUARD reason=in_flight_siblings active=${inFlight}] 当前会话仍有 ${inFlight} 个后台 Worker 正在运行，禁止在兄弟任务收齐前弹出 {"action":"ask"} 打断用户！请用 {"action":"reply","content":"..."} 简明同步当前已完成的门禁/进展，说明正在等待其余 ${inFlight} 个在飞任务完成后自动唤醒收口（或继续派发互不阻塞的独立步骤）。`
+    }
+  }
+
+  if (ROUTINE_DELIVERY_WORKFLOW_ASK_RE.test(combined)) {
+    return {
+      intercept: true,
+      reason: 'routine_delivery_workflow',
+      nudgeMessage: '[AUTONOMOUS_DELIVERY_GUARD reason=routine_delivery_workflow] 当前已开启全自动交付（autonomousDelivery=true），禁止就常规分支推送 / 开 PR / 会审合入流程弹 {"action":"ask"} 让用户选方案！请直接按全自动闭环执行：确认所有跨厂复核已通过（P0=0, P1=0）且验证通过后，优先推分支开 PR 并走多方会审 + CI + `sa-pr-merge` 自动合并（或按当前任务既定范围收口），最后用 {"action":"reply","content":"..."} 一次性汇报最终结果。仅在涉及强推/改写公开历史/删库/缺少凭据权限时才允许 ask。'
+    }
+  }
+
+  return { intercept: false, reason: null, nudgeMessage: '' }
+}
+
+/**
+ * Compact runtime wrapper used by `turn-executor.mjs` before persisting `attention.asked`.
+ * Returns `true` when the premature/routine ask was suppressed and a nudge was pushed onto `loopMessages`.
+ */
+export function maybeSuppressAutonomousAsk({
+  parsed,
+  raw,
+  step,
+  maxSteps,
+  thread,
+  assistantMsg,
+  worktreeInfo,
+  policy,
+  turnState,
+  loopMessages,
+  updateMeter,
+  recordThreadEvent,
+  prefixTracker
+} = {}) {
+  const activeSiblings = countActiveThreadDelegations(thread, { excludeJobId: assistantMsg?.wakeupJobId || null })
+  const guard = evaluateAutonomousAskGuard({
+    parsed,
+    policy,
+    runningJobsCount: activeSiblings,
+    askGuardRetries: turnState?.askGuardRetries || 0
+  })
+  if (!guard.intercept) return false
+  if (turnState) turnState.askGuardRetries = (turnState.askGuardRetries || 0) + 1
+  const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
+  recordThreadEvent(thread.id, {
+    turnId: assistantMsg.id,
+    worktreePath: worktreeInfo?.path || null,
+    worktreeName: worktreeInfo?.displayName || '',
+    type: 'attention.ask_suppressed',
+    payload: {
+      step,
+      reason: guard.reason,
+      runningJobsCount: activeSiblings,
+      question: String(parsed?.question || '').slice(0, 180)
+    }
+  })
+  loopMessages.push({ role: 'assistant', content: String(raw || '').slice(0, 1600) })
+  loopMessages.push({ role: 'user', content: `${guard.nudgeMessage}\n\n${nextMeter}` })
+  prefixTracker?.compactLoopAndTrackPrefix?.()
+  return true
+}
