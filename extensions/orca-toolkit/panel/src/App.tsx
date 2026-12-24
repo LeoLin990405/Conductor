@@ -69,6 +69,21 @@ function fmtDate(iso?: string) {
   return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+function formatLogEntry(entry: any): string {
+  if (typeof entry === 'string') return entry
+  if (entry && typeof entry === 'object') {
+    if (typeof entry.line === 'string') return entry.line
+    if (typeof entry.text === 'string') return entry.text
+    if (typeof entry.message === 'string') return entry.message
+    try {
+      return JSON.stringify(entry)
+    } catch {
+      return String(entry)
+    }
+  }
+  return entry == null ? '' : String(entry)
+}
+
 export default function App() {
   const [tab, setTab] = useState<'cli' | 'memory' | 'blurt' | 'homelab'>('cli')
   const [toasts, setToasts] = useState<{ id: number; text: string; err?: boolean }[]>([])
@@ -654,7 +669,7 @@ export default function App() {
                       <button
                         className="ibtn sm"
                         title="复制日志"
-                        onClick={() => copyText(cliLogs.map((l) => l.text || JSON.stringify(l)).join('\n'), '已复制日志')}
+                        onClick={() => copyText(cliLogs.map(formatLogEntry).join('\n'), '已复制日志')}
                       >
                         <Copy size={11} />
                       </button>
@@ -678,8 +693,8 @@ export default function App() {
                     {cliLogs.length === 0
                       ? '暂无日志'
                       : cliLogs.slice(-30).map((l, i) => (
-                          <div key={i} className={l.stream === 'stderr' ? 'err-txt' : ''}>
-                            {l.text || String(l)}
+                          <div key={i} className={l?.stream === 'stderr' ? 'err-txt' : ''}>
+                            {formatLogEntry(l)}
                           </div>
                         ))}
                   </pre>
@@ -695,10 +710,13 @@ export default function App() {
                     .sort((a, b) => Number(Boolean(b.outdated)) - Number(Boolean(a.outdated)))
                     .map((item) => {
                       const runInfo = runMap.get(item.id)
+                      const verLabel = item.outdated && item.latestVersion
+                        ? `${item.installedVersion} → ${item.latestVersion}`
+                        : item.installedVersion
                       return (
                         <div key={item.id} className={`cli-row${item.outdated ? ' is-outdated' : ''}`}>
                           <div className="cli-left">
-                            <span className="cli-name">{item.label}</span>
+                            <span className="cli-name" title={item.label}>{item.label}</span>
                             <span className="mono ch-tag">{CHANNEL_LABEL[item.channel] || item.channel}</span>
                             {item.busy && (
                               <span
@@ -706,15 +724,24 @@ export default function App() {
                                 title={item.busyDetail ? `活跃 PID ${item.busyDetail.pid}` : '运行中'}
                               />
                             )}
-                            {runInfo?.status === 'done' && <span className="status-chip ok">已升</span>}
-                            {runInfo?.status === 'failed' && <span className="status-chip err">失败</span>}
+                            {runInfo?.status === 'done' && !item.outdated && (
+                              <span className="status-chip ok" title={runInfo.detail || '升级完成'}>已升</span>
+                            )}
+                            {(runInfo?.status === 'warn' || (runInfo?.status === 'done' && item.outdated)) && (
+                              <span className="status-chip warn" title={runInfo.detail || '升级后仍检测到新版'}>未变</span>
+                            )}
+                            {runInfo?.status === 'failed' && (
+                              <span className="status-chip err" title={runInfo.detail || '升级失败'}>失败</span>
+                            )}
+                            {runInfo?.status === 'skipped' && (
+                              <span className="status-chip" title={runInfo.detail || '已跳过'}>跳过</span>
+                            )}
+                            {runInfo?.status === 'running' && (
+                              <span className="status-chip warn" title={runInfo.detail || '升级中'}>升级中</span>
+                            )}
                           </div>
                           <div className="cli-right">
-                            <span className="mono cli-ver">
-                              {item.outdated && item.latestVersion
-                                ? `${item.installedVersion} → ${item.latestVersion}`
-                                : item.installedVersion}
-                            </span>
+                            <span className="mono cli-ver" title={verLabel}>{verLabel}</span>
                             <button
                               className={item.outdated ? 'btn-compact primary' : 'ibtn sm row-hover-only'}
                               disabled={cliRunning}

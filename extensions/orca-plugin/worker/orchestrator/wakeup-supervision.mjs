@@ -310,12 +310,15 @@ export function hasActiveReadOnlyUserConstraint(thread) {
 }
 
 export function hasMutatingWorkerSpec(specs = []) {
-  return (Array.isArray(specs) ? specs : []).some(
-    (spec) =>
-      spec &&
-      (String(spec.mode || '').toLowerCase() === 'build' ||
-        ['implement', 'architect', 'debug'].includes(String(spec.role || '').toLowerCase()))
-  )
+  return (Array.isArray(specs) ? specs : []).some((spec) => {
+    if (!spec) return false
+    const mode = String(spec.mode || '').trim().toLowerCase()
+    if (mode === 'build') return true
+    if (mode === 'plan') return false
+    // When mode is omitted, only roles whose default mode is `build` are mutating
+    // (`architect` defaults to read-only `plan` in ROLE_EXECUTION_DEFAULTS).
+    return ['implement', 'debug'].includes(String(spec.role || '').trim().toLowerCase())
+  })
 }
 
 /**

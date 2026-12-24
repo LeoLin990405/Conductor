@@ -18,10 +18,13 @@ import {
   compareVersions,
   detectBusyCliDetails,
   discoverAllClis,
+  extractCleanVersion,
+  extractVersionFromRealPath,
   normalizeBrewVersion,
   parseBusyClisFromPs,
   parseChangelogLatestVersion,
-  pickNewerVersion
+  pickNewerVersion,
+  readCliVersion
 } from '../worker/cli-catalog.mjs'
 import { runUpgradeCommand, sanitizeLogLine } from '../worker/cli-runner.mjs'
 import { execFile } from 'node:child_process'
@@ -36,7 +39,7 @@ import {
 } from '../worker/blurt-service.mjs'
 
 const execFileAsync = promisify(execFile)
-import { buildSafeHubPostPayload } from '../worker/main.mjs'
+import { buildSafeHubPostPayload, formatCliLogEntry } from '../worker/main.mjs'
 
 test('memory-service: resolveMemfwBinaries follows active symlink and redactTextsViaMemfw works', async () => {
   const resolved = resolveMemfwBinaries()
@@ -130,6 +133,48 @@ test('cli-catalog & cli-runner: classification, sanitization, cancellation, and 
 
   const disc = await discoverAllClis({ refreshBrew: false })
   assert.ok(Array.isArray(disc.items))
+})
+
+test('cli-catalog & main: error strings never leak into installedVersion and log entries always carry line + text', async () => {
+  // Never parse Node execFile error wrappers or raw paths as version strings
+  assert.equal(extractCleanVersion('Command failed: /Users/alice/.local/bin/cursor-agent --version'), null)
+  assert.equal(extractCleanVersion('Error: ETIMEDOUT'), null)
+  assert.equal(extractCleanVersion('未知'), null)
+  assert.equal(extractCleanVersion('2026.12.23-045d656'), '2026.12.23')
+  assert.equal(extractCleanVersion('agy version 1.6.4'), '1.6.4')
+
+  // Symlink version directory fallback for native binaries (e.g. cursor-agent)
+  assert.equal(
+    extractVersionFromRealPath('/Users/alice/.local/share/cursor-agent/versions/2026.12.23-045d656/cursor-agent'),
+    '2026.12.23'
+  )
+  assert.equal(extractVersionFromRealPath('/Users/alice/.local/bin/agy'), null)
+
+  // compareVersions must return 0 (never outdated=true) for non-version strings
+  assert.equal(compareVersions('2026.12.23', 'Command failed: /Users/alice/.loca'), 0)
+  assert.equal(compareVersions('2026.12.23', '未知'), 0)
+  assert.ok(compareVersions('2026.12.23', '2026.12.22') > 0)
+
+  // readCliVersion must return null on non-zero exit with stderr error text
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-ver-'))
+  try {
+    const failingBin = path.join(tmpDir, 'fake-fail-cli')
+    fs.writeFileSync(failingBin, '#!/bin/sh\necho "fatal: missing lib" >&2\nexit 1\n', { mode: 0o755 })
+    assert.equal(await readCliVersion(failingBin, { timeoutMs: 2000 }), null)
+
+    const validBin = path.join(tmpDir, 'fake-ok-cli')
+    fs.writeFileSync(validBin, '#!/bin/sh\necho "2026.12.23-045d656"\n', { mode: 0o755 })
+    assert.equal(await readCliVersion(validBin, { timeoutMs: 2000 }), '2026.12.23')
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  // formatCliLogEntry always populates both `line` and `text` as strings (prevents `[object Object]`)
+  const entry = formatCliLogEntry('agy', '✓ Antigravity CLI 升级完成（1.6.4）', 'stdout', 1700000000000)
+  assert.equal(entry.line, '✓ Antigravity CLI 升级完成（1.6.4）')
+  assert.equal(entry.text, '✓ Antigravity CLI 升级完成（1.6.4）')
+  assert.equal(entry.stream, 'stdout')
+  assert.equal(entry.cliId, 'agy')
 })
 
 test('cli-catalog: parseBusyClisFromPs filters background probes/daemons and preserves active session PID', async () => {

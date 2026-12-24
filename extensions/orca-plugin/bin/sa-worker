@@ -541,6 +541,12 @@ async function main() {
     context: opts.context,
     roleProfile: savedRoleProfile
   })
+  if (
+    preProfile.mode === 'plan' &&
+    (preProfile.role === 'architect' || preProfile.role === 'research' || preProfile.role === 'review')
+  ) {
+    prompt = `${prompt}\n\n[只读切片纪律：当前为只读 plan 角色（${preProfile.role}），严禁在后台或前台运行仓库全量测试套件（如完整 pytest/run-pytest.py/npm test 全量回归）；如需验证复现，仅允许跑单个目标用例或定向子集，并在 5–15 分钟内收敛输出最终正文。]`
+  }
   const envParallelCount = normalizeParallelCountFlag(process.env.SA_PARALLEL_L1_COUNT)
   const parallelL1Count =
     opts.parallelCount !== null && envParallelCount !== null

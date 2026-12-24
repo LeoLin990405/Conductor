@@ -12,7 +12,15 @@ import {
 } from './memory-service.mjs'
 import { queryMemoryCatalog, readMemoryItem } from './memory-catalog.mjs'
 import { openWorkspaceCustomEditor } from './workbench-opener.mjs'
-import { compareVersions, detectBusyCliDetails, discoverAllClis, fetchNpmGlobals, readCliVersion } from './cli-catalog.mjs'
+import {
+  compareVersions,
+  detectBusyCliDetails,
+  discoverAllClis,
+  extractCleanVersion,
+  extractVersionFromRealPath,
+  fetchNpmGlobals,
+  readCliVersion
+} from './cli-catalog.mjs'
 import { runUpgradeCommand } from './cli-runner.mjs'
 import { patchZcodeStaticTitle } from './cli-post-hooks.mjs'
 import {
@@ -90,6 +98,17 @@ export function buildSafeHubPostPayload(snap, { maxBytes = MAX_PANEL_POST_BYTES 
   return out
 }
 
+export function formatCliLogEntry(cliId, line, stream = 'stdout', ts = Date.now()) {
+  const cleanText = typeof line === 'string' ? line : line == null ? '' : String(line)
+  return {
+    ts,
+    cliId: String(cliId || 'system'),
+    line: cleanText,
+    text: cleanText,
+    stream: stream === 'stderr' ? 'stderr' : 'stdout'
+  }
+}
+
 export default async function activate(orca) {
   let lastDiscovery = null
   let activeRun = null
@@ -145,7 +164,7 @@ export default async function activate(orca) {
   }
 
   function pushCliLog(cliId, line, stream = 'stdout') {
-    const entry = { ts: Date.now(), cliId, line, stream }
+    const entry = formatCliLogEntry(cliId, line, stream)
     cliLogs.push(entry)
     if (cliLogs.length > MAX_LOGS) cliLogs.splice(0, cliLogs.length - MAX_LOGS)
     pendingLogBatch.push(entry)
@@ -279,34 +298,62 @@ export default async function activate(orca) {
         let actualVer = null
         try {
           if (item.binPath) {
-            actualVer = await readCliVersion(item.binPath)
+            actualVer = await readCliVersion(item.binPath, { timeoutMs: 12_000, retries: 2, retryDelayMs: 500 })
+            if (!actualVer) {
+              try {
+                actualVer = extractVersionFromRealPath(fs.realpathSync(item.binPath))
+              } catch {
+                // ignore symlink read errors
+              }
+            }
           } else if (item.channel === 'npm') {
             const globals = await fetchNpmGlobals()
-            actualVer = globals[item.packageName] || null
+            actualVer = extractCleanVersion(globals[item.packageName])
           }
         } catch {
           // ignore
         }
 
+        const prevVer = extractCleanVersion(item.installedVersion)
+        const latestVer = extractCleanVersion(item.latestVersion)
+
         const upgradedDespiteWarning =
           !res.ok &&
           !res.cancelled &&
-          actualVer &&
-          item.installedVersion &&
-          compareVersions(actualVer, item.installedVersion) > 0
+          Boolean(actualVer && prevVer) &&
+          compareVersions(actualVer, prevVer) > 0
 
-        if (res.ok || upgradedDespiteWarning) {
-          const newVer = actualVer || item.latestVersion
+        const versionUnchangedAndOutdated =
+          res.ok &&
+          Boolean(actualVer && prevVer && latestVer) &&
+          compareVersions(actualVer, prevVer) <= 0 &&
+          compareVersions(latestVer, actualVer) > 0
+
+        if (versionUnchangedAndOutdated) {
+          activeRun.results[item.id] = {
+            status: 'warn',
+            detail: `命令已退出，当前仍为 ${actualVer}（最新 ${latestVer}）`
+          }
+          activeRun.succeeded += 1
+          pushCliLog(
+            item.id,
+            `⚠ ${item.label} 升级命令已退出 0，但版本仍为 ${actualVer}（上游最新 ${latestVer}；可能是官方原生渠道尚未同步）`,
+            'stdout'
+          )
+        } else if (res.ok || upgradedDespiteWarning) {
+          const newVer = actualVer || latestVer
           activeRun.results[item.id] = {
             status: 'done',
-            detail: upgradedDespiteWarning ? `已升级至 ${newVer}（有警告）` : `已升级至 ${newVer}`
+            detail: newVer
+              ? (upgradedDespiteWarning ? `已升级至 ${newVer}（有警告）` : `已升级至 ${newVer}`)
+              : '升级命令已完成'
           }
           activeRun.succeeded += 1
           if (lastDiscovery && Array.isArray(lastDiscovery.items)) {
             const entry = lastDiscovery.items.find((x) => x.id === item.id)
             if (entry && newVer) {
               entry.installedVersion = newVer
-              entry.outdated = entry.latestVersion ? compareVersions(entry.latestVersion, newVer) > 0 : false
+              entry.outdated = latestVer ? compareVersions(latestVer, newVer) > 0 : false
               lastDiscovery.outdatedCount = lastDiscovery.items.filter((x) => x.outdated).length
             }
           }
@@ -314,7 +361,7 @@ export default async function activate(orca) {
             item.id,
             upgradedDespiteWarning
               ? `✓ ${item.label} 已升级至 ${newVer}（命令返回 ${res.error}，详见上方日志）`
-              : `✓ ${item.label} 升级完成（${newVer}）`,
+              : `✓ ${item.label} 升级完成（${newVer || '已校验'}）`,
             'stdout'
           )
           if (item.id === 'zcode') {

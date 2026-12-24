@@ -1029,10 +1029,11 @@ export const ROLE_EXECUTION_DEFAULTS = Object.freeze({
   debug: { mode: 'build', effort: 'high', tier: 'balanced', context: 'auto' }
 })
 
-// Verified local CLI tier aliases (only map vendors with guaranteed official aliases)
-// Keep `balanced` on `sonnet` so routine implement/debug tasks do not burn Opus/Fable by default.
+// Verified local CLI tier aliases (only map vendors with guaranteed official aliases).
+// Keep `balanced` on `sonnet` so routine implement/debug tasks do not burn Opus by default;
+// keep `deep` on `opus` (auto-tracks latest Claude Opus 5.5 -> 5.6 -> 6.x) instead of pinning `fable`.
 export const VENDOR_TIER_MODELS = Object.freeze({
-  claude: { fast: 'sonnet', balanced: 'sonnet', deep: 'fable' }
+  claude: { fast: 'sonnet', balanced: 'sonnet', deep: 'opus' }
 })
 
 function readCodexDefaultModel() {
@@ -1058,11 +1059,77 @@ function readClaudeDefaultModel() {
   }
 }
 
+const DEFAULT_MODEL_CATALOG_PATH = path.join(os.homedir(), '.conductor', 'model-catalog.json')
+let _catalogCache = { path: '', mtimeMs: -1, size: -1, modelsByAgent: Object.create(null) }
+
+/**
+ * Parse numeric version tuple from a model ID (e.g. `claude-opus-5-6` -> [5, 6], `gpt-6.3-astra` -> [6, 3])
+ * so auto-discovered models rank newest versions first without hardcoded model lists.
+ */
+export function compareModelVersionDescending(a, b) {
+  const extract = (id) =>
+    (String(id || '').match(/\d+/g) || [])
+      .map((n) => Number(n))
+      .filter((n) => Number.isFinite(n) && n < 20000000) // ignore YYYYMMDD date stamps when shorter semver exists
+      .slice(0, 4)
+  const va = extract(a)
+  const vb = extract(b)
+  const len = Math.max(va.length, vb.length)
+  for (let i = 0; i < len; i += 1) {
+    const diff = (vb[i] ?? -1) - (va[i] ?? -1)
+    if (diff !== 0) return diff
+  }
+  return String(a || '').localeCompare(String(b || ''))
+}
+
+/**
+ * Read the best active auto-discovered default model for `agentId` from `~/.conductor/model-catalog.json`.
+ * Pure `worker/runtime` helper (zero cross-domain imports, symlink-refused, mtime+size cache).
+ */
+export function readCatalogDefaultModel(agentId, { catalogPath = DEFAULT_MODEL_CATALOG_PATH } = {}) {
+  const aid = String(agentId || '').trim().toLowerCase()
+  if (!aid || !catalogPath) return ''
+  try {
+    const st = fs.lstatSync(catalogPath)
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 2 * 1024 * 1024) return ''
+    if (_catalogCache.path === catalogPath && _catalogCache.mtimeMs === st.mtimeMs && _catalogCache.size === st.size) {
+      return _catalogCache.modelsByAgent[aid] || ''
+    }
+    const parsed = JSON.parse(fs.readFileSync(catalogPath, 'utf8'))
+    const rawModels = parsed?.models && typeof parsed.models === 'object' ? parsed.models : {}
+    const grouped = Object.create(null)
+    for (const entry of Object.values(rawModels)) {
+      if (!entry || typeof entry !== 'object') continue
+      const entryAgent = String(entry.agentId || '').trim().toLowerCase()
+      const modelId = String(entry.modelId || '').trim()
+      if (!entryAgent || !modelId) continue
+      const status = String(entry.status || '').toLowerCase()
+      if (status === 'deprecated' || status === 'dismissed') continue
+      if (!grouped[entryAgent]) grouped[entryAgent] = []
+      grouped[entryAgent].push({ modelId, isDefault: Boolean(entry.isDefault) })
+    }
+    const bestByAgent = Object.create(null)
+    for (const [agentKey, list] of Object.entries(grouped)) {
+      list.sort((x, y) => {
+        if (x.isDefault !== y.isDefault) return x.isDefault ? -1 : 1
+        return compareModelVersionDescending(x.modelId, y.modelId)
+      })
+      bestByAgent[agentKey] = list[0]?.modelId || ''
+    }
+    _catalogCache = { path: catalogPath, mtimeMs: st.mtimeMs, size: st.size, modelsByAgent: bestByAgent }
+    return bestByAgent[aid] || ''
+  } catch {
+    return ''
+  }
+}
+
 /**
  * Resolve the effective model name for UI badges, dispatch logs, and event store
  * even when `--model` was not passed explicitly (never returns inner parens).
+ * Priority: explicit profile.model -> live agent.defaultModel -> local CLI settings ->
+ * live auto-discovered model-catalog.json -> static offline fallbackModels[0].
  */
-export function resolveEffectiveModelLabel(agent = null, profile = null) {
+export function resolveEffectiveModelLabel(agent = null, profile = null, opts = null) {
   const explicit = String(profile?.model || '').trim()
   if (explicit) {
     const identity = parseModelIdentity(explicit)
@@ -1075,6 +1142,12 @@ export function resolveEffectiveModelLabel(agent = null, profile = null) {
   let fallback = agentDefault
   if (!fallback && orcaAgent === 'codex') fallback = readCodexDefaultModel()
   if (!fallback && orcaAgent === 'claude') fallback = readClaudeDefaultModel()
+  if (!fallback && orcaAgent) {
+    fallback = readCatalogDefaultModel(
+      orcaAgent,
+      opts?.catalogPath !== undefined ? { catalogPath: opts.catalogPath } : undefined
+    )
+  }
   if (!fallback) {
     const cap = CLI_CAPABILITIES[orcaAgent]
     if (Array.isArray(cap?.fallbackModels) && cap.fallbackModels.length > 0) {
@@ -1104,7 +1177,7 @@ export const CLI_CAPABILITIES = Object.freeze({
     contextKind: 'native',
     contextFlagLabel: '--autocompact',
     slashCommands: 'native+prompt',
-    fallbackModels: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+    fallbackModels: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5']
   },
   codex: {
     supportsModel: true,
@@ -1133,7 +1206,7 @@ export const CLI_CAPABILITIES = Object.freeze({
     efforts: ['low', 'medium', 'high', 'max'],
     contextKind: 'budget',
     slashCommands: 'prompt-expanded',
-    fallbackModels: ['zai/glm-5.3', 'zai/glm-5.1', 'zai/glm-4.7']
+    fallbackModels: ['zai/glm-5.4', 'zai/glm-5.3', 'zai/glm-5.1', 'zai/glm-4.7']
   },
   'minimax-code': {
     supportsModel: true,

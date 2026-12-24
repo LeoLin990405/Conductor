@@ -43,6 +43,7 @@ export const CLI_CATALOG = [
 ]
 
 const VERSION_RE = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/
+const VALID_COMPARE_VERSION_RE = /^v?\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?$/i
 
 export function parseVersion(raw) {
   if (!raw || typeof raw !== 'string') return null
@@ -51,19 +52,51 @@ export function parseVersion(raw) {
 }
 
 /**
+ * Strictly extract a clean semver/calendar version from CLI output.
+ * Never leaks raw stderr / "Command failed: ..." / file paths as a version string.
+ */
+export function extractCleanVersion(raw) {
+  if (!raw || typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || /^command failed:/i.test(trimmed)) return null
+  const parsed = parseVersion(trimmed)
+  if (!parsed) return null
+  // Strip calendar commit hash (e.g. 2026.12.02-5c6ebdc -> 2026.12.02)
+  if (/^\d{4}\.\d{2}\.\d{2}-/.test(parsed)) {
+    return parsed.split('-')[0]
+  }
+  return parsed
+}
+
+/**
+ * Fallback version extraction from symlinked version directories such as
+ * ~/.local/share/cursor-agent/versions/2026.12.23-045d656/cursor-agent.
+ */
+export function extractVersionFromRealPath(realPath) {
+  if (!realPath || typeof realPath !== 'string') return null
+  const norm = realPath.replaceAll('\\', '/')
+  const m = /\/versions\/([^/]+)\//.exec(norm)
+  if (!m) return null
+  return extractCleanVersion(m[1])
+}
+
+/**
  * Compare semver-ish strings (including YYYY.MM.DD calendar builds and prereleases like 0.2.2-rc.5).
- * Returns >0 if a > b, <0 if a < b, 0 if equal.
+ * Returns >0 if a > b, <0 if a < b, 0 if equal or either input is not a valid version.
  */
 export function compareVersions(a, b) {
   if (!a || !b) return 0
-  if (a === b) return 0
+  const sa = String(a).trim()
+  const sb = String(b).trim()
+  if (sa === sb) return 0
+  if (!VALID_COMPARE_VERSION_RE.test(sa) || !VALID_COMPARE_VERSION_RE.test(sb)) return 0
   const split = (v) => {
-    const clean = String(v).replace(/^v/i, '')
+    const clean = v.replace(/^v/i, '')
     const [core, pre = ''] = clean.split('-', 2)
     return { nums: core.split('.').map((n) => Number.parseInt(n, 10) || 0), pre }
   }
-  const pa = split(a)
-  const pb = split(b)
+  const pa = split(sa)
+  const pb = split(sb)
   const len = Math.max(pa.nums.length, pb.nums.length)
   for (let i = 0; i < len; i++) {
     const diff = (pa.nums[i] || 0) - (pb.nums[i] || 0)
@@ -465,17 +498,20 @@ export async function detectBusyClis(catalog = CLI_CATALOG) {
   return new Set(details.keys())
 }
 
-export async function readCliVersion(binPath) {
+export async function readCliVersion(binPath, { timeoutMs = 10_000, retries = 0, retryDelayMs = 450 } = {}) {
   if (!binPath) return null
-  const res = await execQuiet(binPath, ['--version'], { timeout: 5000 })
-  const raw = (res.stdout || res.stderr || '').trim()
-  if (!raw) return null
-  // Strip calendar commit hash (e.g. 2026.12.02-5c6ebdc -> 2026.12.02)
-  const parsed = parseVersion(raw)
-  if (parsed && /^\d{4}\.\d{2}\.\d{2}-/.test(parsed)) {
-    return parsed.split('-')[0]
+  const maxAttempts = Math.max(1, 1 + Number(retries || 0))
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await execQuiet(binPath, ['--version'], { timeout: timeoutMs })
+    // Some CLIs print version to stderr with exit code 0; on non-zero/timeout never parse err.message ("Command failed: ...").
+    const candidate = res.ok ? (res.stdout || res.stderr || '') : (res.stdout || '')
+    const clean = extractCleanVersion(candidate)
+    if (clean) return clean
+    if (attempt + 1 < maxAttempts) {
+      await new Promise((r) => setTimeout(r, retryDelayMs))
+    }
   }
-  return parsed || raw.split('\n')[0].slice(0, 32)
+  return null
 }
 
 /**
@@ -539,7 +575,10 @@ export async function discoverAllClis({ refreshBrew = false } = {}) {
         }
         latestVersion = await fetchNpmLatest(info.packageName)
       } else if (info.channel === 'native') {
-        installedVersion = (await readCliVersion(resolved?.binPath)) || installedVersion
+        installedVersion =
+          (await readCliVersion(resolved?.binPath, { timeoutMs: 8_000, retries: 1, retryDelayMs: 300 })) ||
+          extractVersionFromRealPath(resolved?.realPath) ||
+          installedVersion
         const checks = []
         if (def.npmPkg) checks.push(fetchNpmLatest(def.npmPkg))
         if (def.acpId) checks.push(fetchAcpRegistryLatest(def.acpId))

@@ -28,6 +28,7 @@ export * from './chat-routing-helpers.mjs'
 export * from './freehand-slash.mjs'
 export * from './freehand-runtime.mjs'
 export {
+  ROLE_WATCHDOG_CEILING_SEC,
   analyzeProcessGroupEntries,
   classifyProcessCommand,
   parsePsProcessEntries

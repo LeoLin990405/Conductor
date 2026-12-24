@@ -2,6 +2,29 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [12.12.0] — 2026-12-24
+
+### Added & Fixed
+- **3-Pillar Architectural Cure for Ghost Dispatches (`worker/orchestrator/brain-transport.mjs`, `turn-executor.mjs`, `turn-context-builder.mjs`, `turn-step-dispatcher.mjs`, `chat-store.mjs`)**:
+  - **Pillar 1 — Deterministic Host-Rendered Async Dispatch Receipts**: When `dispatch_worker`, `dispatch_batch`, or `dispatch_pipeline` succeeds asynchronously, the host immediately renders the structured dispatch receipt (`buildHostAsyncDispatchReceipt` / `finalizeHostAsyncDispatchTurn`), eliminating redundant Step-2 LLM calls, persisting `hostDispatchReceipt: true` in `chat-store.mjs`, and annotating prior history turns (`formatHistoryMessageForBrain`) to prevent few-shot dispatch imitation.
+  - **Pillar 2 — Native OpenAI Function Calling**: Added `SUPERVISOR_OPENAI_TOOLS`, multi-index `readOpenAiSseStream` tool-call assembly, `serializeOpenAiToolCallsToFreehandText`, and automatic HTTP `400/422` graceful fallback to JSON-prompt mode on incompatible endpoints.
+  - **Pillar 3 — Anti-Ghost-Dispatch Gate**: Added `detectGhostDispatchReply` / `enforceGhostDispatchGate` safety net catching ungrounded dispatch claims when zero actual tool executions occurred in the turn.
+- **Read-Only Dispatch & Control CLI Hardening (`worker/orchestrator/wakeup-supervision.mjs`, `bin/sa-ctl`)**:
+  - Fixed `hasMutatingWorkerSpec` so read-only `architect/plan`, `debug/plan`, and `implement/plan` slices are never misclassified as mutating (eliminating spurious `awaiting_dispatch` popups when `confirmBeforeDispatch: "off"`).
+  - Added `sa-ctl status [--json]` for live inspection of running background jobs and active threads.
+- **`local.agent-toolkit` CLI Updater Hardening (`extensions/orca-toolkit/worker/cli-catalog.mjs`, `main.mjs`, `panel/src/App.tsx`, `styles.css`)**:
+  - Added strict `extractCleanVersion`, `extractVersionFromRealPath` symlink fallback, post-upgrade retries, and `compareVersions` invalid-string guards so stderr/timeout messages (e.g. `Command failed: ...`) can never leak into `installedVersion` or falsely trigger `outdated`.
+  - Standardized log entries (`formatCliLogEntry` with both `line` and `text` + defensive `formatLogEntry` in React), eliminating `[object Object]` in the live log drawer, and hardened `.cli-row` flex truncation (`min-width: 0`, `ellipsis`, `flex-shrink: 0`) with hover tooltips and a `未变` warning chip when an upgrade exits 0 without a version bump.
+
+## [12.11.0] — 2026-12-23
+
+### Added & Fixed
+- **Version-Agnostic Auto Model Adaptation (`worker/decision/benchmark-priors.mjs`, `model-radar.mjs`, `worker/runtime/cli-command-builders.mjs`, `editor/src/lib/modelSuggestions.ts`)**:
+  - Upgraded `benchmark-priors.mjs` and `inferModelCapabilityPrior` to version-agnostic, token-bounded matching (preventing `mini` inside `gemini` collisions and automatically classifying future major model releases across Claude, GPT/Codex, Gemini, GLM, Step, DeepSeek, MiniMax, Qwen, and Grok).
+  - Unwrapped `dsh` JSON-tuple model IDs, added `readCatalogDefaultModel` (strict `runtime -> []` DAG), unbound Claude `deep` tier from hardcoded `fable` to dynamic `opus`, added `probeZcodeLocalModels()`, and wired `modelSuggestions.ts` into `AttentionCard.tsx` and `RailOpsTab.tsx`.
+- **Per-Role Watchdog Ceilings & Fine-Grained Parallel Slicing (`worker/orchestrator/process-watchdog.mjs`, `scheduler.mjs`, `freehand-protocol.mjs`, `bin/sa-worker`)**:
+  - Added `ROLE_WATCHDOG_CEILING_SEC` (`research/review: 1800s`, `architect: 2400s`, `implement/debug: 5400s`), read-only full-test-suite guardrails in `bin/sa-worker`, and fine-grained parallel slicing with `wakeupPolicy: "each"` default for faster progressive feedback.
+
 ## [12.10.0] — 2026-12-22
 
 ### Added

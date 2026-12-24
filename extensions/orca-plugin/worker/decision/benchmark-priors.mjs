@@ -19,92 +19,126 @@ import path from 'node:path'
 
 import { EVIDENCE_TIER_WEIGHTS, writeFileAtomic0600 } from './experience-ledger.mjs'
 
-export const EXTERNAL_BENCHMARK_PRIORS_VERSION = '2026.12-v1'
+export const EXTERNAL_BENCHMARK_PRIORS_VERSION = '2026.12-v2-auto-family'
 export const DEFAULT_BENCHMARK_PRIORS_PATH = path.join(os.homedir(), '.conductor', 'benchmark-priors.json')
 export const EXTERNAL_PRIOR_DEFAULT_PSEUDO_COUNT = 3.5
 
 const VALID_ROLES = Object.freeze(['architect', 'implement', 'review', 'research', 'debug'])
 
 /**
- * Curated Tier 3 model-family benchmark priors (normalized [0, 1] per Conductor role).
+ * Curated Tier 3 version-agnostic model-family benchmark priors (normalized [0, 1] per Conductor role).
  * Ordered most-specific first; matched case-insensitively against `modelId` and `agentId`.
+ * Patterns intentionally avoid pinning minor/major version numbers (e.g. `opus` matches 4.6, 5.5, 5.6, 6.x+)
+ * so newly released vendor models inherit the right tier prior automatically without code edits.
  */
 export const DEFAULT_EXTERNAL_BENCHMARK_PRIORS = Object.freeze([
   Object.freeze({
-    family: 'claude-opus-4',
-    patterns: ['claude-opus-4', 'opus-4'],
+    family: 'claude-haiku',
+    patterns: ['claude-haiku', 'haiku'],
+    vendor: 'anthropic',
+    costTier: 'economy',
+    benchmarks: ['BFCL', 'IFEval', 'LiveCodeBench'],
+    roleScores: Object.freeze({ architect: 0.74, implement: 0.79, review: 0.78, research: 0.78, debug: 0.78 })
+  }),
+  Object.freeze({
+    family: 'claude-fable',
+    patterns: ['claude-fable', 'fable'],
+    vendor: 'anthropic',
+    costTier: 'flagship',
+    benchmarks: ['SWE-bench Verified', 'Aider Polyglot', 'Terminal-Bench', 'IFEval'],
+    roleScores: Object.freeze({ architect: 0.94, implement: 0.93, review: 0.95, research: 0.9, debug: 0.92 })
+  }),
+  Object.freeze({
+    family: 'claude-opus',
+    patterns: ['claude-opus', 'opus'],
     vendor: 'anthropic',
     costTier: 'flagship',
     benchmarks: ['SWE-bench Verified', 'Aider Polyglot', 'Terminal-Bench', 'IFEval'],
     roleScores: Object.freeze({ architect: 0.93, implement: 0.92, review: 0.94, research: 0.89, debug: 0.91 })
   }),
   Object.freeze({
-    family: 'claude-sonnet-4',
-    patterns: ['claude-sonnet-4', 'sonnet-4', 'claude'],
+    family: 'claude-sonnet',
+    patterns: ['claude-sonnet', 'sonnet', 'claude'],
     vendor: 'anthropic',
     costTier: 'standard',
     benchmarks: ['SWE-bench Verified', 'Aider Polyglot', 'BFCL'],
     roleScores: Object.freeze({ architect: 0.88, implement: 0.9, review: 0.9, research: 0.85, debug: 0.88 })
   }),
   Object.freeze({
-    family: 'openai-gpt-6-codex',
-    patterns: ['gpt-6', 'gpt-5.4', 'gpt-5.3', 'gpt-5-codex', 'codex'],
-    vendor: 'openai',
-    costTier: 'flagship',
-    benchmarks: ['SWE-bench Pro', 'Terminal-Bench', 'LiveCodeBench', 'BFCL'],
-    roleScores: Object.freeze({ architect: 0.91, implement: 0.94, review: 0.92, research: 0.84, debug: 0.93 })
-  }),
-  Object.freeze({
-    family: 'openai-gpt-5-mini',
-    patterns: ['gpt-5-mini', 'gpt-5-nano', 'o4-mini', 'o3-mini'],
+    family: 'openai-economy',
+    patterns: ['gpt-&mini', 'gpt-&nano', 'o4-mini', 'o3-mini', 'o5-mini'],
     vendor: 'openai',
     costTier: 'economy',
     benchmarks: ['LiveCodeBench', 'BFCL', 'IFEval'],
     roleScores: Object.freeze({ architect: 0.74, implement: 0.78, review: 0.76, research: 0.75, debug: 0.77 })
   }),
   Object.freeze({
-    family: 'openai-gpt-5',
-    patterns: ['gpt-5', 'o3'],
+    family: 'openai-codex-flagship',
+    patterns: ['astra', 'codex', 'gpt-6', 'gpt-7', 'gpt-8', 'gpt-9', 'gpt-5.4', 'gpt-5.3'],
+    vendor: 'openai',
+    costTier: 'flagship',
+    benchmarks: ['SWE-bench Pro', 'Terminal-Bench', 'LiveCodeBench', 'BFCL'],
+    roleScores: Object.freeze({ architect: 0.91, implement: 0.94, review: 0.92, research: 0.84, debug: 0.93 })
+  }),
+  Object.freeze({
+    family: 'openai-gpt',
+    patterns: ['gpt-', 'o3', 'o4', 'o5', 'sol', 'terra', 'luna'],
     vendor: 'openai',
     costTier: 'flagship',
     benchmarks: ['SWE-bench Verified', 'LiveCodeBench', 'Terminal-Bench'],
     roleScores: Object.freeze({ architect: 0.9, implement: 0.91, review: 0.9, research: 0.86, debug: 0.9 })
   }),
   Object.freeze({
-    family: 'deepseek-v4',
-    patterns: ['deepseek-v4', 'deepseek-r2', 'deepseek-r1', 'deepseek', 'dsh'],
+    family: 'google-gemini-pro',
+    patterns: ['gemini&pro', 'gemini&ultra', 'gemini&neon', 'gemini&carbon', 'gemini&helium', 'gemini&orchestrator'],
+    vendor: 'google',
+    costTier: 'flagship',
+    benchmarks: ['SWE-bench Verified', 'LiveCodeBench', 'LongBench'],
+    roleScores: Object.freeze({ architect: 0.88, implement: 0.87, review: 0.88, research: 0.9, debug: 0.86 })
+  }),
+  Object.freeze({
+    family: 'google-gemini-flash',
+    patterns: ['gemini&flash', 'gemini&lite', 'gemini&hydrogen', 'gemini'],
+    vendor: 'google',
+    costTier: 'economy',
+    benchmarks: ['LiveCodeBench', 'BFCL', 'LongBench'],
+    roleScores: Object.freeze({ architect: 0.78, implement: 0.8, review: 0.79, research: 0.83, debug: 0.79 })
+  }),
+  Object.freeze({
+    family: 'deepseek',
+    patterns: ['deepseek', 'dsh'],
     vendor: 'deepseek',
     costTier: 'economy',
     benchmarks: ['LiveCodeBench', 'Aider Polyglot', 'SWE-bench Verified'],
     roleScores: Object.freeze({ architect: 0.84, implement: 0.86, review: 0.83, research: 0.81, debug: 0.86 })
   }),
   Object.freeze({
-    family: 'stepfun-step-5',
-    patterns: ['step-5', 'stepfun'],
+    family: 'stepfun',
+    patterns: ['step-', 'stepfun'],
     vendor: 'stepfun',
     costTier: 'standard',
     benchmarks: ['LiveCodeBench', 'BFCL', 'IFEval'],
     roleScores: Object.freeze({ architect: 0.83, implement: 0.84, review: 0.85, research: 0.84, debug: 0.82 })
   }),
   Object.freeze({
-    family: 'xai-grok-4',
-    patterns: ['grok-4', 'grok'],
+    family: 'xai-grok',
+    patterns: ['grok'],
     vendor: 'xai',
     costTier: 'standard',
     benchmarks: ['BrowseComp', 'LiveCodeBench', 'SimpleQA'],
     roleScores: Object.freeze({ architect: 0.81, implement: 0.8, review: 0.79, research: 0.9, debug: 0.79 })
   }),
   Object.freeze({
-    family: 'zhipu-glm-5',
-    patterns: ['glm-5', 'glm-4', 'zcode'],
+    family: 'zhipu-glm',
+    patterns: ['glm-', 'zcode'],
     vendor: 'zhipu',
     costTier: 'economy',
     benchmarks: ['LiveCodeBench', 'BFCL', 'SWE-bench Verified'],
     roleScores: Object.freeze({ architect: 0.78, implement: 0.81, review: 0.78, research: 0.79, debug: 0.79 })
   }),
   Object.freeze({
-    family: 'moonshot-kimi-k',
-    patterns: ['kimi-k', 'kimi'],
+    family: 'moonshot-kimi',
+    patterns: ['kimi'],
     vendor: 'moonshot',
     costTier: 'economy',
     benchmarks: ['LongBench', 'LiveCodeBench', 'IFEval'],
@@ -112,15 +146,23 @@ export const DEFAULT_EXTERNAL_BENCHMARK_PRIORS = Object.freeze([
   }),
   Object.freeze({
     family: 'minimax-m',
-    patterns: ['minimax-m', 'minimax'],
+    patterns: ['minimax'],
     vendor: 'minimax',
     costTier: 'economy',
     benchmarks: ['SWE-bench Verified', 'BFCL'],
     roleScores: Object.freeze({ architect: 0.77, implement: 0.8, review: 0.76, research: 0.78, debug: 0.78 })
   }),
   Object.freeze({
+    family: 'xiaomi-mimo',
+    patterns: ['mimo'],
+    vendor: 'xiaomi',
+    costTier: 'economy',
+    benchmarks: ['LiveCodeBench', 'BFCL'],
+    roleScores: Object.freeze({ architect: 0.77, implement: 0.79, review: 0.78, research: 0.78, debug: 0.78 })
+  }),
+  Object.freeze({
     family: 'bytedance-doubao',
-    patterns: ['doubao', 'seed-code', 'omp'],
+    patterns: ['doubao', 'seed-', 'omp'],
     vendor: 'bytedance',
     costTier: 'economy',
     benchmarks: ['LiveCodeBench', 'IFEval'],
@@ -128,11 +170,19 @@ export const DEFAULT_EXTERNAL_BENCHMARK_PRIORS = Object.freeze([
   }),
   Object.freeze({
     family: 'qwen-local',
-    patterns: ['qwen3', 'qwen2.5', 'local-qwen'],
+    patterns: ['local-qwen'],
     vendor: 'local',
     costTier: 'free',
     benchmarks: ['LiveCodeBench', 'IFEval'],
     roleScores: Object.freeze({ architect: 0.68, implement: 0.72, review: 0.7, research: 0.69, debug: 0.71 })
+  }),
+  Object.freeze({
+    family: 'alibaba-qwen',
+    patterns: ['qwen'],
+    vendor: 'alibaba',
+    costTier: 'economy',
+    benchmarks: ['LiveCodeBench', 'SWE-bench Verified', 'IFEval'],
+    roleScores: Object.freeze({ architect: 0.77, implement: 0.81, review: 0.78, research: 0.78, debug: 0.79 })
   })
 ])
 
@@ -229,6 +279,15 @@ export function saveExternalBenchmarkPriors(entries = [], filePath = DEFAULT_BEN
   return { ok: true, path: filePath, count: clean.length, version: payload.version }
 }
 
+function matchesPriorPattern(haystack, pattern) {
+  if (!haystack || !pattern) return false
+  if (pattern.includes('&')) {
+    const parts = pattern.split('&').map((s) => s.trim()).filter(Boolean)
+    return parts.length > 0 && parts.every((part) => haystack.includes(part))
+  }
+  return haystack.includes(pattern)
+}
+
 /**
  * Resolve Tier 3 weak-Beta benchmark prior for a `(agentId, modelId, role)` tuple.
  * Matches `modelId` first (more specific), then falls back to `agentId`.
@@ -249,10 +308,10 @@ export function lookupExternalBenchmarkPrior({
 
   let matched = null
   if (mLow) {
-    matched = list.find((e) => Array.isArray(e.patterns) && e.patterns.some((p) => mLow.includes(p)))
+    matched = list.find((e) => Array.isArray(e.patterns) && e.patterns.some((p) => matchesPriorPattern(mLow, p)))
   }
   if (!matched && aLow) {
-    matched = list.find((e) => Array.isArray(e.patterns) && e.patterns.some((p) => aLow.includes(p)))
+    matched = list.find((e) => Array.isArray(e.patterns) && e.patterns.some((p) => matchesPriorPattern(aLow, p)))
   }
 
   const effectivePseudo = Math.max(0.5, Math.min(8, Number(pseudoCount) || EXTERNAL_PRIOR_DEFAULT_PSEUDO_COUNT))

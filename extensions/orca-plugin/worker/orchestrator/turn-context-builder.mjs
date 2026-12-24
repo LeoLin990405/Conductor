@@ -140,6 +140,207 @@ export function buildScopedBlackboardL1Brief({
   }
 }
 
+const NEGATED_DISPATCH_RE =
+  /(?:未|没|没有|并未|尚未|不|无需|暂不|不会|不再|切勿|严禁|禁止)\s*(?:\*{0,2}|`{0,1})\s*(?:自动|并行|同步|异步)?(?:派发|派出|分派|启动)/i
+
+const GHOST_DISPATCH_PATTERNS = Object.freeze([
+  /已(?:经)?(?:并行|同步|异步)?派发(?:了)?[\s\S]{0,24}(?:切片|worker|子任务|代理|任务|调研|架构|实现|审查|排障|后台)/i,
+  /已(?:经)?(?:在后台|并行|同步|异步)?(?:启动|派出|分派)(?:了)?[\s\S]{0,18}(?:worker|切片|子任务|代理|后台任务)/i,
+  /(?:均在|都在|已在|正在)后台(?:跑|运行|执行)[\s\S]{0,40}(?:自动唤醒|汇总汇报|完成后)/i,
+  /\b(?:dispatched|launched|spawned)\s+(?:(?:\d+|two|three|four|five)\s+)?(?:(?:parallel|background|async|read-only)\s+)*(?:workers?|slices?|tasks?|agents?)\b/i
+])
+
+/**
+ * Deterministic Anti-Ghost-Dispatch detector: catches when the brain claims in a plain `reply`
+ * that it dispatched background workers/slices while `workerCalls === 0 && fleetCalls === 0`.
+ * Carefully ignores negated statements like "我没有自动派发 build worker".
+ */
+export function detectGhostDispatchReply(
+  replyText,
+  { workerCalls = 0, fleetCalls = 0, delegationsCount = 0 } = {}
+) {
+  if (Number(workerCalls) > 0 || Number(fleetCalls) > 0 || Number(delegationsCount) > 0) {
+    return { isGhost: false, matchedPhrase: '' }
+  }
+  const text = String(replyText || '').trim()
+  if (!text) return { isGhost: false, matchedPhrase: '' }
+  for (const re of GHOST_DISPATCH_PATTERNS) {
+    const m = text.match(re)
+    if (!m) continue
+    const idx = m.index ?? 0
+    const prefixWindow = text.slice(Math.max(0, idx - 16), idx + m[0].length)
+    if (NEGATED_DISPATCH_RE.test(prefixWindow)) continue
+    return { isGhost: true, matchedPhrase: m[0].replace(/\s+/g, ' ').trim().slice(0, 60) }
+  }
+  return { isGhost: false, matchedPhrase: '' }
+}
+
+export function formatHistoryMessageForBrain(msg) {
+  const raw = String(msg?.content || '').slice(0, 1200)
+  if (msg?.role !== 'assistant') return raw
+  const delegations = Array.isArray(msg?.delegations) ? msg.delegations : []
+  const delCount = delegations.length
+  if (msg?.hostDispatchReceipt === true || (delCount > 0 && /^已(?:经)?(?:并行)?派发/.test(raw.trim()))) {
+    const summary = delegations
+      .slice(0, 6)
+      .map((d) => `${d.title || d.key}(${d.agentLabel || d.agentId || 'worker'}:${d.status || 'done'})`)
+      .join('、')
+    return `[宿主工具记录：该轮已通过工具真实启动 ${delCount} 个后台任务（${summary || '已记录'}）。新轮次如需派发必须直接调用 dispatch_batch/dispatch_worker 工具，严禁仅在回复里口头声称已派发。]`
+  }
+  if (delCount <= 0) return raw
+  return `[历史工具注记：该轮先通过 dispatch_batch/dispatch_worker 实际派发了 ${delCount} 个任务，再输出如下回复；新轮次如需派发必须先调用工具，严禁只模仿回复文案]\n${raw}`
+}
+
+/**
+ * Deterministic host-rendered dispatch receipt for `async_dispatched` turns (Pillar 1):
+ * eliminates the redundant Step-2 brain call and guarantees 1:1 ground truth between
+ * the visible receipt and actually spawned background jobs.
+ */
+export function buildHostAsyncDispatchReceipt({ assistantMsg, batchRes = null } = {}) {
+  const delegations = Array.isArray(assistantMsg?.delegations) ? assistantMsg.delegations : []
+  const spawnedIds = new Set(Array.isArray(batchRes?.spawnedJobIds) ? batchRes.spawnedJobIds : [])
+  const active = delegations.filter(
+    (d) => d && ((d.jobId && spawnedIds.has(d.jobId)) || (d.async && d.status === 'working'))
+  )
+  const items = active.length > 0 ? active : delegations.slice(-Math.max(1, Number(batchRes?.expectedCount || 1)))
+  const count = items.length
+  const hasBarrier = Boolean(batchRes?.barrierId)
+  const wakeLabel = hasBarrier ? '全部完成后汇总唤醒' : '各切片先完成先汇报'
+  const header =
+    count > 1
+      ? `已并行启动 **${count} 个后台切片**（${wakeLabel}）：`
+      : `已启动 **1 个后台任务**（完成后自动唤醒汇报）：`
+  const lines = [header, '']
+  items.forEach((d, idx) => {
+    const who = [d.agentLabel || d.agentId || 'auto', d.modelUsed || ''].filter(Boolean).join(' / ')
+    const modeTag = [d.workerRole || d.role || '', d.execMode || ''].filter(Boolean).join(' · ')
+    const outFile = d.outputFilePath ? ` → \`${d.outputFilePath.split('/').pop()}\`` : ''
+    lines.push(`${idx + 1}. **${d.title || d.key}**（${who}${modeTag ? `，${modeTag}` : ''}）${outFile}`)
+  })
+  const preFailed = Array.isArray(batchRes?.preSpawnFailures) ? batchRes.preSpawnFailures : []
+  if (preFailed.length > 0) {
+    lines.push('')
+    lines.push(`> ⚠️ 另有 ${preFailed.length} 个切片启动前失败，未进入后台队列。`)
+  }
+  lines.push('')
+  lines.push('可在右侧任务台查看实时轨迹与日志，无需手动轮询。')
+  return lines.join('\n')
+}
+
+export function buildGhostDispatchCorrectionPrompt(matchedPhrase, nextMeter) {
+  return `[GHOST_DISPATCH_REJECTED] 你刚才在 reply 中声称「${matchedPhrase || '已派发后台任务'}」，但本轮实际 workerCalls=0、fleetCalls=0，没有任何 Worker 被真实启动！严禁在 reply 里假装已派发。请立刻调用 dispatch_batch / dispatch_worker 工具（或输出对应 JSON）执行派发；如果确实无需派发，请直接回答内容且不要声称已派发。\n\n${nextMeter}`
+}
+
+/**
+ * Evaluate Anti-Ghost-Dispatch Gate for a candidate reply; returns `'allow' | 'retry' | 'abort'`.
+ * Keeps turn-executor.mjs concise while enforcing deterministic retry & fail-closed behavior.
+ */
+export function enforceGhostDispatchGate({
+  finalContent,
+  raw,
+  step,
+  maxSteps,
+  turnState,
+  assistantMsg,
+  thread,
+  worktreeInfo,
+  brain,
+  loopMessages,
+  updateMeter,
+  recordThreadEvent,
+  persistAndNotify
+}) {
+  const ghostCheck = detectGhostDispatchReply(finalContent, {
+    workerCalls: turnState.workerCalls,
+    fleetCalls: turnState.fleetCalls,
+    delegationsCount: (assistantMsg.delegations || []).length
+  })
+  if (!ghostCheck.isGhost) return 'allow'
+  recordThreadEvent(thread.id, {
+    turnId: assistantMsg.id,
+    worktreePath: worktreeInfo.path,
+    worktreeName: worktreeInfo.displayName,
+    type: 'step.ghost_dispatch_blocked',
+    payload: {
+      step,
+      retryCount: turnState.ghostRetries + 1,
+      matchedPhrase: ghostCheck.matchedPhrase,
+      preview: finalContent.slice(0, 180)
+    }
+  })
+  if (turnState.ghostRetries < 2 && step < maxSteps) {
+    turnState.ghostRetries += 1
+    assistantMsg.intro = '检测到主管口头假派发（未实际调用 dispatch_batch），正在强制重试真实派发…'
+    loopMessages.push({ role: 'assistant', content: raw || finalContent })
+    loopMessages.push({
+      role: 'user',
+      content: buildGhostDispatchCorrectionPrompt(ghostCheck.matchedPhrase, updateMeter(step + 1))
+    })
+    persistAndNotify()
+    return 'retry'
+  }
+  assistantMsg.status = 'error'
+  assistantMsg.error =
+    '主管模型连续声称已派发但未实际调用 dispatch_worker/dispatch_batch，已拦截假派发并停止本轮，请点击「从头重跑」或切换主管模型。'
+  assistantMsg.content = ''
+  assistantMsg.brainLabel = brain.label
+  assistantMsg.finishedAt = Date.now()
+  updateMeter(step)
+  recordThreadEvent(thread.id, {
+    turnId: assistantMsg.id,
+    worktreePath: worktreeInfo.path,
+    worktreeName: worktreeInfo.displayName,
+    type: 'turn.failed',
+    payload: {
+      stepCount: step,
+      workerCalls: 0,
+      reason: 'ghost_dispatch_exhausted',
+      matchedPhrase: ghostCheck.matchedPhrase
+    }
+  })
+  thread.updatedAt = Date.now()
+  persistAndNotify()
+  return 'abort'
+}
+
+export function finalizeHostAsyncDispatchTurn({
+  assistantMsg,
+  batchRes,
+  brain,
+  step,
+  turnState,
+  thread,
+  worktreeInfo,
+  prefixTracker,
+  updateMeter,
+  recordThreadEvent,
+  persistAndNotify
+}) {
+  assistantMsg.content = buildHostAsyncDispatchReceipt({ assistantMsg, batchRes })
+  assistantMsg.hostDispatchReceipt = true
+  assistantMsg.status = 'done'
+  assistantMsg.brainLabel = brain.label
+  assistantMsg.finishedAt = Date.now()
+  updateMeter(step)
+  recordThreadEvent(thread.id, {
+    turnId: assistantMsg.id,
+    worktreePath: worktreeInfo.path,
+    worktreeName: worktreeInfo.displayName,
+    type: 'turn.completed',
+    payload: {
+      status: 'done',
+      stepCount: step,
+      workerCalls: turnState.workerCalls,
+      hostDispatchReceipt: true,
+      spawnedJobIds: batchRes?.spawnedJobIds || [],
+      contentPreview: assistantMsg.content.slice(0, 320),
+      ...prefixTracker.buildTurnPrefixTelemetry()
+    }
+  })
+  thread.updatedAt = Date.now()
+  persistAndNotify()
+}
+
 export function forwardSecurityAuditEvents({
   events,
   fallbackType,
@@ -510,7 +711,7 @@ export async function assembleTurnContext({
       .slice(-6)
       .map((m) => ({
         role: m.role,
-        content: String(m.content || '').slice(0, 1200)
+        content: formatHistoryMessageForBrain(m)
       }))
 
     loopMessages = []

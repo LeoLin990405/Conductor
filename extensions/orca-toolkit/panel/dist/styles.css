@@ -595,6 +595,7 @@ html, body, #app {
   align-items: center;
   gap: 4px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .btn-compact.primary {
   background: var(--accent-solid);
@@ -847,17 +848,18 @@ html, body, #app {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  overflow: hidden;
   transition: background-color 100ms ease;
 }
 .cli-row + .cli-row { border-top: 1px solid var(--line-1); }
 .cli-row:hover { background: var(--bg-hover); }
 .cli-row.is-outdated { background: var(--warn-soft); }
 
-.cli-left { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
-.cli-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.cli-name { font-size: 12px; font-weight: 540; color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ch-tag { font-size: 10px; color: var(--ink-3); }
-.cli-ver { font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cli-left { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.cli-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 58%; }
+.cli-name { font-size: 12px; font-weight: 540; color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ch-tag { font-size: 10px; color: var(--ink-3); white-space: nowrap; flex-shrink: 0; }
+.cli-ver { font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .busy-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--warn); flex-shrink: 0; }
 
 .row-hover-only { opacity: 0; transition: opacity 100ms ease; }

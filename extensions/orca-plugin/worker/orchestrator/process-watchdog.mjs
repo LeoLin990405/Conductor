@@ -26,8 +26,25 @@ const MAX_INLINE_OUTPUT_CHARS = 7000
 const ARCHIVE_LOG_THRESHOLD_CHARS = 2000
 
 /**
+ * Per-role hard ceilings for watchdog automatic extension (`autoExtendCapSec`):
+ * prevents read-only planning/research/review workers from being endlessly extended
+ * (e.g. when a planning worker accidentally launches a 60+ minute full CI test suite).
+ */
+export const ROLE_WATCHDOG_CEILING_SEC = Object.freeze({
+  research: 1800,
+  review: 1800,
+  architect: 2400,
+  debug: 5400,
+  implement: 5400,
+  fleet: 2700,
+  worker: 5400,
+  shell: 1800
+})
+
+/**
  * Role-adaptive timeout policy:
- * replaces rigid wall-clock killing with an activity watchdog (`idleSec`) + safety ceiling (`maxSec`).
+ * replaces rigid wall-clock killing with an activity watchdog (`idleSec`) + safety ceiling (`maxSec`)
+ * + per-role auto-extension hard cap (`autoExtendCapSec`).
  */
 export function resolveAdaptiveTimeoutPolicy(command = '', explicitTimeoutSec = null, { roleHint = '' } = {}) {
   const cmd = String(command || '').trim()
@@ -35,6 +52,7 @@ export function resolveAdaptiveTimeoutPolicy(command = '', explicitTimeoutSec = 
   const isWorker = /(?:^|[\s({]|&&|\|\||;|(?<![><&])&(?![>&]))sa-worker(?:\s|$)/.test(cmd)
   const roleMatch = cmd.match(/--role\s+([a-zA-Z0-9_-]+)/)
   const role = String(roleHint || (roleMatch ? roleMatch[1] : '')).trim().toLowerCase()
+  const effectiveRole = role || (isFleet ? 'fleet' : isWorker ? 'worker' : 'shell')
 
   let defaultIdleSec = 90
   let defaultMaxSec = 300
@@ -45,11 +63,15 @@ export function resolveAdaptiveTimeoutPolicy(command = '', explicitTimeoutSec = 
     if (role === 'research' || role === 'review') {
       defaultIdleSec = 300
       defaultMaxSec = 1800
+    } else if (role === 'architect') {
+      defaultIdleSec = 360
+      defaultMaxSec = 1800
     } else {
       defaultIdleSec = 420
       defaultMaxSec = 3600
     }
   }
+  const roleCapSec = ROLE_WATCHDOG_CEILING_SEC[effectiveRole] ?? MAX_ADAPTIVE_TIMEOUT_SEC
 
   const rawExp =
     explicitTimeoutSec === null || explicitTimeoutSec === undefined || explicitTimeoutSec === '' || explicitTimeoutSec === 'auto'
@@ -57,10 +79,22 @@ export function resolveAdaptiveTimeoutPolicy(command = '', explicitTimeoutSec = 
       : Number(explicitTimeoutSec)
 
   if (rawExp === null || !Number.isFinite(rawExp)) {
-    return { idleSec: defaultIdleSec, maxSec: defaultMaxSec, mode: 'adaptive', role: role || (isFleet ? 'fleet' : isWorker ? 'worker' : 'shell') }
+    return {
+      idleSec: defaultIdleSec,
+      maxSec: defaultMaxSec,
+      autoExtendCapSec: Math.max(defaultMaxSec, roleCapSec),
+      mode: 'adaptive',
+      role: effectiveRole
+    }
   }
   if (rawExp === 0) {
-    return { idleSec: defaultIdleSec, maxSec: MAX_ADAPTIVE_TIMEOUT_SEC, mode: 'watchdog-only', role: role || (isFleet ? 'fleet' : isWorker ? 'worker' : 'shell') }
+    return {
+      idleSec: defaultIdleSec,
+      maxSec: MAX_ADAPTIVE_TIMEOUT_SEC,
+      autoExtendCapSec: MAX_ADAPTIVE_TIMEOUT_SEC,
+      mode: 'watchdog-only',
+      role: effectiveRole
+    }
   }
   const clampedMax = Math.max(5, Math.min(MAX_ADAPTIVE_TIMEOUT_SEC, Math.round(rawExp)))
   let effectiveMax = clampedMax
@@ -75,8 +109,9 @@ export function resolveAdaptiveTimeoutPolicy(command = '', explicitTimeoutSec = 
   return {
     idleSec: effectiveIdle,
     maxSec: effectiveMax,
+    autoExtendCapSec: Math.max(effectiveMax, roleCapSec),
     mode: 'explicit',
-    role: role || (isFleet ? 'fleet' : isWorker ? 'worker' : 'shell')
+    role: effectiveRole
   }
 }
 

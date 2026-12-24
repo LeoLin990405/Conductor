@@ -256,12 +256,37 @@ export function createSafeModelDict(rawModels = null) {
 }
 
 /**
+ * Unwrap Orca ACP tuple-encoded model IDs (e.g. `["deepseek-account","deepseek-v4-pro"]`)
+ * into a safe canonical `provider/model` string before strict `SAFE_MODEL_ID_RE` validation.
+ */
+function unwrapTupleModelId(rawId) {
+  const s = String(rawId ?? '').trim()
+  if (!s.startsWith('[')) return s
+  try {
+    const parsed = JSON.parse(s)
+    if (Array.isArray(parsed) && parsed.length >= 2) {
+      const p = String(parsed[0] ?? '').trim()
+      const m = String(parsed[1] ?? '').trim()
+      if (p && m) return `${p}/${m}`
+      if (m) return m
+    }
+  } catch {
+    // fall through to strict validator
+  }
+  return s
+}
+
+/**
  * Normalize a discovered model entry from any source (Orca ACP, `pi`, `:8093` bridge, roster).
  */
 export function normalizeDiscoveredModelEntry(raw) {
   if (!raw || typeof raw !== 'object') return null
   const aCheck = validateArenaAgentId(raw.agentId || raw.agent || '')
-  const mCheck = validateArenaModelId(raw.modelId || raw.id || '')
+  const rawModelInput =
+    raw.provider && raw.model
+      ? `${String(raw.provider).trim()}/${String(raw.model).trim()}`
+      : unwrapTupleModelId(raw.modelId || raw.model || raw.id || '')
+  const mCheck = validateArenaModelId(rawModelInput)
   if (!aCheck.ok || !mCheck.ok) return null
   const agentId = aCheck.value
   const modelId = mCheck.value
@@ -292,12 +317,19 @@ export function inferModelCapabilityPrior(entry) {
   const mid = String(entry?.modelId || '').toLowerCase()
   const efforts = Array.isArray(entry?.efforts) ? entry.efforts : []
   const supportsThinking =
-    efforts.length > 0 || /(?:reason|think|r1|o3|o4|opus|astra|step-5|step-6|pro|max|deep)/i.test(mid)
+    efforts.length > 0 ||
+    /(?:reason|think|r[1-9]|o[3-9]|opus|fable|astra|sol|terra|luna|neon|carbon|helium|orchestrator|step-(?:[5-9]|[1-9]\d)|pro|max|ultra|deep)/i.test(
+      mid
+    )
 
   let tier = 'balanced'
-  if (/(?:mini|flash|fast|haiku|lite|nano|turbo|air|small)/i.test(mid)) {
+  if (/(?:^|[-_/.:])(?:mini|flash|fast|haiku|lite|nano|turbo|air|small|hydrogen)(?:$|[-_/.:])/i.test(mid)) {
     tier = 'fast'
-  } else if (/(?:opus|pro|max|ultra|deep|reason|o3|o4|astra|codex|step-[5-9]|gpt-[5-9]|sonnet-4\.[5-9]|sonnet-5)/i.test(mid)) {
+  } else if (
+    /(?:opus|fable|pro|max|ultra|deep|reason|o[3-9]|astra|sol|terra|luna|neon|carbon|helium|orchestrator|codex|step-(?:[5-9]|[1-9]\d)|gpt-(?:[5-9]|[1-9]\d)|sonnet-(?:4\.[5-9]|[5-9]|[1-9]\d)|grok-(?:[4-9]|[1-9]\d)|glm-(?:[5-9]|[1-9]\d)|deepseek-(?:v[4-9]|r[2-9])|kimi-k(?:[3-9]|[1-9]\d)|minimax-m(?:[4-9]|[1-9]\d))/i.test(
+      mid
+    )
+  ) {
     tier = 'deep'
   }
 

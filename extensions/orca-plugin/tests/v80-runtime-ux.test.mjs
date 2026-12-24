@@ -26,7 +26,8 @@ import {
 } from '../worker/orchestrator/supervisor-chat.mjs'
 
 test('P0-1: zcode auto-prefixes zai/ on bare model IDs and dsh does not invent a headless model', () => {
-  assert.equal(CLI_CAPABILITIES.zcode.fallbackModels[0], 'zai/glm-5.3')
+  assert.match(CLI_CAPABILITIES.zcode.fallbackModels[0], /^zai\/glm-5\./)
+  assert.ok(CLI_CAPABILITIES.zcode.fallbackModels.includes('zai/glm-5.4'))
   assert.deepEqual(CLI_CAPABILITIES.dsh.fallbackModels, [])
 
   const dsh = buildHeadlessCommandSpec(

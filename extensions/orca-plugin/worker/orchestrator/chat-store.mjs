@@ -297,6 +297,7 @@ export function slimMessageForTransport(m, { isRecentMsg = false, contentCap = 6
   if (m.groundingCheck) out.groundingCheck = m.groundingCheck
   if (m.resumeCount) out.resumeCount = m.resumeCount
   if (m.isAsyncWakeup) out.isAsyncWakeup = true
+  if (m.hostDispatchReceipt) out.hostDispatchReceipt = true
   if (m.wakeupJobId) out.wakeupJobId = m.wakeupJobId
   if (m.wakeupJobTitle) out.wakeupJobTitle = m.wakeupJobTitle
   if (m.wakeupJobStatus) out.wakeupJobStatus = m.wakeupJobStatus

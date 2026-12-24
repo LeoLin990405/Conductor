@@ -357,7 +357,8 @@ export function buildFreehandSystemPrompt({
     'Runtime:',
     `- Workspace: ${worktreeName || 'default'} (${worktreePath || os.homedir()})`,
     `- Memory ($SA_MEMORY_FILE): ${memoryFile} | Scratch ($SA_SCRATCH_DIR): ${scratchDir} | Blackboard ($SA_BLACKBOARD_BRIEF_FILE)`,
-    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, `dispatch_batch` (`wakeupPolicy:"barrier"`) or `dispatch_pipeline` for multi-wave work, `--role architect` for planning, `subagents:"auto"|N`; parallel `build` auto-isolates worktrees.',
+    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, `--role architect` for planning, `subagents:"auto"|N`; parallel `build` auto-isolates worktrees.',
+    '- Parallel slicing: split composite work into 2–5 small single-concern slices (5–15m each) across vendors via `dispatch_batch` (NEVER one giant worker); default `wakeupPolicy:"each"` for independent slices, `"barrier"` only for strict joins (`dispatch_pipeline` for multi-wave); `plan` slices forbid full test suites.',
     `- Fleet (${fleetHosts.length} nodes${blockedNote}; sa-fleet): use \`dispatch_fleet\` for remote hosts/ego.`
   ]
   if (cleanHost === 'auto') {

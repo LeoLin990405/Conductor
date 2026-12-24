@@ -280,7 +280,7 @@ test('v4.8 resolveWorkerExecutionProfile & buildHeadlessCommandSpec translate mo
   const pArch = resolveWorkerExecutionProfile({ agent: { id: 'claude', orcaAgent: 'claude' }, role: 'architect' })
   assert.equal(pArch.mode, 'plan')
   assert.equal(pArch.effort, 'high')
-  assert.equal(pArch.model, 'fable')
+  assert.equal(pArch.model, 'opus')
 
   const pRes = resolveWorkerExecutionProfile({ agent: { id: 'claude', orcaAgent: 'claude' }, role: 'research' })
   assert.equal(pRes.mode, 'plan')

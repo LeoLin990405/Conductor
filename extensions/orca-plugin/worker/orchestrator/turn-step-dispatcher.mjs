@@ -619,7 +619,7 @@ export function createTurnStepDispatcher({
         vendor: initPillId.vendor,
         command: act.command,
         timeoutSec: act.timeoutSec,
-        maxSec: timeoutPolicy.maxSec,
+        maxSec: timeoutPolicy.maxSec, autoExtendCapSec: timeoutPolicy.autoExtendCapSec, workerRole: timeoutPolicy.role,
         idleSec: timeoutPolicy.idleSec,
         timeoutMode: timeoutPolicy.mode,
         extendedSec: 0,

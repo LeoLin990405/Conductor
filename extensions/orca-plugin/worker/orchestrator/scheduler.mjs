@@ -702,20 +702,30 @@ export function evaluateJobLiveness({
 
     // Silently auto-extend underlying subprocess ceiling while genuinely alive (eliminates manual +15m)
     // v12.3: never auto-extend when watchdog flagged sustained sleep/resident-MCP idle polling.
+    // v12.11: enforce per-role `autoExtendCapSec` so read-only research/review/architect slices
+    // cannot be auto-extended indefinitely (e.g. if a plan worker accidentally runs full CI pytest).
     const elapsedSec = Math.max(0, (nowMs - Number(job.startedAt || nowMs)) / 1000)
     const maxSec = Number(p.maxSec || 1800)
+    const extendCapSec = Number(p.autoExtendCapSec || 0)
+    const atRoleCap = extendCapSec > 0 && maxSec >= extendCapSec
+    if (atRoleCap && !idlePolling) {
+      p.livenessLabel = hasSubagents ? `已达角色上限（${procCount} 子进程）` : '已达角色上限（停止顺延）'
+    }
     if (
       !idlePolling &&
+      !atRoleCap &&
       typeof job.extender?.extend === 'function' &&
       maxSec > 0 &&
       elapsedSec >= maxSec * autoExtendRatio &&
       nowMs - Number(tracker.lastAutoExtendAt || 0) >= 60_000
     ) {
+      const requestedAddSec = extendCapSec > 0 ? Math.min(900, Math.max(60, extendCapSec - maxSec)) : 900
       try {
-        const ext = job.extender.extend(900)
+        const ext = job.extender.extend(requestedAddSec)
         if (ext?.ok) {
-          p.maxSec = ext.maxSec || maxSec + 900
-          p.extendedSec = Number(p.extendedSec || 0) + Number(ext.addedSec || 900)
+          const nextMax = ext.maxSec || maxSec + requestedAddSec
+          p.maxSec = extendCapSec > 0 ? Math.min(extendCapSec, nextMax) : nextMax
+          p.extendedSec = Number(p.extendedSec || 0) + Number(ext.addedSec || requestedAddSec)
           tracker.lastAutoExtendAt = nowMs
           autoExtended = true
         }

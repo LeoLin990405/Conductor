@@ -65,6 +65,7 @@ function printHelp() {
 
 Usage:
   sa-ctl chat [--thread <id>] [--worktree <path|id:...|active>] [--new]
+  sa-ctl status [--json]
   sa-ctl ping [--socket <path>]
   sa-ctl threads [--json]
   sa-ctl snapshot [threadId] [--refresh]
@@ -134,6 +135,29 @@ async function main() {
       worktreeSelector: normalizeWorktreeSelector(flags.worktree),
       startNew: Boolean(flags.new)
     })
+    return
+  }
+
+  if (command === 'status') {
+    const [pingRes, threadsRes] = await Promise.all([invoke('ping'), invoke('listThreads')])
+    const list = Array.isArray(threadsRes?.threads) ? threadsRes.threads : []
+    const runningIds = Array.isArray(threadsRes?.runningThreadIds) ? threadsRes.runningThreadIds : []
+    const payload = {
+      ok: true,
+      socketPath,
+      pid: pingRes?.pid ?? null,
+      activeThreadId: threadsRes?.activeThreadId || null,
+      threadsCount: list.length,
+      runningThreadsCount: runningIds.length,
+      runningThreadIds: runningIds
+    }
+    if (flags.json) {
+      console.log(JSON.stringify(payload, null, 2))
+      return
+    }
+    console.log(
+      `Super-Agent Online · pid=${payload.pid ?? '?'} · threads=${payload.threadsCount} · running=${payload.runningThreadsCount} · active=${payload.activeThreadId || '-'}`
+    )
     return
   }
 

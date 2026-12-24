@@ -446,8 +446,6 @@ test('P1-2 & end-to-end supervisor-chat: injects live [Active Background Jobs] i
           label: '产线2调研'
         })
       ].join('\n')
-    } else if (callIdx === 2) {
-      content = JSON.stringify({ action: 'reply', content: '已派发产线1和产线2。' })
     }
     return {
       ok: true,
@@ -513,7 +511,7 @@ test('P1-2 & end-to-end supervisor-chat: injects live [Active Background Jobs] i
   try {
     const sent1 = await mgr.sendMessage({ text: '并行启动两条调研产线', worktreeSelector: `path:${tmp}` })
     const tid = sent1.threadId
-    await waitFor(() => jobStarted.length === 2 && brainCalls.length >= 2)
+    await waitFor(() => jobStarted.length === 2 && brainCalls.length >= 1 && !mgr.getSnapshot(tid).runningThreadIds.includes(tid))
 
     // Verify disabledVendors propagated into bashRunner AND step.dispatched/cursor never recorded "sa-worker"
     assert.deepEqual(jobStarted[0].disabledVendors, ['xai', 'cursor'])
@@ -540,8 +538,8 @@ test('P1-2 & end-to-end supervisor-chat: injects live [Active Background Jobs] i
 
     // Turn 2: send a `new` user message while BOTH jobs are still running -> Brain must receive [Active Background Jobs (2)]
     await mgr.sendMessage({ threadId: tid, text: '现在两条产线还在跑吗？' })
-    await waitFor(() => brainCalls.length >= 3)
-    const newTurnMessagesText = brainCalls[2].map((m) => m.content).join('\n')
+    await waitFor(() => brainCalls.length >= 2)
+    const newTurnMessagesText = brainCalls[1].map((m) => m.content).join('\n')
     assert.match(newTurnMessagesText, /\[Active Background Jobs \(2\)/)
     assert.match(newTurnMessagesText, /outputFile=.*s1\.md/)
     assert.match(newTurnMessagesText, /outputFile=.*s2\.md/)
@@ -550,8 +548,8 @@ test('P1-2 & end-to-end supervisor-chat: injects live [Active Background Jobs] i
 
     // Now settle jobA (quota failure) while jobB is STILL RUNNING -> async_wakeup turn must receive [Active Background Jobs (1)] for jobB!
     releaseJobA()
-    await waitFor(() => brainCalls.length >= 4)
-    const wakeupMessagesText = brainCalls[3].map((m) => m.content).join('\n')
+    await waitFor(() => brainCalls.length >= 3)
+    const wakeupMessagesText = brainCalls[2].map((m) => m.content).join('\n')
     assert.match(wakeupMessagesText, /\[ASYNC_JOB_EVENT/)
     assert.match(wakeupMessagesText, /\[Active Background Jobs \(1\)/)
     assert.match(wakeupMessagesText, /outputFile=.*s2\.md/, 'wakeup context must show still-running sibling jobB')

@@ -10,7 +10,7 @@ Coordinate parallel coding agents across isolated git worktrees, route tasks wit
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.10.0"><img src="https://img.shields.io/badge/release-v12.10.0-2563EB?style=flat-square" alt="Release v12.10.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.12.0"><img src="https://img.shields.io/badge/release-v12.12.0-2563EB?style=flat-square" alt="Release v12.12.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 Orca Plugins"></a>
   <a href="#3-verification-engineering-and-anti-entropy"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -149,8 +149,8 @@ Cross-domain imports must pass through each domain's `index.mjs` barrel, and all
 ## Core Capabilities
 
 ### 1. Event-Driven Orchestration & Multi-Wave Pipelines
-- **Structured Pure Dispatcher**: Replaces fragile shell-string assembly with typed actions (`dispatch_worker`, `dispatch_batch`, `dispatch_pipeline`, `dispatch_fleet`, in-process `board` and `memory`, `ask`, `reply`) compiled deterministically with zero shell-injection surface.
-- **L1 × L2 Parallel Fan-Out & Multi-Wave Queues**: Dispatch up to 8 parallel L1 workers in a single batch with a bounded `M × N ≤ 18` L2 sub-agent budget; chain 1–6 waves (`plan → implement → cross-vendor review → fix → merge`) automatically via `dispatch_pipeline` and single-wakeup `wakeupPolicy: "barrier"`.
+- **Structured Pure Dispatcher with Native Tool Calling & Anti-Ghost-Dispatch Cure**: Replaces fragile shell-string assembly with typed actions (`dispatch_worker`, `dispatch_batch`, `dispatch_pipeline`, `dispatch_fleet`, in-process `board` and `memory`, `ask`, `reply`), supported by native OpenAI Function Calling (`SUPERVISOR_OPENAI_TOOLS` with automatic `400/422` fallback), deterministic host-rendered async dispatch receipts, and an Anti-Ghost-Dispatch safety gate.
+- **L1 × L2 Parallel Fan-Out & Multi-Wave Queues**: Dispatch up to 8 fine-grained parallel L1 workers in a single batch with a bounded `M × N ≤ 18` L2 sub-agent budget and per-role watchdog ceilings (`research/review: 1800s`, `architect: 2400s`, `implement/debug: 5400s`); chain 1–6 waves (`plan → implement → cross-vendor review → fix → merge`) automatically via `dispatch_pipeline` and `wakeupPolicy: "each" | "barrier"`.
 - **Per-Worker Capability Grants**: Assign specific `skills` and allowlisted `mcps` per worker with fail-closed static scanning and ephemeral `0700`/`0600` configs; isolate headless `claude -p` workers with `--strict-mcp-config` by default.
 - **Pre-Send Prompt Refiner, Autopilot & Live Telemetry**: Refine ambiguous requests with an emergent local profile (`~/.conductor/personal-profile.json`), confirm once at entry to enable mid-run Autopilot (gating only genuinely destructive actions), monitor 2s live worker logs/traces/diffs, and receive one consolidated delivery ledger at completion.
 
@@ -160,7 +160,7 @@ Cross-domain imports must pass through each domain's `index.mjs` barrel, and all
   - **Tier 1 (`1.0x`)** — Real verified production runs (`sa-verify` / approved review; the **only** tier permitted to auto-promote to `trusted`)
   - **Tier 2 (`0.6x`)** — Built-in 5-role anti-contamination `warmstart-v1` suite (`implement`, `debug`, `review`, `architect`, `research`) or safely imported external JSONL datasets (`--dataset`)
   - **Tier 3 (`0.25x`)** — Weak-Beta priors mapped from public benchmark profiles
-- **Model Radar & Preemptible Idle Arena**: Automatically discovers new models from local ACP, `pi --list-models`, and localhost bridges, and benchmarks them only when Conductor is completely idle (5-gate admission + `AbortController` preemption on user activity) inside read-only Node `--permission` sandboxes.
+- **Model Radar & Preemptible Idle Arena**: Automatically discovers new models from local ACP, ZCode, `pi --list-models`, and localhost bridges using version-agnostic capability priors and live catalog defaults, benchmarking newly released models only when Conductor is completely idle (5-gate admission + `AbortController` preemption on user activity) inside read-only Node `--permission` sandboxes.
 
 ### 3. Verification Engineering and Anti-Entropy
 - **4-Layer Independent Verification (`bin/sa-verify`)**:
@@ -193,7 +193,7 @@ All standalone CLIs live in [`extensions/orca-plugin/bin/`](extensions/orca-plug
 | `sa-fleet` | Optional multi-machine SSH / browser fleet dispatcher |
 | `sa-harness-profile` | Inspect and dry-run 3-tier `.conductor/harness.json` resolution |
 | `sa-skill-hub` | On-demand scanned cold-storage skill lookup and auditing |
-| `sa-ctl` | Local supervisor health ping (`activeJobsCount`, `busy`), control CLI, and Orca Mobile interactive terminal (`sa-ctl chat`) |
+| `sa-ctl` | Local supervisor health ping (`activeJobsCount`, `busy`), live job status (`sa-ctl status`), control CLI, and Orca Mobile interactive terminal (`sa-ctl chat`) |
 
 ### Common CLI Examples
 
@@ -268,7 +268,7 @@ Conductor/
 │   └── shared-ui/                # Shared UI primitives synced across plugins
 ├── scripts/                      # Panel bundlers, parity checks, CodexBar snapshot script
 ├── DESIGN.md                     # Architecture & design notes
-├── CHANGELOG.md                  # Full release history (v6.0.0 → v12.10.0)
+├── CHANGELOG.md                  # Full release history (v6.0.0 → v12.12.0)
 └── package.json
 ```
 
@@ -288,5 +288,5 @@ npm run validate:all                       # Validate all 3 Orca plugin manifest
 
 ## Changelog & License
 
-- **Changelog**: Full version-by-version release history (`v6.0.0` → `v12.10.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
+- **Changelog**: Full version-by-version release history (`v6.0.0` → `v12.12.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
 - **License**: [MIT License](LICENSE) · Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

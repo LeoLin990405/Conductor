@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Cpu, RefreshCw, Sliders, Terminal } from 'lucide-react'
 import { formatResetShort } from '../../../../ui-shared/ipc'
 import { VendorIcon } from '../../../../ui-shared/VendorIcon'
+import { resolveAgentModelSuggestions } from '../../lib/modelSuggestions'
 import { supervisorApi } from '../../lib/supervisorApi'
 import { SupervisorSnapshot } from '../../lib/types'
 import { RailBlackboardTab } from './RailBlackboardTab'
@@ -312,7 +313,7 @@ export function RolesPanel({
             {roles.map((r) => {
               const curAgent = bindings[r.id] || 'auto'
               const prof = profiles[r.id] || {}
-              const modelSuggestions = snap.agentModels?.[curAgent] || []
+              const modelSuggestions = resolveAgentModelSuggestions(curAgent, roster, snap.agentModels, snap.cliCapabilities)
               return (
                 <div key={r.id} className="fd-role-card">
                   <div className="fd-role-label">{r.label}</div>

@@ -352,11 +352,86 @@ export function resolveWorktreePath({ task = null, mission = null, worktrees = [
   return worktrees[0]?.path || null
 }
 
+const CORE_MODEL_PROBE_AGENTS = Object.freeze(['claude', 'codex', 'grok', 'dsh', 'pi', 'omp', 'antigravity'])
+const SKIP_DYNAMIC_MODEL_PROBE_AGENTS = new Set(['opencode'])
+const DEFAULT_ZCODE_FALLBACK_MODELS = Object.freeze(['zai/glm-5.4', 'zai/glm-5.3', 'zai/glm-5.1', 'zai/glm-4.7'])
+
 /**
- * Probe installed Orca ACP agent models + optional local `pi --list-models`.
+ * Best-effort read-only probe of local `~/.zcode/v2/provider_config.json` (reads ONLY
+ * non-secret `modelId` strings, refuses symlinks) merged with known Z.AI GLM models so
+ * ZCode (`glm-53`) always has live model suggestions even when `orca agent models --agent zcode`
+ * reports unsupported.
  */
-export async function probeInstalledAgentModels({ orcaRunner = runOrcaJson, prevModels = {} } = {}) {
-  const probeAgents = ['claude', 'codex', 'grok', 'dsh']
+export function probeZcodeLocalModels({
+  configPath = path.join(os.homedir(), '.zcode', 'v2', 'provider_config.json'),
+  fallbackModels = DEFAULT_ZCODE_FALLBACK_MODELS
+} = {}) {
+  const discovered = []
+  const seen = new Set()
+  const pushModel = (rawId, isDefault = false) => {
+    const clean = String(rawId || '').trim()
+    if (!clean || !/^[a-zA-Z0-9._:/-]{2,80}$/.test(clean)) return
+    const normalized = clean.includes('/') ? clean.toLowerCase() : `zai/${clean.toLowerCase()}`
+    if (seen.has(normalized)) return
+    seen.add(normalized)
+    const shortLabel = normalized.includes('/') ? normalized.split('/').slice(1).join('/') : normalized
+    discovered.push({
+      id: normalized,
+      label: isDefault ? `${shortLabel} (本地默认)` : shortLabel,
+      isDefault: Boolean(isDefault),
+      provider: normalized.split('/')[0],
+      model: shortLabel,
+      efforts: ['low', 'high', 'max']
+    })
+  }
+  try {
+    if (configPath && fs.existsSync(configPath)) {
+      const st = fs.lstatSync(configPath)
+      if (!st.isSymbolicLink() && st.isFile() && st.size <= 512 * 1024) {
+        const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+        const walk = (node, depth = 0) => {
+          if (!node || typeof node !== 'object' || depth > 5) return
+          if (Array.isArray(node)) {
+            for (const item of node) walk(item, depth + 1)
+            return
+          }
+          for (const [k, v] of Object.entries(node)) {
+            if (/key|token|secret|pass|auth|cookie/i.test(k)) continue
+            if (typeof v === 'string' && /^model(?:id|name)?$/i.test(k)) {
+              pushModel(v, discovered.length === 0)
+            } else if (v && typeof v === 'object') {
+              walk(v, depth + 1)
+            }
+          }
+        }
+        walk(parsed)
+      }
+    }
+  } catch {
+    // non-fatal: fall through to static Z.AI models
+  }
+  for (const fb of Array.isArray(fallbackModels) ? fallbackModels : []) {
+    pushModel(fb, discovered.length === 0)
+  }
+  return discovered.slice(0, 12)
+}
+
+/**
+ * Probe installed Orca ACP agent models (dynamically merging `orca agent installed` IDs
+ * so newly installed vendor CLIs are discovered automatically) + optional local `pi --list-models`
+ * + local `~/.zcode` config models.
+ */
+export async function probeInstalledAgentModels({
+  orcaRunner = runOrcaJson,
+  prevModels = {},
+  installedAgents = null
+} = {}) {
+  const dynamicList = Array.isArray(installedAgents)
+    ? installedAgents
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter((id) => id && /^[a-z0-9._-]{1,48}$/.test(id) && !SKIP_DYNAMIC_MODEL_PROBE_AGENTS.has(id))
+    : []
+  const probeAgents = Array.from(new Set([...CORE_MODEL_PROBE_AGENTS, ...dynamicList])).slice(0, 16)
   const modelResults = await Promise.allSettled(
     probeAgents.map((aid) => orcaRunner(['agent', 'models', '--agent', aid], { timeoutMs: 8000 }))
   )
@@ -365,7 +440,7 @@ export async function probeInstalledAgentModels({ orcaRunner = runOrcaJson, prev
     const aid = probeAgents[i]
     const res = modelResults[i]
     if (res.status === 'fulfilled' && Array.isArray(res.value?.models) && res.value.models.length > 0) {
-      nextMap[aid] = res.value.models.slice(0, 14).map((m) => {
+      nextMap[aid] = res.value.models.slice(0, 20).map((m) => {
         const identity = parseModelIdentity(m?.id)
         return {
           id: m.id,
@@ -378,7 +453,12 @@ export async function probeInstalledAgentModels({ orcaRunner = runOrcaJson, prev
       })
     }
   }
-  // Best-effort `pi --list-models` for StepFun models (non-blocking)
+  // Enrich `zcode` when `orca agent models --agent zcode` is unsupported
+  if (!Array.isArray(nextMap.zcode) || nextMap.zcode.length === 0) {
+    const zcodeModels = probeZcodeLocalModels()
+    if (zcodeModels.length > 0) nextMap.zcode = zcodeModels
+  }
+  // Best-effort `pi --list-models` enrichment (merges any models not already returned by `orca agent models --agent pi`)
   try {
     const { stdout } = await execFileAsync('pi', ['--list-models'], {
       timeout: 3000,
@@ -395,7 +475,18 @@ export async function probeInstalledAgentModels({ orcaRunner = runOrcaJson, prev
         })
       }
     }
-    if (piModels.length > 0) nextMap.pi = piModels.slice(0, 14)
+    if (piModels.length > 0) {
+      const existing = Array.isArray(nextMap.pi) ? nextMap.pi : []
+      const seenPi = new Set(existing.map((m) => m?.id).filter(Boolean))
+      const merged = [...existing]
+      for (const m of piModels) {
+        if (!seenPi.has(m.id)) {
+          seenPi.add(m.id)
+          merged.push(m)
+        }
+      }
+      nextMap.pi = merged.slice(0, 20)
+    }
   } catch {
     // ignore if pi unavailable
   }
@@ -450,7 +541,11 @@ export async function discoverOrcaEnvironment({
   }
   if (force || lastModelProbeAt === 0 || now - lastModelProbeAt > 5 * 60_000) {
     result.lastModelProbeAt = now
-    result.agentModels = await probeInstalledAgentModels({ orcaRunner, prevModels: cachedAgentModels })
+    result.agentModels = await probeInstalledAgentModels({
+      orcaRunner,
+      prevModels: cachedAgentModels,
+      installedAgents: result.installed
+    })
   }
 
   const hiddenRepoIds = new Set()

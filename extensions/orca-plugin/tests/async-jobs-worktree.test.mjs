@@ -99,17 +99,8 @@ test('async background job plane keeps chat unlocked while workers run, supports
           })
         }
       }
-      // Call 2: confirm async dispatch immediately
+      // Call 2: user chats WHILE both jobs are still running! (Call 1's async receipt is rendered deterministically by host)
       if (callIdx === 2) {
-        return {
-          ok: true,
-          json: async () => ({
-            choices: [{ message: { content: JSON.stringify({ action: 'reply', content: '已把两个任务丢到后台异步执行，你随时可以继续跟我聊。' }) } }]
-          })
-        }
-      }
-      // Call 3: user chats WHILE both jobs are still running!
-      if (callIdx === 3) {
         return {
           ok: true,
           json: async () => ({
@@ -117,7 +108,7 @@ test('async background job plane keeps chat unlocked while workers run, supports
           })
         }
       }
-      // Call 4: Plan A reactive wakeup when job-one finishes!
+      // Call 3: Plan A reactive wakeup when job-one finishes!
       return {
         ok: true,
         json: async () => ({
@@ -144,7 +135,7 @@ test('async background job plane keeps chat unlocked while workers run, supports
   // 2. Chat while both background jobs are STILL running (MUST NOT throw!)
   await mgr.sendMessage({ threadId: t1.threadId, text: '现在后台跑得怎么样？' })
   await waitBrainIdle(t1.threadId)
-  const chatGrounding = seenBrainBodies[2].find((m) => String(m.content).includes('[Active Background Jobs (2)'))
+  const chatGrounding = seenBrainBodies[1].find((m) => String(m.content).includes('[Active Background Jobs (2)'))
   assert.ok(chatGrounding, 'chat turn while jobs run must receive live Active Background Jobs context')
 
   // 3. Cancel ONLY job-two; job-one stays alive!

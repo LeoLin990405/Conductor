@@ -547,17 +547,8 @@ test('v9.6 E2E [2/3]: /goal /swarm compiles pure-dispatcher directives with unli
           })
         }
       }
+      // Wakeup 1 -> dispatch milestone 2 (Milestone 1 receipt rendered directly by host without Step-2 brain call)
       if (brainCall === 2) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            choices: [{ message: { content: JSON.stringify({ action: 'reply', content: '已派发里程碑 1。' }) } }]
-          })
-        }
-      }
-      // Wakeup 1 -> dispatch milestone 2
-      if (brainCall === 3) {
         return {
           ok: true,
           status: 200,
@@ -576,17 +567,8 @@ test('v9.6 E2E [2/3]: /goal /swarm compiles pure-dispatcher directives with unli
           })
         }
       }
-      if (brainCall === 4) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            choices: [{ message: { content: JSON.stringify({ action: 'reply', content: '里程碑 1 完成，继续里程碑 2。' }) } }]
-          })
-        }
-      }
       // Wakeup 2 -> dispatch milestone 3 (would exceed maxConsecutiveAutoWakeups=2 without /goal!)
-      if (brainCall === 5) {
+      if (brainCall === 3) {
         return {
           ok: true,
           status: 200,
@@ -602,15 +584,6 @@ test('v9.6 E2E [2/3]: /goal /swarm compiles pure-dispatcher directives with unli
                 }
               }
             ]
-          })
-        }
-      }
-      if (brainCall === 6) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            choices: [{ message: { content: JSON.stringify({ action: 'reply', content: '里程碑 2 完成，进入里程碑 3。' }) } }]
           })
         }
       }

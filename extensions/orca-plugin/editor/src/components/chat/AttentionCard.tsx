@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Check, Play } from 'lucide-react'
+import { resolveAgentModelSuggestions } from '../../lib/modelSuggestions'
 import { AttentionPayload, DispatchApproval, SupervisorSnapshot } from '../../lib/types'
 import {
   resolveDispatchApprovalPresentation,
@@ -162,7 +163,7 @@ export function DispatchApprovalCard({
             context: it.context || 'auto'
           }
           const update = (patch: Partial<typeof d>) => setDrafts((prev) => ({ ...prev, [it.index]: { ...d, ...patch } }))
-          const modelSuggestions = snap.agentModels?.[d.agentId] || []
+          const modelSuggestions = resolveAgentModelSuggestions(d.agentId, roster, snap.agentModels, snap.cliCapabilities)
           return (
             <div key={it.index} className="fd-dispatch-row">
               <div className="fd-dispatch-row-head">

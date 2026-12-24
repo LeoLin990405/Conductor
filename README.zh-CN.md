@@ -10,7 +10,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.10.0"><img src="https://img.shields.io/badge/release-v12.10.0-2563EB?style=flat-square" alt="Release v12.10.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v12.12.0"><img src="https://img.shields.io/badge/release-v12.12.0-2563EB?style=flat-square" alt="Release v12.12.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 个 Orca 插件"></a>
   <a href="#3-独立验证工程与反熵治理"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 四层验证"></a>
@@ -149,8 +149,8 @@ Conductor 包含 **3 个原生 Orca Desktop 插件**，可全部安装或按需�
 ## 核心能力
 
 ### 1. 事件驱动多 Agent 编排与多波次流水线
-- **结构化 Pure Dispatcher**：用类型化原语（`dispatch_worker`、`dispatch_batch`、`dispatch_pipeline`、`dispatch_fleet`、进程内零 Shell `board` / `memory`、`ask`、`reply`）替代脆弱的 Shell 拼接，彻底消除命令注入面。
-- **L1 × L2 扇出与多波次自动推进**：单次 `dispatch_batch` 最多并行派发 8 个 L1 Worker，并按 `M × N ≤ 18` 预算分配 L2 子代理；通过 `dispatch_pipeline`（1–6 波次）与 `wakeupPolicy: "barrier"` 批量单次唤醒，自动串联 `plan → implement → 跨厂 review → fix → merge`。
+- **结构化 Pure Dispatcher + 原生 Function Calling 与三支柱反幽灵派发**：用类型化原语（`dispatch_worker`、`dispatch_batch`、`dispatch_pipeline`、`dispatch_fleet`、进程内零 Shell `board` / `memory`、`ask`、`reply`）替代脆弱 Shell 拼接，结合原生 OpenAI Function Calling（`SUPERVISOR_OPENAI_TOOLS` 及 `400/422` 自动降级）、宿主确定性异步派发回执与 Anti-Ghost-Dispatch 安全门禁，彻底根治“口头宣称已派发但未真正落盘”的幻觉。
+- **L1 × L2 细粒度并行扇出与多波次自动推进**：单次 `dispatch_batch` 最多并行派发 8 个细粒度 L1 Worker，按 `M × N ≤ 18` 预算分配 L2 子代理，并按角色配置看门狗上限（`research/review: 1800s`、`architect: 2400s`、`implement/debug: 5400s`）；通过 `dispatch_pipeline`（1–6 波次）与 `wakeupPolicy: "each" | "barrier"` 自动串联 `plan → implement → 跨厂 review → fix → merge`。
 - **逐 Worker 能力授权与 MCP 隔离**：支持为单个 Worker 按需授予 `skills` 与白名单 `mcps`（全量过静态安全门禁、私有临时配置退出自动清理）；无头 `claude -p` 默认启用 `--strict-mcp-config` 隔离空闲常驻 MCP。
 - **发送前提示词补全、自动推进与实时日志流**：基于本机零预设画像（`~/.conductor/personal-profile.json`）在发送前补全需求；入口确认后全程自动推进（仅拦高危破坏动作），提供 2 秒级实时日志/工具轨迹/一键 Diff，并在全部后台 Worker 落盘后输出完整收官清单。
 
@@ -160,7 +160,7 @@ Conductor 包含 **3 个原生 Orca Desktop 插件**，可全部安装或按需�
   - **第一层（`1.0x`）**：真实生产过检任务（通过 `sa-verify` 或跨厂复核；**唯一**允许自动升格为 `trusted` 的层级）
   - **第二层（`0.6x`）**：内置反污染 5 角色 `warmstart-v1` 实测题库（`implement` / `debug` / `review` / `architect` / `research`）或安全导入的外挂 JSONL 评测集（`--dataset`）
   - **第三层（`0.25x`）**：公开权威榜单映射的弱 Beta 先验
-- **Model Radar 与可抢占空闲评测场**：自动发现本地 ACP、`pi --list-models` 与本机桥接中的新模型，仅在 Conductor 完全空闲（五门禁全过，用户一旦发起任务即刻 `AbortController` 抢占让路）时在只读 Node `--permission` 沙箱中完成能力评测与基线 A/B 对比。
+- **Model Radar、自动新模型适配与可抢占空闲评测场**：基于版本无关的动态能力先验与实时模型目录默认路由，自动发现本地 ACP、ZCode、`pi --list-models` 与本机桥接中的新模型，仅在 Conductor 完全空闲（五门禁全过，用户一旦发起任务即刻 `AbortController` 抢占让路）时在只读 Node `--permission` 沙箱中完成能力评测与基线 A/B 对比。
 
 ### 3. 独立验证工程与反熵治理
 - **四层独立验证（`bin/sa-verify`）**：
@@ -193,7 +193,7 @@ Conductor 包含 **3 个原生 Orca Desktop 插件**，可全部安装或按需�
 | `sa-fleet` | 可选多机 SSH / 浏览器机队派发工具 |
 | `sa-harness-profile` | 检查与预演 `.conductor/harness.json` 三层配置合并结果 |
 | `sa-skill-hub` | 冷仓技能按需召回与安全扫描工具 |
-| `sa-ctl` | 本机主管存活探测（`activeJobsCount` / `busy`）、控制工具与 Orca Mobile 手机交互终端（`sa-ctl chat`） |
+| `sa-ctl` | 本机主管存活探测（`activeJobsCount` / `busy`）、实时任务查询（`sa-ctl status`）、控制工具与 Orca Mobile 手机交互终端（`sa-ctl chat`） |
 
 ### 常用命令示例
 
@@ -268,7 +268,7 @@ Conductor/
 │   └── shared-ui/                # 跨插件共享 UI 组件
 ├── scripts/                      # 面板构建、共享模块一致性校验、CodexBar 采集脚本
 ├── DESIGN.md                     # 架构与设计文档
-├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v12.10.0）
+├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v12.12.0）
 └── package.json
 ```
 
@@ -288,5 +288,5 @@ npm run validate:all                        # 校验全部 3 个 Orca 插件清�
 
 ## 变更记录与许可证
 
-- **变更记录**：完整版本演进（`v6.0.0` → `v12.10.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
+- **变更记录**：完整版本演进（`v6.0.0` → `v12.12.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
 - **许可证**：[MIT License](LICENSE) · 第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

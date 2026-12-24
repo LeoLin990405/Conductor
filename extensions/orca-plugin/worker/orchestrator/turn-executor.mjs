@@ -50,7 +50,9 @@ import {
   buildTurnPrefixTelemetrySnapshot,
   createTurnMeterUpdater,
   createTurnPrefixTracker,
+  enforceGhostDispatchGate,
   ensureThreadPrefixLedger,
+  finalizeHostAsyncDispatchTurn,
   forwardSecurityAuditEvents
 } from './turn-context-builder.mjs'
 import {
@@ -331,6 +333,7 @@ export function createTurnExecutor({
         workerCalls: resumeState?.workerCalls || 0,
         fleetCalls: resumeState?.fleetCalls || 0,
         formatRetries: resumeState?.formatRetries || 0,
+        ghostRetries: 0,
         lastRepeatFailSig: '',
         repeatFailCount: 0,
         trippedLoopGuard: false
@@ -755,7 +758,8 @@ export function createTurnExecutor({
           if (
             assistantMsg.intro &&
             (assistantMsg.intro.startsWith('已拦截直接读/改操作') ||
-              assistantMsg.intro.startsWith('检测到主管输出协议'))
+              assistantMsg.intro.startsWith('检测到主管输出协议') ||
+              assistantMsg.intro.startsWith('检测到主管口头假派发'))
           ) {
             assistantMsg.intro = ''
           }
@@ -784,6 +788,12 @@ export function createTurnExecutor({
             return
           }
           let finalContent = (parsed?.content || String(raw || '').trim() || '已完成。').trim()
+
+          const ghostAction = enforceGhostDispatchGate({
+            finalContent, raw, step, maxSteps, turnState, assistantMsg, thread, worktreeInfo, brain, loopMessages, updateMeter, recordThreadEvent, persistAndNotify
+          })
+          if (ghostAction === 'retry') continue
+          if (ghostAction === 'abort') return
 
           // Gate 3: SystemOne Response Grounding & Tool-Free 1-Pass Text Revision (v8.2)
           // Checks whether final prose truthfully reflects executed Worker facts; in ENFORCE mode,
@@ -1160,7 +1170,8 @@ export function createTurnExecutor({
           if (
             assistantMsg.intro &&
             (assistantMsg.intro.startsWith('已拦截直接读/改操作') ||
-              assistantMsg.intro.startsWith('检测到主管输出协议'))
+              assistantMsg.intro.startsWith('检测到主管输出协议') ||
+              assistantMsg.intro.startsWith('检测到主管口头假派发'))
           ) {
             assistantMsg.intro = ''
           }
@@ -1206,7 +1217,10 @@ export function createTurnExecutor({
               reason: 'wave_pre_spawn_failed'
             })
           }
-          if (batchRes?.outcome === 'async_dispatched') continue
+          if (batchRes?.outcome === 'async_dispatched') {
+            finalizeHostAsyncDispatchTurn({ assistantMsg, batchRes, brain, step, turnState, thread, worktreeInfo, prefixTracker, updateMeter, recordThreadEvent, persistAndNotify })
+            return
+          }
           if (batchRes?.outcome === 'loop_guard_break') {
             turnState.trippedLoopGuard = true
             break
