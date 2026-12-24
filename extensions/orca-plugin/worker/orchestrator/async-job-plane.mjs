@@ -7,6 +7,7 @@
  */
 
 import crypto from 'node:crypto'
+import path from 'node:path'
 
 import { sanitizeDecisionHarnessConfig } from '../decision/index.mjs'
 import { extractReadableOutput, formatModelIdentity, getFleetHosts, getLocalHostId } from '../runtime/index.mjs'
@@ -23,6 +24,7 @@ import {
 } from './chat-store.mjs'
 import { invalidateStickySessionRoute, isQuotaDepletionError } from './dispatch-planner.mjs'
 import { formatActiveBackgroundJobsBlock, parseSaWorkerCommandSpec } from './freehand-runtime.mjs'
+import { readBestDiskEvidence } from './git-evidence.mjs'
 import {
   buildAsyncWakeupPromptAndFact,
   buildAutoWakeupBreakerMessage,
@@ -33,6 +35,7 @@ import {
   hasMutatingWorkerSpec,
   runWakeupSupervisionCheck
 } from './wakeup-supervision.mjs'
+import { handlePlannerJobCompletion } from './plan-compiler.mjs'
 import {
   advanceWavePipelineOnSettlement,
   cancelWavePipeline,
@@ -274,6 +277,43 @@ export function createAsyncJobPlane({
       const now = Date.now()
       const remainingActiveJobs = getRunningJobsForThread(liveThread.id).filter((j) => j.id !== job.id)
       const liveSiblingJobsBlock = buildLiveJobsContextBlock(liveThread.id, { excludeJobId: job.id })
+
+      // v13.3.0 Planner-Dispatcher Separation: if this completed job belongs to an active
+      // `dispatch_planner` session (authoring or cross-vendor plan review), run deterministic
+      // validation, cross-vendor plan review, or compile directly into Wave 1 with zero Brain wait.
+      if (liveThread.activePlanSession?.status === 'active' && liveThread.activePlanSession.activeJobId === job.id) {
+        const planScratchDir =
+          liveThread.activePlanSession.planJsonPath
+            ? path.dirname(liveThread.activePlanSession.planJsonPath)
+            : p.outputFilePath
+              ? path.dirname(p.outputFilePath)
+              : ''
+        const planOutText = readBestDiskEvidence(
+          extractReadableOutput(res?.output || ''),
+          { outputFilePath: p.outputFilePath || '', digestPath: p.digestPath || '', logPath: p.logPath || '' },
+          24000
+        )
+        const planStep = await handlePlannerJobCompletion({
+          liveThread,
+          job,
+          res,
+          outputText: planOutText,
+          worktreeInfo,
+          brain,
+          hostId,
+          scratchDir: planScratchDir,
+          dispatchAutoWaveFn: typeof getDispatchAutoWave === 'function' ? getDispatchAutoWave() : null,
+          hasActiveReadOnlyUserConstraintFn: hasActiveReadOnlyUserConstraint,
+          hasMutatingWorkerSpecFn: hasMutatingWorkerSpec,
+          activeAborts,
+          setThreads,
+          getThreads,
+          recordThreadEvent,
+          persistAndNotify,
+          now
+        })
+        if (planStep?.handled) return
+      }
 
       // v12.5.0 First-Class Multi-Wave Pipeline advancement:
       // Settle ONLY completions whose immutable `(pipelineId, waveIndex, dispatchAttemptId)` matches

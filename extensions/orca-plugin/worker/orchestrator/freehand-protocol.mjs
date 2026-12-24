@@ -31,6 +31,7 @@ import {
   computeMessagesPrefixSha256,
   createPrefixLedgerState
 } from './prefix-ledger.mjs'
+import { buildPlannerWorkerBrief, generateExecutionPlanId } from './plan-compiler.mjs'
 import { SUPER_AGENT_ROSTER } from './super-agent.mjs'
 import { MAX_PIPELINE_WAVES, VALID_WAVE_ADVANCE_MODES } from './wave-pipeline.mjs'
 
@@ -42,6 +43,7 @@ export const FREEHAND_V2_ACTIONS = Object.freeze([
   'dispatch_worker',
   'dispatch_batch',
   'dispatch_pipeline',
+  'dispatch_planner',
   'dispatch_fleet',
   'board',
   'memory',
@@ -348,17 +350,18 @@ export function buildFreehandSystemPrompt({
     '1) {"action":"dispatch_worker","role":"research|architect|implement|review|debug","label":"<中文短标题>","brief":"<任务说明>","mode":"plan|build","effort":"low|medium|high|max","agent":"auto","subagents":"auto","model":"","excludeVendors":[],"skills":[],"mcps":[],"outputFile":"","withMemory":false,"timeoutSec":"auto"}',
     '2) {"action":"dispatch_batch","wakeupPolicy":"each|barrier","workers":[{"role":"...","label":"<中文短标题>","brief":"<独立切片>","mode":"plan|build","effort":"medium|high|max","agent":"auto","subagents":"auto","skills":[],"mcps":[],"outputFile":""}]}',
     '3) {"action":"dispatch_pipeline","title":"<多波次任务>","waves":[{"label":"Wave1","wakeupPolicy":"barrier","workers":[...]},{"label":"Wave2","advanceMode":"brain|auto","goalHint":"<下一波目标>","workers":[]}]}',
-    '4) {"action":"dispatch_fleet","host":"<node>","hosts":[],"label":"<中文短标题>","command":"<remote cmd>","ego":false,"timeoutSec":"auto"}',
-    '5) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":16000}',
-    '6) {"action":"memory","op":"read|append|replace|search_memfw","content":"","query":"","limit":6}',
-    '7) {"action":"ask","question":"<中文问题>","options":["<opt1>","<opt2>"],"context":"<1-2 facts>"}',
-    '8) {"action":"reply","content":"<中文Markdown总结>","memoryProposals":[]}',
+    '4) {"action":"dispatch_planner","title":"<规划主题>","goal":"<完整需求>","constraints":[],"planReview":true,"effort":"high","agent":"auto"}',
+    '5) {"action":"dispatch_fleet","host":"<node>","hosts":[],"label":"<中文短标题>","command":"<remote cmd>","ego":false,"timeoutSec":"auto"}',
+    '6) {"action":"board","op":"brief|list|put|list_artifacts|read_artifact","kind":"","key":"","value":"","path":"","offset":0,"limit":16000}',
+    '7) {"action":"memory","op":"read|append|replace|search_memfw","content":"","query":"","limit":6}',
+    '8) {"action":"ask","question":"<中文问题>","options":["<opt1>","<opt2>"],"context":"<1-2 facts>"}',
+    '9) {"action":"reply","content":"<中文Markdown总结>","memoryProposals":[]}',
     '',
     'Runtime:',
     `- Workspace: ${worktreeName || 'default'} (${worktreePath || os.homedir()})`,
     `- Memory ($SA_MEMORY_FILE): ${memoryFile} | Scratch ($SA_SCRATCH_DIR): ${scratchDir} | Blackboard ($SA_BLACKBOARD_BRIEF_FILE)`,
-    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, `--role architect` for planning, `subagents:"auto"|N`; parallel `build` auto-isolates worktrees.',
-    '- Parallel slicing: split composite work into 2–5 small single-concern slices (5–15m each) across vendors via `dispatch_batch` (NEVER one giant worker); default `wakeupPolicy:"each"` for independent slices, `"barrier"` only for strict joins (`dispatch_pipeline` for multi-wave); `plan` slices forbid full test suites.',
+    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, `--role architect` / `dispatch_planner` for codebase-grounded planning (auto-reviewed & compiled into waves), `subagents:"auto"|N`; parallel `build` auto-isolates worktrees.',
+    '- Parallel slicing: split composite work into 2–5 small single-concern slices via `dispatch_batch` (default `wakeupPolicy:"each"`, `"barrier"` for joins; `dispatch_pipeline` for multi-wave); `plan` slices forbid full test suites.',
     `- Fleet (${fleetHosts.length} nodes${blockedNote}; sa-fleet): use \`dispatch_fleet\` for remote hosts/ego.`
   ]
   if (cleanHost === 'auto') {
@@ -987,7 +990,51 @@ function expandFreehandActionObject(obj, { nextBatchGroupId = null } = {}) {
     obj.workers !== undefined &&
     obj.workers !== null
   const isPipelineAction = rawAction === 'dispatch_pipeline'
+  const isPlannerAction = rawAction === 'dispatch_planner'
   const isBatchAction = rawAction === 'dispatch_batch' || (rawAction === 'dispatch_worker' && hasWorkersProp)
+
+  if (isPlannerAction) {
+    const errors = []
+    const goal = typeof obj.goal === 'string' && obj.goal.trim()
+      ? obj.goal.trim()
+      : typeof obj.brief === 'string' && obj.brief.trim()
+        ? obj.brief.trim()
+        : ''
+    if (!goal) {
+      errors.push('dispatch_planner: missing required non-empty "goal"')
+      return { actions: [], structuredErrors: errors, batchErrors: [...errors] }
+    }
+    const title = (typeof obj.title === 'string' ? obj.title : typeof obj.label === 'string' ? obj.label : '').trim() || '独立规划方案'
+    const constraints = Array.isArray(obj.constraints)
+      ? obj.constraints.map((c) => String(c ?? '').trim()).filter(Boolean).slice(0, 12)
+      : []
+    const effortRaw = typeof obj.effort === 'string' ? obj.effort.trim().toLowerCase() : 'high'
+    const effort = VALID_WORKER_EFFORTS.has(effortRaw) ? effortRaw : 'high'
+    const agent = typeof obj.agent === 'string' && obj.agent.trim() ? obj.agent.trim() : 'auto'
+    const planReview = obj.planReview === undefined ? true : parseBoolParam(obj.planReview)
+    const planId = generateExecutionPlanId()
+    const outputFile = `exec-${planId}.md`
+    const brief = buildPlannerWorkerBrief({ planId, goal, title, constraints })
+    const plannerSpec = { planId, goal, title, constraints, planReview, effort, agent, outputFile }
+    return {
+      actions: [
+        {
+          action: 'dispatch_worker',
+          role: 'architect',
+          mode: 'plan',
+          effort,
+          label: `规划方案：${title}`.slice(0, 64),
+          brief,
+          agent,
+          subagents: 'auto',
+          outputFile,
+          _plannerSpec: plannerSpec
+        }
+      ],
+      structuredErrors: [],
+      batchErrors: []
+    }
+  }
 
   if (isPipelineAction) {
     const errors = []
@@ -1321,7 +1368,7 @@ export function parseFreehandActions(rawText) {
   if (
     !txt.startsWith('{') &&
     !txt.startsWith('[') &&
-    !/"action"\s*:\s*"(?:dispatch_worker|dispatch_batch|dispatch_pipeline|dispatch_fleet|board|memory|bash|ask|reply)"/.test(txt) &&
+    !/"action"\s*:\s*"(?:dispatch_worker|dispatch_batch|dispatch_pipeline|dispatch_planner|dispatch_fleet|board|memory|bash|ask|reply)"/.test(txt) &&
     !looksLikeMalformedProtocolOutput(txt)
   ) {
     return attachParseDiagnostics([{ action: 'reply', content: txt }], [], [])
@@ -1852,7 +1899,7 @@ export function extractPartialReplyStream(rawAccum) {
   )
   if (dsmlIdx >= 0) {
     const tail = trimmed.slice(dsmlIdx)
-    const isDispatchInvoke = /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?(?:dispatch_worker|dispatch_batch|dispatch_pipeline|dispatch_fleet|bash|shell|run_shell|action)["']?/i.test(tail)
+    const isDispatchInvoke = /<\s*(?:(?:[｜|]\s*)+DSML(?:\s*[｜|])+\s*)?invoke\s+name=["']?(?:dispatch_worker|dispatch_batch|dispatch_pipeline|dispatch_planner|dispatch_fleet|bash|shell|run_shell|action)["']?/i.test(tail)
     return { phase: isDispatchInvoke ? 'planning_bash' : 'thinking', content: '' }
   }
   const partialDsmlIdx = trimmed.search(/<\s*(?:[｜|]+\s*(?:D(?:S(?:M(?:L)?)?)?)?|(?:\/?\s*)?(?:invoke|calls|function_calls)\b)/i)
@@ -1879,6 +1926,7 @@ export function extractPartialReplyStream(rawAccum) {
     action === 'dispatch_worker' ||
     action === 'dispatch_batch' ||
     action === 'dispatch_pipeline' ||
+    action === 'dispatch_planner' ||
     action === 'dispatch_fleet'
   ) {
     const labelMatch = trimmed.match(/"label"\s*:\s*"((?:[^"\\]|\\.)*)"/)

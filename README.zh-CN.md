@@ -10,7 +10,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v13.2.0"><img src="https://img.shields.io/badge/release-v13.2.0-2563EB?style=flat-square" alt="Release v13.2.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v13.3.0"><img src="https://img.shields.io/badge/release-v13.3.0-2563EB?style=flat-square" alt="Release v13.3.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 个 Orca 插件"></a>
   <a href="#3-独立验证工程与反熵治理"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 四层验证"></a>
@@ -274,7 +274,7 @@ Conductor/
 │   └── shared-ui/                # 跨插件共享 UI 组件
 ├── scripts/                      # 面板构建、共享模块一致性校验、CodexBar 采集脚本
 ├── DESIGN.md                     # 架构与设计文档
-├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v13.2.0）
+├── CHANGELOG.md                  # 完整版本演进（v6.0.0 → v13.3.0）
 └── package.json
 ```
 
@@ -294,5 +294,5 @@ npm run validate:all                        # 校验全部 3 个 Orca 插件清�
 
 ## 变更记录与许可证
 
-- **变更记录**：完整版本演进（`v6.0.0` → `v13.2.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
+- **变更记录**：完整版本演进（`v6.0.0` → `v13.3.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
 - **许可证**：[MIT License](LICENSE) · 第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

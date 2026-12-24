@@ -45,6 +45,7 @@ import {
   validateDispatcherCommand
 } from './freehand-runtime.mjs'
 import { maybeSuppressAutonomousAsk } from './peer-review-loop.mjs'
+import { attachPlannerSessionOnDispatch } from './plan-compiler.mjs'
 import {
   appendInitialMeterToLoopMessages,
   assembleTurnContext,
@@ -1221,6 +1222,8 @@ export function createTurnExecutor({
             })
           }
           if (batchRes?.outcome === 'async_dispatched') {
+            const activePlannerSpec = parsedActions.find((a) => a?._plannerSpec)?._plannerSpec || null
+            if (activePlannerSpec) attachPlannerSessionOnDispatch({ thread, plannerSpec: activePlannerSpec, spawnedJobIds: batchRes.spawnedJobIds, scratchDir: ws.scratchDir, worktreeInfo, turnId: assistantMsg.id, recordThreadEvent })
             finalizeHostAsyncDispatchTurn({ assistantMsg, batchRes, brain, step, turnState, thread, worktreeInfo, prefixTracker, updateMeter, recordThreadEvent, persistAndNotify })
             return
           }

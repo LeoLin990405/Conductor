@@ -2,6 +2,14 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.3.0] — 2026-12-24
+
+### Added
+- **Planner-Dispatcher Separation & Deterministic Plan Compiler (`worker/orchestrator/plan-compiler.mjs`, `freehand-protocol.mjs`, `brain-transport.mjs`, `turn-executor.mjs`, `async-job-plane.mjs`)**:
+  - Added the `dispatch_planner` structured primitive and native OpenAI tool schema so the Super-Agent Brain acts strictly as a lightweight router and delegates multi-wave planning to an independent codebase-reading Planner Agent (`role: 'architect', mode: 'plan'`).
+  - Added `extractExecutionPlanJson`, `validateExecutionPlan` (strict `ExecutionPlan v1` schema, DAG wave-ordering acyclicity, same-wave `build` `ownedPaths` collision detection, and `scanSkillContent` indirect prompt-injection blocking), and `compileExecutionPlanToWaves`.
+  - Added `handlePlannerJobCompletion` autonomous state machine: persists validated plans (`0600` atomic `exec-<planId>.json`), automatically retries invalid plans (up to 2 rounds), runs cross-vendor Plan Review (`Planner vendor ≠ Reviewer vendor`) with bounded revision loops, and compiles approved plans directly into `thread.wavePipeline` to launch Wave 1 automatically with zero Brain translation turns (degrading fail-closed when active read-only user constraints apply).
+
 ## [13.2.0] — 2026-12-24
 
 ### Added

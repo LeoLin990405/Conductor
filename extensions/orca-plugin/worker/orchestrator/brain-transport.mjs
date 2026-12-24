@@ -84,6 +84,25 @@ export const SUPERVISOR_OPENAI_TOOLS = Object.freeze([
   {
     type: 'function',
     function: {
+      name: 'dispatch_planner',
+      description: 'Delegate multi-wave planning to an independent codebase-reading Planner Agent (architect/plan). Output is deterministically validated, cross-vendor plan-reviewed, and compiled directly into auto-advancing execution waves.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          goal: { type: 'string' },
+          constraints: { type: 'array', items: { type: 'string' } },
+          planReview: { type: 'boolean' },
+          effort: { type: 'string', enum: ['low', 'medium', 'high', 'max'] },
+          agent: { type: 'string' }
+        },
+        required: ['goal']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'dispatch_fleet',
       description: 'Run a remote command or Ego-lite browser task on an authorized homelab host (sa-fleet).',
       parameters: {
@@ -159,6 +178,7 @@ const KNOWN_NATIVE_TOOL_NAMES = new Set([
   'dispatch_worker',
   'dispatch_batch',
   'dispatch_pipeline',
+  'dispatch_planner',
   'dispatch_fleet',
   'board',
   'memory',
