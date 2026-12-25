@@ -10,7 +10,40 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
+
+export const PI_SUBAGENT_EXT_PATH = fileURLToPath(new URL('./pi-subagent-ext.mjs', import.meta.url))
+
+/**
+ * Return a concise, CLI-specific instruction telling an L1 worker which tool
+ * to invoke when spawning authorized L2 subagents.
+ */
+export function getSubagentToolHint(orcaAgent) {
+  const key = String(orcaAgent || '').trim().toLowerCase()
+  switch (key) {
+    case 'pi':
+      return '[Subagent Tool Hint: Use the registered `subagent` tool (`subagent({ tasks: [{ role: "scout"|"reviewer"|"planner"|"worker", task: "..." }, ...] })` for parallel fan-out, or `{ role, task }` for single delegation).]'
+    case 'omp':
+      return '[Subagent Tool Hint: Use the built-in `task` tool (paired with `wait`) to spawn parallel subagents for independent slices.]'
+    case 'claude':
+      return '[Subagent Tool Hint: Invoke your built-in `Agent` / `Task` tool in parallel for independent slices.]'
+    case 'codex':
+      return '[Subagent Tool Hint: Spawn parallel native subagents (`spawn_agent`) for independent read/analysis or disjoint-file slices.]'
+    case 'zcode':
+    case 'qwen-code':
+    case 'minimax-code':
+    case 'kimi':
+    case 'mimo-code':
+    case 'grok':
+    case 'opencode':
+    case 'dsh':
+    case 'antigravity':
+      return '[Subagent Tool Hint: Use your native subagent / task delegation tool in parallel for independent slices.]'
+    default:
+      return ''
+  }
+}
 
 // ============================================================================
 // Section 1: Model Identity & DSH Runtime Model Resolution
@@ -362,12 +395,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'zcode',
     aliases: ['glm-53', 'zcode', 'glm', 'zhipu', 'zai'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `zcode -p --mode yolo` uses prompt-emulated slash directives and enforces plan read-only via --disallowed-tools Edit Write.'
+    notes: 'Headless `zcode -p --mode yolo` supports native background subagents and enforces plan read-only via --disallowed-tools Edit Write.'
   }),
   'minimax-m3': freezeProfile({
     id: 'minimax-m3',
@@ -376,12 +409,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'mcode',
     aliases: ['minimax-m3', 'minimax', 'minimax-code', 'mcode'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `mcode exec --output-format stream-json` uses prompt-emulated slash directives with --permission off|full.'
+    notes: 'Headless `mcode exec --output-format stream-json` supports native subagent delegation with --permission off|full.'
   }),
   'doubao-21': freezeProfile({
     id: 'doubao-21',
@@ -390,12 +423,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'omp',
     aliases: ['doubao-21', 'doubao', 'omp', 'bytedance'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `omp -p` executes prompt-emulated slash directives across the catalog.'
+    notes: 'Headless `omp -p --no-session --mode json` ships built-in parallel `task` + `wait` subagent tools.'
   }),
   'qwen-code': freezeProfile({
     id: 'qwen-code',
@@ -404,12 +437,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'qwen',
     aliases: ['qwen-code', 'qwen', 'alibaba', 'alibaba-token-plan'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `qwen -p --yolo` executes prompt-emulated slash directives across the catalog.'
+    notes: 'Headless `qwen -p --yolo` supports native subagents bounded via --max-subagent-depth 1.'
   }),
   'step-5': freezeProfile({
     id: 'step-5',
@@ -418,12 +451,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'pi',
     aliases: ['step-5', 'step', 'pi', 'stepfun'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `pi -p --no-session` enforces plan mode via --exclude-tools edit,write with prompt-emulated slash directives.'
+    notes: 'Headless `pi -p --no-session --mode json` loads Conductor managed `-e pi-subagent-ext.mjs` for bounded L2 subagents and enforces plan read-only via --exclude-tools edit,write.'
   }),
   dsh: freezeProfile({
     id: 'dsh',
@@ -446,12 +479,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'opencode',
     aliases: ['local-qwen', 'local', 'opencode'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 2,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: LOCAL_EMULATED_COMMANDS,
     unsupportedSlashCommands: ['/compact'],
-    notes: 'Local unmetered model via `opencode run --auto --archived`; single-stream local-budget execution with no persistent session /compact.'
+    notes: 'Local unmetered model via `opencode run --auto --archived`; supports conservatively bounded OpenCode subagents with no persistent session /compact.'
   }),
   cursor: freezeProfile({
     id: 'cursor',
@@ -474,12 +507,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'grok',
     aliases: ['grok', 'xai'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 2,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `grok -p --always-approve --output-format stream-json` enforces plan mode via `--disallowed-tools write,search_replace --no-plan` and prompt-emulated slash directives.'
+    notes: 'Headless `grok -p --always-approve --output-format stream-json` supports native subagents and enforces plan mode via `--disallowed-tools write,search_replace --no-plan`.'
   }),
   'kimi-k31': freezeProfile({
     id: 'kimi-k31',
@@ -488,12 +521,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'kimi',
     aliases: ['kimi-k31', 'kimi', 'moonshot'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `kimi -p` forbids combining -p with --plan/--yolo; read-only constraints are enforced via prompt directive.'
+    notes: 'Headless `kimi -p` supports native Agent/AgentSwarm subagents; forbids combining -p with --plan/--yolo so read-only constraints are enforced via prompt directive.'
   }),
   'mimo-code': freezeProfile({
     id: 'mimo-code',
@@ -502,12 +535,12 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'mimo',
     aliases: ['mimo-code', 'mimo', 'xiaomi'],
     supportsHeadless: true,
-    supportsSubagents: false,
-    maxParallelSubagents: 1,
+    supportsSubagents: true,
+    maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `mimo run --yolo --dir <cwd>` uses prompt-emulated slash directives.'
+    notes: 'Headless `mimo run --yolo --dir <cwd>` supports native OpenCode explore/general subagents.'
   }),
   antigravity: freezeProfile({
     id: 'antigravity',
@@ -1632,6 +1665,8 @@ export function buildHeadlessCommandSpec(
     mcpConfigPath = null,
     claudeConfigPath = undefined,
     zcodeConfigDir = undefined,
+    maxSubagents = null,
+    piSubagentExtPath = PI_SUBAGENT_EXT_PATH,
     env = process.env
   } = {}
 ) {
@@ -1643,6 +1678,14 @@ export function buildHeadlessCommandSpec(
   const cleanContext = context && VALID_CONTEXTS.has(String(context).toLowerCase()) ? String(context).toLowerCase() : 'auto'
   const ctxPreset = CONTEXT_PRESETS[cleanContext] || CONTEXT_PRESETS.auto
   const text = String(prompt || '').trim()
+  const rawSub =
+    maxSubagents !== null && maxSubagents !== undefined
+      ? Number(maxSubagents)
+      : env?.SA_MAX_SUBAGENTS !== undefined && String(env.SA_MAX_SUBAGENTS).trim() !== ''
+        ? Number(env.SA_MAX_SUBAGENTS)
+        : 0
+  const effectiveSubagents = Number.isFinite(rawSub) && rawSub > 0 ? Math.min(6, Math.floor(rawSub)) : 0
+  const subagentDepth = Number.isFinite(Number(env?.SA_SUBAGENT_DEPTH)) ? Math.max(0, Math.floor(Number(env.SA_SUBAGENT_DEPTH))) : 0
 
   switch (orcaAgent) {
     case 'codex': {
@@ -1722,7 +1765,12 @@ export function buildHeadlessCommandSpec(
     case 'pi': {
       // Ephemeral `--no-session` avoids SQLite/session file contention under concurrent workers;
       // `--mode json` streams real-time JSONL progress so active workers never hit false idle timeouts.
+      // When L2 subagents are authorized (and depth < 1), load Conductor's managed `-e pi-subagent-ext.mjs`.
       const args = ['-p', '--no-session', '--mode', 'json']
+      const enablePiSubagent = effectiveSubagents > 0 && subagentDepth < 1 && Boolean(piSubagentExtPath)
+      if (enablePiSubagent) {
+        args.push('-e', piSubagentExtPath)
+      }
       if (cleanMode === 'plan') {
         args.push('--exclude-tools', 'edit,write')
       }
@@ -1730,15 +1778,32 @@ export function buildHeadlessCommandSpec(
         const piThinking = cleanEffort === 'ultra' ? 'max' : cleanEffort
         args.push('--thinking', piThinking)
       }
+      let piModel = null
       if (model) {
-        const piModel = !model.includes('/') && /^step-/i.test(model) ? `stepfun/${model}` : model
+        piModel = !model.includes('/') && /^step-/i.test(model) ? `stepfun/${model}` : model
         args.push('--model', piModel)
       }
       args.push(text)
-      return { cmd: 'pi', args, stdinText: null, cwd: workDir, streamProtocol: 'pi-jsonl' }
+      const envPatch = enablePiSubagent
+        ? {
+            SA_MAX_SUBAGENTS: String(effectiveSubagents),
+            SA_SUBAGENT_MODE: cleanMode || 'build',
+            SA_SUBAGENT_DEPTH: '0',
+            ...(piModel ? { SA_SUBAGENT_MODEL: piModel } : {})
+          }
+        : undefined
+      return {
+        cmd: 'pi',
+        args,
+        stdinText: null,
+        cwd: workDir,
+        ...(envPatch ? { envPatch } : {}),
+        streamProtocol: 'pi-jsonl'
+      }
     }
     case 'omp': {
       // Ephemeral `--no-session` + `--mode json` streams real-time pi-agent-core JSONL progress.
+      // `omp` ships built-in parallel `task` + `wait` subagent tools enabled by default.
       const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
       const args = ['-p', '--no-session', '--mode', 'json']
       if (model) {
@@ -1746,7 +1811,14 @@ export function buildHeadlessCommandSpec(
         args.push('--model', ompModel)
       }
       args.push(effectivePrompt)
-      return { cmd: 'omp', args, stdinText: null, cwd: workDir, streamProtocol: 'pi-jsonl' }
+      return {
+        cmd: 'omp',
+        args,
+        stdinText: null,
+        cwd: workDir,
+        ...(effectiveSubagents > 0 ? { envPatch: { SA_MAX_SUBAGENTS: String(effectiveSubagents) } } : {}),
+        streamProtocol: 'pi-jsonl'
+      }
     }
     case 'zcode': {
       // zcode 0.18.4 rejects `--mode plan` in headless `-p` mode; enforce read-only via `--disallowed-tools`.
@@ -1825,13 +1897,20 @@ export function buildHeadlessCommandSpec(
     case 'qwen-code': {
       const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
       const args = ['-p', effectivePrompt, '--yolo', '-o', 'stream-json']
+      if (effectiveSubagents > 0) {
+        // Keep L2 subagents available while preventing uncontrolled L3+ nesting explosions.
+        args.push('--max-subagent-depth', '1')
+      }
       if (model) args.push('-m', model)
       return {
         cmd: 'qwen',
         args,
         stdinText: null,
         cwd: workDir,
-        envPatch: { QWEN_CODE_SUPPRESS_YOLO_WARNING: '1' },
+        envPatch: {
+          QWEN_CODE_SUPPRESS_YOLO_WARNING: '1',
+          ...(effectiveSubagents > 0 ? { SA_MAX_SUBAGENTS: String(effectiveSubagents) } : {})
+        },
         streamProtocol: 'claude-stream-json'
       }
     }

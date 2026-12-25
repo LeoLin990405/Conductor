@@ -281,9 +281,9 @@ test('bin/sa-worker --help, --dry-run, and E2E stub inject subagent budget, expo
     assert.match(helpRes.stdout, /--subagents/)
     assert.match(helpRes.stdout, /--parallel-count/)
 
-    // Roster has higher-scored non-subagent GLM (95) and slightly lower-scored subagent-capable Claude (88)
+    // Roster has higher-scored non-subagent GLM mock (95, supportsSubagents: false) and slightly lower-scored subagent-capable Claude (88)
     const roster = [
-      { id: 'glm-53', label: 'GLM-5.3', vendor: 'zhipu', kind: 'native', orcaAgent: 'zcode', model: null, available: true, depleted: false, remainingPct: 95, roles: ['implement', 'review', 'research'], score: 95 },
+      { id: 'glm-53', label: 'GLM-5.3', vendor: 'zhipu', kind: 'native', orcaAgent: 'zcode', model: null, available: true, depleted: false, remainingPct: 95, supportsSubagents: false, roles: ['implement', 'review', 'research'], score: 95 },
       { id: 'claude', label: 'Claude', vendor: 'anthropic', kind: 'native', orcaAgent: 'claude', model: null, available: true, depleted: false, remainingPct: 88, roles: ['implement', 'review', 'research'], score: 88 }
     ]
     fs.writeFileSync(rosterFile, JSON.stringify(roster, null, 2), 'utf8')

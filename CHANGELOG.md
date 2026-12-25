@@ -2,6 +2,17 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.6.0] — 2026-12-25
+
+### Added
+- **StepFun (`step-5` / `pi`) Managed Subagent Extension (`worker/runtime/pi-subagent-ext.mjs`)**:
+  - Shipped a zero-dependency, Conductor-managed `pi` extension loaded on demand via `-e pi-subagent-ext.mjs` whenever `SA_MAX_SUBAGENTS > 0` and `SA_SUBAGENT_DEPTH < 1`.
+  - Exposes a unified `subagent` tool supporting single (`{ role, task }`), parallel (`{ tasks: [...] }`), and sequential chain (`{ chain: [...] }` with `{previous}`) delegation across built-in roles (`scout`, `reviewer`, `planner`, `worker`, `general`) without requiring pre-populated `~/.pi/agent/agents/*.md` files.
+  - Enforces strict safety invariants: anti-nesting (`--no-extensions --no-session` + `SA_SUBAGENT_DEPTH=1`), mandatory `plan` read-only inheritance (`--exclude-tools edit,write` even for `worker` subagents under a `plan` parent), workspace `cwd` containment, extension-wide concurrency semaphore bounded by `SA_MAX_SUBAGENTS`, and POSIX process-group `AbortSignal`/timeout teardown with zero orphan child processes.
+- **Universal Headless Subagent Fan-Out Across All 13 Headless CLI Agents (`worker/runtime/cli-command-builders.mjs`, `cli-runner.mjs`, `cli-event-parsers.mjs`, `bin/sa-worker`)**:
+  - Audited and enabled verified native subagent capability profiles across all remaining headless CLIs (`step-5` via managed `-e` extension, `glm-53`/ZCode, `doubao-21`/OMP built-in `task`+`wait`, `qwen-code` bounded via `--max-subagent-depth 1`, `minimax-m3`/mcode, `kimi-k31`/AgentSwarm, `mimo-code`, `grok`, and `local-qwen`/OpenCode) while keeping non-headless `cursor`/`manus-research` at `false / 0`.
+  - Added `getSubagentToolHint(orcaAgent)` injected dynamically per-agent (including cross-vendor failover hops) and surfaced structured Chinese progress lines for `pi-jsonl` `subagent` and `omp` `task` execution events.
+
 ## [13.5.1] — 2026-12-25
 
 ### Fixed

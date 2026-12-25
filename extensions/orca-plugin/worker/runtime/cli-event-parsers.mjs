@@ -348,12 +348,33 @@ export function parseStructuredCliEvent(line, protocol = '') {
     if (obj.type === 'tool_execution_start') {
       const name = String(obj.toolName || 'tool')
       const args = obj.args && typeof obj.args === 'object' ? obj.args : {}
+      if (name === 'subagent' || name === 'task') {
+        if (Array.isArray(args.tasks) && args.tasks.length > 0) {
+          const roles = [...new Set(args.tasks.map((t) => String(t?.role || t?.agent || 'subagent').trim()).filter(Boolean))].slice(0, 3)
+          return { progressLine: `派生子代理: ${args.tasks.length} 个并行任务 (${roles.join('/') || 'subagent'})` }
+        }
+        if (Array.isArray(args.chain) && args.chain.length > 0) {
+          return { progressLine: `派生子代理链: ${args.chain.length} 步顺序执行` }
+        }
+        const subRole = String(args.role || args.agent || args.subagent_type || '').trim()
+        const subTask = String(args.task || args.description || args.prompt || '').split(/\r?\n/)[0].trim().slice(0, 64)
+        return {
+          progressLine: subTask
+            ? `派生子代理${subRole ? ` [${subRole}]` : ''}: ${subTask}`
+            : `派生子代理${subRole ? ` [${subRole}]` : ''}`
+        }
+      }
       const target = args.file_path || args.path || args.pattern || args.command || args.query || ''
       const shortTarget = String(target || '').split(/\r?\n/)[0].trim().slice(0, 72)
       return { progressLine: shortTarget ? `调用 ${name}: ${shortTarget}` : `调用工具 ${name}` }
     }
     if (obj.type === 'tool_execution_update') {
       const name = String(obj.toolName || 'tool')
+      const partialText = extractContentBlocksText(obj.partialResult?.content)
+      if (partialText && (name === 'subagent' || name === 'task')) {
+        const line = partialText.split(/\r?\n/).filter(Boolean).at(-1) || ''
+        if (line) return { progressLine: `子代理进度: ${line.slice(0, 100)}` }
+      }
       return { progressLine: `工具执行中: ${name}` }
     }
     if (obj.type === 'tool_execution_end') {

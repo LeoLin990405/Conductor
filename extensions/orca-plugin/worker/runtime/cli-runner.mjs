@@ -403,6 +403,7 @@ export function runHeadlessWorker({
   context = null,
   allowGlobalMcp = false,
   mcpConfigPath = null,
+  maxSubagents = null,
   timeoutMs = 30 * 60 * 1000,
   slidingTimeout = false,
   maxTimeoutMs = 0,
@@ -435,7 +436,8 @@ export function runHeadlessWorker({
       model,
       context,
       allowGlobalMcp,
-      mcpConfigPath
+      mcpConfigPath,
+      maxSubagents
     })
   } catch (err) {
     return Promise.resolve({

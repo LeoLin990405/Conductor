@@ -44,8 +44,10 @@ import {
 } from '../worker/orchestrator/index.mjs'
 import {
   CONTEXT_PRESETS,
+  PI_SUBAGENT_EXT_PATH,
   computeSubagentBudget,
   expandSlashCommandPrompt,
+  getSubagentToolHint,
   isAgentExcluded,
   isAgentInVendorCooldown,
   isQuotaExhaustionError,
@@ -934,6 +936,8 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     })
     const effModel = resolveEffectiveModelLabel(chosen, profile)
     const dryRunModel = resolveLaunchedModelForAgent(chosen, profile, effModel)
+    const dryRunToolHint = subagentBudget.maxSubagents > 0 ? getSubagentToolHint(chosen.orcaAgent) : ''
+    const dryRunPrompt = dryRunToolHint ? `${prompt}\n\n${dryRunToolHint}` : prompt
     const modelTag = dryRunModel ? `, model=${dryRunModel}${effModel.isDefault && dryRunModel === effModel.model ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
     const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
@@ -959,8 +963,9 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         effectiveMcpProfiles: agentSupportsMcpConfigGrant(chosen) ? assignedMcpProfiles : [],
         parallelL1Count,
         subagentBudget,
+        ...(subagentBudget.maxSubagents > 0 && chosen.orcaAgent === 'pi' ? { piSubagentExt: PI_SUBAGENT_EXT_PATH } : {}),
         env: subagentBudget.maxSubagents > 0 ? { SA_MAX_SUBAGENTS: String(subagentBudget.maxSubagents) } : {},
-        prompt
+        prompt: dryRunPrompt
       }, null, 2)}\n`
     )
     runCleanups()
@@ -968,7 +973,12 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
   }
 
   const runOnce = async (agent, { isFailover = false, promptOverride = null } = {}) => {
-    const activePrompt = promptOverride || prompt
+    const baseActivePrompt = promptOverride || prompt
+    const agentToolHint = subagentBudget.maxSubagents > 0 ? getSubagentToolHint(agent?.orcaAgent) : ''
+    const activePrompt =
+      agentToolHint && !baseActivePrompt.includes('[Subagent Tool Hint:')
+        ? `${baseActivePrompt}\n\n${agentToolHint}`
+        : baseActivePrompt
     const profile = resolveWorkerExecutionProfile({
       agent,
       role: opts.role,
@@ -1027,6 +1037,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         context: profile.context,
         allowGlobalMcp: opts.allowGlobalMcp,
         mcpConfigPath: opts.mcpConfigPath,
+        maxSubagents: subagentBudget.maxSubagents,
         timeoutMs,
         slidingTimeout: true,
         maxTimeoutMs: Math.min(7200_000, Math.max(timeoutMs * 2, 4800_000)),
