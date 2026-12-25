@@ -403,7 +403,7 @@ export async function handleMidRunHandoffRelay({
   })
 
   if (
-    policy?.autonomousDelivery === false ||
+    policy?.autonomousDelivery !== true ||
     nextRelayAttempt > MAX_MIDRUN_HANDOFF_RELAYS ||
     typeof dispatchAutoWaveFn !== 'function' ||
     !parsedSpec?.prompt
@@ -518,4 +518,238 @@ export async function handleMidRunHandoffRelay({
   } finally {
     if (activeAborts?.get?.(liveThread.id) === ac) activeAborts.delete(liveThread.id)
   }
+}
+
+const POST_RESTART_RECOVERY_WINDOW_MS = 6 * 60 * 60 * 1000
+
+/**
+ * Settle stale `working` pills for jobs interrupted by an Orca/plugin restart, capture & persist
+ * deterministic Mid-Run Checkpoint Handoffs for each interrupted task, and (when autonomous
+ * delivery is active on a recently active thread) schedule ONE consolidated post-restart
+ * recovery wakeup so the pipeline resumes cleanly instead of freezing silently.
+ */
+export function schedulePostRestartRecovery({
+  recoveredByThread = {},
+  threads = [],
+  threadsBaseDir = '',
+  superAgent = null,
+  resolvePolicyForWorktree = null,
+  resolveWorktreeInfo = null,
+  findUnansweredAttentionFn = null,
+  isStopped = () => false,
+  enqueueThreadBrainTurn = null,
+  getRunTurnInBackground = null,
+  activeAborts = null,
+  setThreads = null,
+  getThreads = null,
+  recordThreadEvent = null,
+  persistAndNotify = null,
+  SUPERVISOR_BRAINS = [],
+  getLocalHostIdFn = null,
+  delayMs = 3500,
+  now = Date.now()
+} = {}) {
+  const entries = Object.entries(recoveredByThread || {}).filter(([, list]) => Array.isArray(list) && list.length > 0)
+  if (entries.length === 0) return { scheduledThreads: [], handoffCount: 0, timers: [] }
+
+  const scheduledThreads = []
+  const timers = []
+  let handoffCount = 0
+  let mutatedDisk = false
+
+  for (const [threadId, orphans] of entries) {
+    const th = (threads || []).find((t) => t?.id === threadId)
+    if (!th) continue
+
+    const orphanJobIds = new Set(orphans.map((o) => o?.jobId).filter(Boolean))
+    const orphanTurnPills = new Set(orphans.map((o) => (o?.turnId && o?.pillKey ? `${o.turnId}:${o.pillKey}` : '')).filter(Boolean))
+    const pillByOrphan = new Map()
+
+    for (const m of th.messages || []) {
+      if (m?.role !== 'assistant' || !Array.isArray(m.delegations)) continue
+      for (const d of m.delegations) {
+        if (!d) continue
+        const keyHit = m.id && d.key && orphanTurnPills.has(`${m.id}:${d.key}`)
+        const idHit = d.jobId && orphanJobIds.has(d.jobId)
+        if (!idHit && !keyHit) continue
+        if (d.status === 'working') {
+          d.status = 'cancelled'
+          d.error = '插件重启中断'
+          d.finishedAt = d.finishedAt || now
+          mutatedDisk = true
+        }
+        pillByOrphan.set(d.jobId || `${m.id}:${d.key}`, d)
+      }
+    }
+
+    const scratchDir = threadsBaseDir ? path.join(threadsBaseDir, threadId, 'scratch') : ''
+    const wtPath = th.worktreePath || ''
+    const handoffSummaries = []
+
+    for (const orph of orphans) {
+      const pill = pillByOrphan.get(orph.jobId) || pillByOrphan.get(`${orph.turnId}:${orph.pillKey}`) || null
+      const partialRaw = readBestDiskEvidence(
+        String(pill?.output || pill?.progressTail || ''),
+        { outputFilePath: pill?.outputFilePath || '', digestPath: pill?.digestPath || '', logPath: pill?.logPath || '' },
+        2400
+      )
+      const packet = buildMidRunHandoffPacket({
+        jobId: orph.jobId || `restart_${handoffCount + 1}`,
+        title: orph.title || pill?.title || '中断任务',
+        role: pill?.workerRole || 'implement',
+        mode: pill?.execMode || 'build',
+        prevAgentId: orph.agentId || pill?.agentId || '',
+        prevAgentLabel: pill?.agentLabel || orph.agentId || '',
+        prevVendor: pill?.vendor || '',
+        prevModel: pill?.modelUsed || '',
+        reason: 'plugin_restart',
+        error: 'Orca 或插件重启导致前任后台任务中断',
+        elapsedSec: pill?.startedAt ? Math.max(1, Math.round((now - pill.startedAt) / 1000)) : 0,
+        cwd: wtPath,
+        partialOutput: partialRaw,
+        outputFilePath: pill?.outputFilePath || '',
+        logPath: pill?.logPath || '',
+        relayAttempt: 1,
+        maxRelays: MAX_MIDRUN_HANDOFF_RELAYS,
+        now
+      })
+      const { handoffPath } = persistMidRunHandoffArtifact(packet, {
+        scratchDir,
+        threadId,
+        threadsBaseDir: threadsBaseDir || undefined,
+        worktreePath: wtPath
+      })
+      handoffCount += 1
+      recordThreadEvent?.(threadId, {
+        turnId: orph.turnId || null,
+        worktreePath: wtPath || null,
+        worktreeName: th.worktreeName || '',
+        type: 'worker.handoff_created',
+        payload: {
+          handoffId: packet.handoffId,
+          fromJobId: orph.jobId || null,
+          fromAgentId: packet.prevAgent.agentId || null,
+          reason: 'plugin_restart',
+          dirtyFilesCount: packet.worktreeState?.dirtyFiles?.length || 0,
+          newCommitsCount: packet.worktreeState?.newCommits?.length || 0,
+          handoffPath
+        }
+      })
+      handoffSummaries.push({
+        jobId: orph.jobId || null,
+        title: packet.title,
+        agentId: packet.prevAgent.agentId || 'unknown',
+        handoffPath,
+        dirtyFiles: packet.worktreeState?.dirtyFiles || [],
+        newCommits: packet.worktreeState?.newCommits || [],
+        outputFilePath: pill?.outputFilePath || null
+      })
+    }
+
+    const updatedAgeMs = Math.max(0, now - Number(th.updatedAt || now))
+    if (
+      updatedAgeMs > POST_RESTART_RECOVERY_WINDOW_MS ||
+      typeof enqueueThreadBrainTurn !== 'function' ||
+      typeof getRunTurnInBackground !== 'function'
+    ) {
+      continue
+    }
+
+    scheduledThreads.push(threadId)
+    const timer = setTimeout(() => {
+      if (isStopped()) return
+      enqueueThreadBrainTurn(threadId, async () => {
+        if (isStopped()) return
+        const liveThreads = typeof getThreads === 'function' ? getThreads() : threads
+        const liveThread = liveThreads.find((t) => t?.id === threadId)
+        if (!liveThread) return
+        if (typeof findUnansweredAttentionFn === 'function' && findUnansweredAttentionFn(liveThread)) return
+        if (activeAborts?.has?.(threadId)) return
+
+        const saSnap = superAgent?.getSnapshot?.() || { roster: [], worktrees: [], policy: {} }
+        const wtInfo =
+          typeof resolveWorktreeInfo === 'function'
+            ? resolveWorktreeInfo(liveThread.worktreeSelector, '', saSnap, {
+                fallbackPath: liveThread.worktreePath,
+                fallbackName: liveThread.worktreeName
+              })
+            : { path: liveThread.worktreePath || '', displayName: liveThread.worktreeName || '' }
+        const effPolicy =
+          typeof resolvePolicyForWorktree === 'function'
+            ? resolvePolicyForWorktree(saSnap.policy || {}, wtInfo)
+            : saSnap.policy || {}
+        if (effPolicy?.autoPaused === true || effPolicy?.autonomousDelivery === false) return
+
+        const brain = SUPERVISOR_BRAINS.find((b) => b.id === liveThread.brainId) || SUPERVISOR_BRAINS[0] || { id: 'deepseek-flash', label: 'DeepSeek' }
+        const hostId = liveThread.targetHost || (typeof getLocalHostIdFn === 'function' ? getLocalHostIdFn() : 'local')
+        const ts = Date.now()
+        const lines = [
+          `[POST-RESTART AUTONOMOUS RECOVERY · ${handoffSummaries.length} interrupted worker(s)]`,
+          'Orca 或插件刚刚重启，以下上次未收口的后台任务已被自动采集断点交接包：',
+          ...handoffSummaries.map(
+            (h, idx) =>
+              `${idx + 1}. **${h.title}**（前任：${h.agentId}${h.outputFilePath ? `，输出目标：${h.outputFilePath}` : ''}）` +
+              (h.handoffPath ? ` — 断点交接包：\`${h.handoffPath}\`` : '') +
+              (h.dirtyFiles.length > 0 ? `（worktree 留有 ${h.dirtyFiles.length} 处未提交改动）` : '')
+          ),
+          '',
+          '请立即根据断点交接包与当前仓库状态判断每项是否已完成：未完成的切片请直接并行续派（在 brief 中明确要求接任者先检查已有 worktree diff/交接包、保留有效进度再补完，禁止向用户弹窗确认）。'
+        ]
+        const wakeupPrompt = lines.join('\n')
+        const wakeupMsg = {
+          id: `m_a_${ts.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+          role: 'assistant',
+          status: 'thinking',
+          engine: 'freehand',
+          isAsyncWakeup: true,
+          wakeupJobTitle: `重启恢复 (${handoffSummaries.length} 项中断任务)`,
+          wakeupJobStatus: 'done',
+          wakeupWorkerLabel: '重启自愈',
+          worktreePath: wtInfo?.path || null,
+          worktreeName: wtInfo?.displayName || '',
+          intro: `检测到插件重启中断了 ${handoffSummaries.length} 个后台任务，已打包断点交接并自动唤醒主管续跑…`,
+          content: '',
+          delegations: [],
+          meter: null,
+          diffStat: '',
+          error: null,
+          createdAt: ts,
+          finishedAt: null
+        }
+        liveThread.messages.push(wakeupMsg)
+        liveThread.updatedAt = ts
+        if (typeof setThreads === 'function') {
+          setThreads([liveThread, ...liveThreads.filter((t) => t.id !== liveThread.id)])
+        }
+        const ac = new AbortController()
+        activeAborts?.set?.(liveThread.id, ac)
+        recordThreadEvent?.(liveThread.id, {
+          turnId: wakeupMsg.id,
+          worktreePath: wtInfo?.path || null,
+          worktreeName: wtInfo?.displayName || '',
+          type: 'job.restart_recovery_triggered',
+          payload: {
+            interruptedCount: handoffSummaries.length,
+            jobIds: handoffSummaries.map((h) => h.jobId).filter(Boolean),
+            handoffPaths: handoffSummaries.map((h) => h.handoffPath).filter(Boolean)
+          }
+        })
+        persistAndNotify?.()
+        const runTurn = getRunTurnInBackground()
+        if (typeof runTurn === 'function') {
+          await runTurn(liveThread, wakeupPrompt, wakeupMsg, {
+            worktreeInfo: wtInfo,
+            brainId: brain.id,
+            targetHost: hostId,
+            signal: ac.signal
+          })
+        }
+      })
+    }, Math.max(0, Number(delayMs) || 0))
+    timer.unref?.()
+    timers.push(timer)
+  }
+
+  if (mutatedDisk) persistAndNotify?.()
+  return { scheduledThreads, handoffCount, timers }
 }

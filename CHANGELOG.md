@@ -2,6 +2,14 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.5.1] — 2026-12-25
+
+### Fixed
+- **Layer B Mid-Run Handoff Relay Prompt Extraction (`worker/orchestrator/dispatcher-ops.mjs`, `midrun-handoff.mjs`)**:
+  - Updated `parseSaWorkerCommandSpec` to return the full unquoted `prompt` (in addition to `briefPreview`), fixing the live mismatch where `handleMidRunHandoffRelay` persisted `scratch/handoff-*.md` on 1800s timeouts but skipped auto-dispatching the replacement vendor (`worker.handoff_dispatched`).
+- **Post-Restart Checkpoint Handoff & Autonomous Recovery (`worker/orchestrator/midrun-handoff.mjs`, `supervisor-chat.mjs`)**:
+  - Added `schedulePostRestartRecovery`: when Orca Desktop or the plugin restarts mid-run (`job.interrupted_on_restart`), settles stale `working` pills cleanly on disk, captures a deterministic Mid-Run Checkpoint Handoff (`scratch/handoff-<jobId>.md` + Session Blackboard entry) for each interrupted job, and schedules ONE consolidated post-restart recovery wakeup (`job.restart_recovery_triggered`) on recently active autonomous threads instead of freezing silently.
+
 ## [13.5.0] — 2026-12-24
 
 ### Added

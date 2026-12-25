@@ -19,9 +19,11 @@ import {
   handleMidRunHandoffRelay,
   isFreeTierPlanLabel,
   loadRoutingPolicy,
+  parseSaWorkerCommandSpec,
   pickBestAgent,
   readQuotaMap,
   saveRoutingPolicy,
+  schedulePostRestartRecovery,
   stripPriorMidRunHandoffHeader
 } from '../worker/orchestrator/index.mjs'
 
@@ -197,7 +199,7 @@ test('v13.5 handleMidRunHandoffRelay persists 0600 handoff artifact, relays to a
       policy: { autonomousDelivery: true },
       scratchDir,
       threadsBaseDir: tmpDir,
-      parseCommandSpecFn: () => ({ role: 'implement', mode: 'build', effort: 'medium', prompt: '实现新接口并补齐单测', excludeVendors: [] }),
+      parseCommandSpecFn: parseSaWorkerCommandSpec,
       dispatchAutoWaveFn: async ({ wave }) => {
         dispatched.push(wave.workers[0])
         return { ok: true, dispatched: true, spawnedJobIds: ['job_relay_2'] }
@@ -231,7 +233,7 @@ test('v13.5 handleMidRunHandoffRelay persists 0600 handoff artifact, relays to a
       policy: { autonomousDelivery: true },
       scratchDir,
       threadsBaseDir: tmpDir,
-      parseCommandSpecFn: () => ({ role: 'implement', mode: 'build', prompt: '实现新接口' }),
+      parseCommandSpecFn: parseSaWorkerCommandSpec,
       dispatchAutoWaveFn: async () => {
         throw new Error('must NOT dispatch past MAX_MIDRUN_HANDOFF_RELAYS')
       },
@@ -240,6 +242,92 @@ test('v13.5 handleMidRunHandoffRelay persists 0600 handoff artifact, relays to a
     assert.equal(resCapped.handled, false)
     assert.equal(resCapped.action, 'relay_cap_reached')
     assert.ok(resCapped.handoffPath && fs.existsSync(resCapped.handoffPath))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('v13.5.1 schedulePostRestartRecovery settles stale working pills, writes handoffs, and triggers 1 consolidated recovery wakeup', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'conductor-restart-rec-'))
+  try {
+    const now = Date.now()
+    const recentThread = {
+      id: 'st_rec_1',
+      title: '活跃迭代会话',
+      worktreePath: tmpDir,
+      worktreeName: 'demo',
+      updatedAt: now - 60_000,
+      messages: [
+        {
+          id: 'm_a_1',
+          role: 'assistant',
+          delegations: [
+            { jobId: 'job_r1', key: 'fh_1', status: 'working', agentId: 'claude', title: '合入W1并push', execMode: 'build' },
+            { jobId: 'job_r2', key: 'fh_2', status: 'working', agentId: 'step-5', title: '修M2两个P1', execMode: 'build' }
+          ]
+        }
+      ]
+    }
+    const oldThread = {
+      id: 'st_old_1',
+      title: '三天前旧会话',
+      worktreePath: tmpDir,
+      worktreeName: 'demo',
+      updatedAt: now - 72 * 3600 * 1000,
+      messages: [
+        {
+          id: 'm_old_1',
+          role: 'assistant',
+          delegations: [{ jobId: 'job_old', key: 'fh_1', status: 'working', agentId: 'glm-53', title: '旧任务' }]
+        }
+      ]
+    }
+    const events = []
+    const woke = []
+    let persisted = 0
+
+    const res = schedulePostRestartRecovery({
+      recoveredByThread: {
+        st_rec_1: [
+          { jobId: 'job_r1', turnId: 'm_a_1', pillKey: 'fh_1', agentId: 'claude', title: '合入W1并push' },
+          { jobId: 'job_r2', turnId: 'm_a_1', pillKey: 'fh_2', agentId: 'step-5', title: '修M2两个P1' }
+        ],
+        st_old_1: [{ jobId: 'job_old', turnId: 'm_old_1', pillKey: 'fh_1', agentId: 'glm-53', title: '旧任务' }]
+      },
+      threads: [recentThread, oldThread],
+      threadsBaseDir: tmpDir,
+      superAgent: { getSnapshot: () => ({ policy: { autonomousDelivery: true, autoPaused: false } }) },
+      isStopped: () => false,
+      enqueueThreadBrainTurn: (_tid, fn) => fn(),
+      getRunTurnInBackground: () => async (th, prompt, msg) => {
+        woke.push({ threadId: th.id, prompt, msgId: msg.id })
+      },
+      activeAborts: new Map(),
+      getThreads: () => [recentThread, oldThread],
+      recordThreadEvent: (tid, ev) => events.push({ tid, ...ev }),
+      persistAndNotify: () => {
+        persisted += 1
+      },
+      SUPERVISOR_BRAINS: [{ id: 'deepseek-flash', label: 'DeepSeek' }],
+      delayMs: 10,
+      now
+    })
+
+    assert.deepEqual(res.scheduledThreads, ['st_rec_1'], 'only recently active thread should auto-wake')
+    assert.equal(res.handoffCount, 3)
+    assert.ok(persisted >= 1)
+    assert.equal(recentThread.messages[0].delegations[0].status, 'cancelled')
+    assert.equal(recentThread.messages[0].delegations[0].error, '插件重启中断')
+    assert.equal(oldThread.messages[0].delegations[0].status, 'cancelled')
+
+    await new Promise((r) => setTimeout(r, 40))
+    assert.equal(woke.length, 1)
+    assert.equal(woke[0].threadId, 'st_rec_1')
+    assert.match(woke[0].prompt, /POST-RESTART AUTONOMOUS RECOVERY · 2 interrupted worker/)
+    assert.match(woke[0].prompt, /合入W1并push/)
+    assert.match(woke[0].prompt, /修M2两个P1/)
+    assert.ok(events.some((e) => e.tid === 'st_rec_1' && e.type === 'job.restart_recovery_triggered'))
+    assert.ok(events.some((e) => e.tid === 'st_rec_1' && e.type === 'worker.handoff_created' && e.payload?.reason === 'plugin_restart'))
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

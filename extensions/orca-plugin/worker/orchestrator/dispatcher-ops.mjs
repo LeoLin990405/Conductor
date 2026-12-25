@@ -1302,15 +1302,16 @@ export function parseSaWorkerCommandSpec(command) {
   const excludeVendor = excludeVendors.length > 0 ? excludeVendors.join(',') : null
 
   const tail = raw.slice(tailStart).replace(/^--\s+/, '').trim()
-  let briefPreview = ''
+  let prompt = ''
   const dq = tail.match(/^"((?:[^"\\]|\\.)*)"/)
   if (dq) {
-    briefPreview = dq[1].replace(/\\"/g, '"').replace(/\\n/g, ' ').trim().slice(0, 140)
+    prompt = dq[1].replace(/\\"/g, '"').replace(/\\n/g, '\n').trim()
   } else if (tail.startsWith("'") && tail.endsWith("'")) {
-    briefPreview = unquotePosixSingle(tail).replace(/\s+/g, ' ').trim().slice(0, 140)
+    prompt = unquotePosixSingle(tail).trim()
   } else if (tail) {
-    briefPreview = tail.replace(/\s+/g, ' ').trim().slice(0, 140)
+    prompt = tail.trim()
   }
+  const briefPreview = prompt.replace(/\s+/g, ' ').trim().slice(0, 140)
 
   return {
     role,
@@ -1327,6 +1328,7 @@ export function parseSaWorkerCommandSpec(command) {
     outputFile,
     excludeVendor,
     excludeVendors,
+    prompt,
     briefPreview
   }
 }

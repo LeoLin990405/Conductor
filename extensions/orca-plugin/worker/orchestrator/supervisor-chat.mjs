@@ -106,6 +106,7 @@ import {
   resolveInterruptRecord
 } from './interrupt-advisor.mjs'
 import { createMemfwBridge } from './memfw-bridge.mjs'
+import { schedulePostRestartRecovery } from './midrun-handoff.mjs'
 import {
   DEFAULT_LIVENESS_POLL_MS,
   DEFAULT_STALL_THRESHOLD_MS,
@@ -613,9 +614,10 @@ export function createSupervisorChatManager({
     getSnapshot: (...args) => lifecycle.getSnapshot(...args)
   })
 
-  // v10.0 Event-Store-Driven Wakeup Scheduler & Liveness Engine
+  // v10.0 Event-Store-Driven Wakeup Scheduler & v13.5.1 Post-Restart Checkpoint Recovery
   try {
-    recoverOrphanedJobsFromEvents(threads, { threadsBaseDir, recordThreadEvent })
+    const recoveredOrphans = recoverOrphanedJobsFromEvents(threads, { threadsBaseDir, recordThreadEvent })
+    schedulePostRestartRecovery({ recoveredByThread: recoveredOrphans, threads, threadsBaseDir, superAgent, resolvePolicyForWorktree, resolveWorktreeInfo, findUnansweredAttentionFn: findUnansweredAttention, isStopped: () => stopped, enqueueThreadBrainTurn, getRunTurnInBackground: () => turnExecutor?.runTurnInBackground, activeAborts, setThreads: (next) => { threads = next }, getThreads: () => threads, recordThreadEvent, persistAndNotify, SUPERVISOR_BRAINS, getLocalHostIdFn: getLocalHostId })
   } catch {
     // non-fatal startup recovery
   }
