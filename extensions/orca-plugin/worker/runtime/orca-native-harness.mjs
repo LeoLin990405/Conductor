@@ -279,6 +279,8 @@ export function buildOrcaLaunchArgs({
 
 /**
  * Extract the canonical `orca_session_id:<uuid>` handle from `orca agent launch --json`.
+ * Orca 1.4.322 returns `outcome.kind === 'structured'` (and legacy/chat aliases `'chat'`)
+ * for native Structured Chat / ACP / JSONL-RPC sessions.
  */
 export function extractLaunchedChatSession(launchData) {
   const r = launchData?.result || launchData || {}
@@ -293,10 +295,26 @@ export function extractLaunchedChatSession(launchData) {
   const cleanId = String(rawId || '').trim()
   if (!cleanId) return { ok: false, kind: kind || 'unknown', sessionId: null }
   const sessionId = cleanId.startsWith('orca_session_id:') ? cleanId : `orca_session_id:${cleanId}`
-  if (kind && kind !== 'chat') {
+  if (kind && kind !== 'chat' && kind !== 'structured') {
     return { ok: false, kind, sessionId, detail: String(r?.receipt?.detail || outcome.detail || '') }
   }
-  return { ok: true, kind: kind || 'chat', sessionId }
+  return { ok: true, kind: kind || 'structured', sessionId }
+}
+
+/**
+ * Extract the request ID returned by `orca agent send --json`.
+ * Orca 1.4.322 places it under `result.receipt.requestId` and `result.mutation.requestId`.
+ */
+export function extractSendRequestId(sendData) {
+  const r = sendData?.result || sendData || {}
+  return String(
+    r?.receipt?.requestId ||
+      r?.mutation?.requestId ||
+      r?.requestId ||
+      r?.request?.id ||
+      sendData?.requestId ||
+      ''
+  ).trim()
 }
 
 /**
@@ -424,12 +442,7 @@ export async function runOrcaNativeHarnessWorker({
     timeoutMs: 25_000,
     execFileImpl
   })
-  const requestId = String(
-    sendRes.data?.result?.requestId ||
-      sendRes.data?.result?.request?.id ||
-      sendRes.data?.requestId ||
-      ''
-  ).trim()
+  const requestId = extractSendRequestId(sendRes.data)
 
   if (!sendRes.ok || !requestId) {
     return {

@@ -36,6 +36,7 @@ import {
   runWakeupSupervisionCheck
 } from './wakeup-supervision.mjs'
 import { handleMidRunHandoffRelay } from './midrun-handoff.mjs'
+import { formatGoalLedgerContextBlock } from './goal-autopilot.mjs'
 import { handlePlannerJobCompletion } from './plan-compiler.mjs'
 import {
   advanceWavePipelineOnSettlement,
@@ -668,6 +669,11 @@ export function createAsyncJobPlane({
           ? buildEndOfRunManifestBlock(liveThread, { completedJob: job })
           : ''
 
+      const goalAutopilotBlock =
+        remainingActiveJobs.length === 0 && !pendingWavesDirective && !pendingWavesStatusNote
+          ? formatGoalLedgerContextBlock(liveThread)
+          : ''
+
       let effectiveJobStatus
       let wakeupPrompt
       let wakeupFact
@@ -685,7 +691,8 @@ export function createAsyncJobPlane({
           consolidated,
           barrierReadOnlyGuardLine,
           liveSiblingJobsBlock || null,
-          pendingWavesDirective || pendingWavesStatusNote || endOfRunManifestBlock || null
+          pendingWavesDirective || pendingWavesStatusNote || endOfRunManifestBlock || null,
+          goalAutopilotBlock || null
         ]
           .filter(Boolean)
           .join('\n\n')
@@ -705,7 +712,7 @@ export function createAsyncJobPlane({
           formatCleanWakeupWorkerLabelFn: formatCleanWakeupWorkerLabel
         })
         effectiveJobStatus = single.effectiveJobStatus
-        wakeupPrompt = single.wakeupPrompt
+        wakeupPrompt = goalAutopilotBlock ? `${single.wakeupPrompt}\n\n${goalAutopilotBlock}` : single.wakeupPrompt
         wakeupFact = single.wakeupFact
       }
 

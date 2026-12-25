@@ -536,7 +536,8 @@ test('P0-6: sa-worker --output-file blocks symlink parent traversal and root equ
     ...process.env,
     PATH: `${fakeBin}:${process.env.PATH || ''}`,
     SA_SCRATCH_DIR: scratchDir,
-    SA_ROSTER_JSON: fakeRoster
+    SA_ROSTER_JSON: fakeRoster,
+    SA_EXECUTION_BACKEND: 'direct'
   }
 
   try {

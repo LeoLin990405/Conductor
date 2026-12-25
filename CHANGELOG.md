@@ -2,6 +2,22 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.8.0] — 2026-12-25
+
+### Added
+- **Goal-Driven Iterative Autopilot (`worker/orchestrator/goal-autopilot.mjs`, `turn-executor.mjs`, `async-job-plane.mjs`, `plan-compiler.mjs`, `midrun-handoff.mjs`)**:
+  - Added persistent `0600` `thread.goalLedger` (`scratch/goal-ledger.json`) automatically synchronized whenever `dispatch_planner` compiles a multi-wave `ExecutionPlan` or autonomous delivery detects unmerged/unreviewed work.
+  - Added deterministic **Goal Continuation Gate** (`evaluateGoalStopGuard` / `maybeContinueGoalOnReply`) on `reply` exits: intercepts premature "summarize-and-stop" replies when active milestones remain or unmerged/unreviewed build branches are reported under `autonomousDelivery: true`, rolling the supervisor directly into the next planning/dispatch iteration instead of pausing for manual "请继续".
+  - Enforces 4 fail-closed circuit breakers: (1) user control / read-only / pending attention passthrough, (2) in-flight job/wave respect, (3) SHA-256 progress-fingerprint no-progress stall + `maxIterations` / `maxWallClockMs` limits, and (4) human-only blocker & explicit `GOAL_VERIFIED_COMPLETE` completion exit.
+  - Wired active Goal Ledger context into end-of-wave wakeups and post-restart autonomous recovery (`schedulePostRestartRecovery`).
+
+### Fixed
+- **Orca 1.4.322 Native Harness Live Schema Alignment (`worker/runtime/orca-native-harness.mjs`, `cli-runner.mjs`)**:
+  - Updated `extractLaunchedChatSession` to accept Orca 1.4.322's real `outcome.kind === 'structured'` (in addition to `'chat'`) and added `extractSendRequestId` reading `result.receipt.requestId` / `result.mutation.requestId`, fixing silent fallback to direct CLI on live Orca Desktop runs.
+  - Emits explicit `[harness] 回退直连 CLI: <reason>` progress telemetry whenever a fallback actually occurs.
+- **Brain Subagent Tool Schema Default (`worker/orchestrator/brain-transport.mjs`)**:
+  - Clarified `subagents` tool parameter description to default to `"auto"` (reserving `0` strictly for tiny single-command checks), preventing the Brain from unnecessarily passing `--subagents 0` on multi-file research/implement slices.
+
 ## [13.7.0] — 2026-12-25
 
 ### Added

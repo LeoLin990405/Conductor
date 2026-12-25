@@ -44,7 +44,8 @@ import {
   readThreadMemoryFile,
   validateDispatcherCommand
 } from './freehand-runtime.mjs'
-import { maybeSuppressAutonomousAsk } from './peer-review-loop.mjs'
+import { maybeContinueGoalOnReply } from './goal-autopilot.mjs'
+import { countActiveThreadDelegations, maybeSuppressAutonomousAsk } from './peer-review-loop.mjs'
 import { attachPlannerSessionOnDispatch } from './plan-compiler.mjs'
 import {
   appendInitialMeterToLoopMessages,
@@ -803,6 +804,7 @@ export function createTurnExecutor({
           // Checks whether final prose truthfully reflects executed Worker facts; in ENFORCE mode,
           // runs at most 1 pure-text revision (NEVER re-runs Workers or tools).
           const replyPolicy = resolvePolicyForWorktree((superAgent?.getSnapshot?.() || saSnap).policy || {}, worktreeInfo)
+          if (maybeContinueGoalOnReply({ finalContent, step, maxSteps, thread, assistantMsg, worktreeInfo, policy: replyPolicy, turnState, loopMessages, updateMeter, recordThreadEvent, persistAndNotify, activeJobCount: countActiveThreadDelegations(thread), scratchDir: ws?.scratchDir || '' })) continue
           const mergedDecisionHarness = {
             ...(replyPolicy?.decisionHarness || {}),
             ...(domainHarnessEffective?.decisionHarness || {})

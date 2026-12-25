@@ -13,7 +13,9 @@ const WORKER_ITEM_SCHEMA = Object.freeze({
     mode: { type: 'string', enum: ['plan', 'build'] },
     effort: { type: 'string', enum: ['low', 'medium', 'high', 'max'] },
     agent: { type: 'string', description: 'auto or specific agent id (claude, codex, glm-53, etc.)' },
-    subagents: { description: 'auto, max, or integer 0..6' },
+    subagents: {
+      description: 'Default "auto" (recommended so workers spawn parallel L2 subagents); "max" for heavy slices; pass 0 ONLY for tiny single-command checks'
+    },
     model: { type: 'string' },
     excludeVendors: { type: 'array', items: { type: 'string' } },
     skills: { type: 'array', items: { type: 'string' } },

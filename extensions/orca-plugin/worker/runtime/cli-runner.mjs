@@ -447,6 +447,13 @@ export async function runHeadlessWorker({
     if (nativeRes && !nativeRes.fallbackToDirect) {
       return nativeRes
     }
+    if (nativeRes?.fallbackReason && typeof onProgress === 'function') {
+      try {
+        onProgress({ tail: `[harness] 回退直连 CLI: ${nativeRes.fallbackReason}`, elapsedMs: 0 })
+      } catch {
+        // ignore callback errors
+      }
+    }
     if (effectiveBackend === 'orca') {
       return {
         ok: false,

@@ -24,6 +24,7 @@ import path from 'node:path'
 
 import { upsertBlackboardEntry } from '../knowledge/index.mjs'
 import { isWorkbenchArtifactPath, readBestDiskEvidence } from './git-evidence.mjs'
+import { formatGoalLedgerContextBlock } from './goal-autopilot.mjs'
 
 export const MIDRUN_HANDOFF_VERSION = 1
 export const MAX_MIDRUN_HANDOFF_RELAYS = 2
@@ -693,8 +694,9 @@ export function schedulePostRestartRecovery({
               (h.dirtyFiles.length > 0 ? `（worktree 留有 ${h.dirtyFiles.length} 处未提交改动）` : '')
           ),
           '',
-          '请立即根据断点交接包与当前仓库状态判断每项是否已完成：未完成的切片请直接并行续派（在 brief 中明确要求接任者先检查已有 worktree diff/交接包、保留有效进度再补完，禁止向用户弹窗确认）。'
-        ]
+          '请立即根据断点交接包与当前仓库状态判断每项是否已完成：未完成的切片请直接并行续派（在 brief 中明确要求接任者先检查已有 worktree diff/交接包、保留有效进度再补完，禁止向用户弹窗确认）。',
+          formatGoalLedgerContextBlock(liveThread) || null
+        ].filter((x) => x !== null)
         const wakeupPrompt = lines.join('\n')
         const wakeupMsg = {
           id: `m_a_${ts.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,

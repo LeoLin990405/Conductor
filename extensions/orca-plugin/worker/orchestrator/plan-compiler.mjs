@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { scanSkillContent } from '../knowledge/index.mjs'
+import { syncGoalLedgerFromPipeline } from './goal-autopilot.mjs'
 import { parseReviewIssueCounts } from './peer-review-loop.mjs'
 import {
   MAX_PIPELINE_WAVES,
@@ -729,6 +730,11 @@ export async function handlePlannerJobCompletion({
     session.pipelineId = pipe?.pipelineId || null
     session.finishedAt = now
     session.updatedAt = now
+    syncGoalLedgerFromPipeline(
+      liveThread,
+      { ...normalizedPlan, waves: pipe?.waves || compiled.waves },
+      { scratchDir: session.planJsonPath ? path.dirname(session.planJsonPath) : '', now }
+    )
 
     recordThreadEvent?.(liveThread.id, {
       turnId: job.turnId || null,
