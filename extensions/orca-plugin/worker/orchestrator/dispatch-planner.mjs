@@ -763,6 +763,10 @@ export function applyWorkerMetaToPill(pill, wm, act = null) {
     pill.outputFilePath = wm.savedOutputPath
     changed = true
   }
+  if (wm.orcaSessionId && pill.orcaSessionId !== wm.orcaSessionId) {
+    pill.orcaSessionId = wm.orcaSessionId
+    changed = true
+  }
   return changed
 }
 

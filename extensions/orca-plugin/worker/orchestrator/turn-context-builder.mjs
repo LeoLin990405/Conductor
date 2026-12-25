@@ -36,6 +36,7 @@ import {
   createPrefixLedgerState,
   summarizePrefixLedgerTelemetry
 } from './prefix-ledger.mjs'
+import { reconcileThreadOrcaSessions } from './orca-session-reconciler.mjs'
 
 const BLACKBOARD_L1_KIND_RANK = Object.freeze({
   env_fact: 0,
@@ -768,6 +769,20 @@ export async function assembleTurnContext({
     })
     if (liveJobsBlock) {
       groundingParts.push(liveJobsBlock)
+    }
+    try {
+      const orcaRecon = await reconcileThreadOrcaSessions({
+        thread,
+        worktreePath: worktreeInfo.path,
+        scratchDir: ws.scratchDir,
+        recordThreadEvent
+      })
+      thread._lastOrcaWorktreeSessions = orcaRecon.sessions || []
+      if (orcaRecon.block) {
+        groundingParts.push(orcaRecon.block)
+      }
+    } catch {
+      // strict fail-open
     }
     if (groundingParts.length > 0) {
       loopMessages.push({

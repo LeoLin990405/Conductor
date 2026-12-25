@@ -343,6 +343,7 @@ export function parseSaWorkerMetadata(rawText) {
   let failoverToAgentLabel = null
   let failoverReason = null
   let savedOutputPath = null
+  let orcaSessionId = null
 
   const lookupVendorForAgentId = (aid) => {
     const clean = String(aid || '').trim().toLowerCase()
@@ -439,7 +440,19 @@ export function parseSaWorkerMetadata(rawText) {
 
   const savedMatch = txt.match(/\[sa-worker\]\s+saved_output=([^\r\n]+)/)
   if (savedMatch) savedOutputPath = savedMatch[1].trim()
-  if (!agentId && !failoverNote && !modelUsed && !modelProvider && !savedOutputPath) return null
+  const orcaSessRe = /\[sa-worker:(?:orca-session|provenance)\]\s+(\{[^\r\n]+\})/g
+  let osm
+  while ((osm = orcaSessRe.exec(txt)) !== null) {
+    try {
+      const parsed = JSON.parse(osm[1])
+      if (typeof parsed?.orcaSessionId === 'string' && parsed.orcaSessionId.trim()) {
+        orcaSessionId = parsed.orcaSessionId.trim()
+      }
+    } catch {
+      // ignore malformed JSON line
+    }
+  }
+  if (!agentId && !failoverNote && !modelUsed && !modelProvider && !savedOutputPath && !orcaSessionId) return null
   return {
     agentId,
     agentLabel,
@@ -457,7 +470,8 @@ export function parseSaWorkerMetadata(rawText) {
     ...(failoverToAgentId ? { failoverToAgentId } : {}),
     ...(failoverToAgentLabel ? { failoverToAgentLabel } : {}),
     ...(failoverReason ? { failoverReason } : {}),
-    ...(savedOutputPath ? { savedOutputPath } : {})
+    ...(savedOutputPath ? { savedOutputPath } : {}),
+    ...(orcaSessionId ? { orcaSessionId } : {})
   }
 }
 

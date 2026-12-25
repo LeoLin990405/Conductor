@@ -2,6 +2,14 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [14.3.0] — 2026-12-25
+
+### Fixed
+- **Orca Native Session Reconciliation & Completed-Work Duplicate-Dispatch Guard (`worker/orchestrator/orca-session-reconciler.mjs`, `worker/runtime/orca-native-harness.mjs`, `bin/sa-worker`, `freehand-protocol.mjs`, `dispatch-planner.mjs`, `turn-context-builder.mjs`, `turn-step-dispatcher.mjs`)**:
+  - **Launch-time `orcaSessionId` binding**: Emits `[sa-worker:orca-session]` immediately after `orca agent launch` succeeds and persists `pill.orcaSessionId` on live progress ticks so Conductor never loses track of an Orca-native session even if `sa-worker` is interrupted mid-run.
+  - **Pre-turn Orca Session Reconciler (`reconcileThreadOrcaSessions`)**: Before each Brain turn (including `"请继续"`), queries live Orca Desktop sessions for the worktree (`listOrcaWorktreeSessions` / `readOrcaSessionFinalResult`), automatically harvests completed Orca outputs back into previously failed/interrupted pills and `--output-file` scratch files (`0600`, symlink-safe), records `job.reconciled_from_orca`, and injects `[Orca 原生会话实况核对 · 严禁重复派发已完成/运行中任务]` into Brain grounding.
+  - **Pre-dispatch Duplicate Guard (`findDuplicateCompletedOrActiveDispatch`, `resolveDuplicateDispatchShortCircuit`)**: Deterministically short-circuits redundant worker re-dispatches when the target `outputFile`, normalized `(role, title)` (stripping `(接力1)`/`(第三路)`/`(第三任)` suffixes), or a still-`working` Orca session already covers the task — returning the finished artifact directly unless `force: true` / `retry: true` is explicitly set.
+
 ## [14.2.0] — 2026-12-25
 
 ### Added

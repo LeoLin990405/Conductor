@@ -1,15 +1,6 @@
 /**
- * orchestrator/turn-step-dispatcher.mjs — Step & Batch Dispatch Pipeline (v12.2)
- *
- * Extracted from `turn-executor.mjs`:
- *   - Unified batch dispatch evaluation & intra-batch vendor spread
- *   - Gate 0 (OKF Context Readiness) & Gate 1 (SystemOne Pre-Dispatch AutoMode Guard)
- *   - `awaiting_dispatch` approval card construction (`buildDispatchApprovalItems`)
- *   - Single-authority command rewriting & cross-vendor paired Reviewer lock
- *   - Strategy B parallel worktree isolation & same-scratch-file serialization gates
- *   - Per-step execution (`runOneEntry`), live progress/meta/blackboard sync, isolated worktree
- *     merge queue, review verdict & FuguNano pair/routing experience recording
- *   - Plan A Async Background Job Plane handoff & repeated-failure loop guard
+ * orchestrator/turn-step-dispatcher.mjs — Step & Batch Dispatch Pipeline (v12.2 / v14.3)
+ * Handles batch routing, OKF/SystemOne gates, Strategy B worktree isolation, dedup guard, and async job handoff.
  */
 
 import crypto from 'node:crypto'
@@ -38,6 +29,7 @@ import {
   resolveEffectiveModelLabel
 } from '../runtime/index.mjs'
 import { buildAsyncDispatchFeedback, spawnAsyncBatchWithOptionalBarrier } from './batch-wakeup-barrier.mjs'
+import { resolveDuplicateDispatchShortCircuit } from './orca-session-reconciler.mjs'
 import { recordWaveDispatchResult } from './wave-pipeline.mjs'
 import {
   diffChangedFiles,
@@ -795,6 +787,8 @@ export function createTurnStepDispatcher({
           meta.isWorker && effectiveCwd ? await readGitChangedFiles(effectiveCwd) : []
         const beforeHead = meta.isWorker && effectiveCwd ? await readGitHead(effectiveCwd) : null
         const stepCmdSpec = meta.isWorker ? parseSaWorkerCommandSpec(act.command) : null
+        const dupRes = meta.isWorker ? resolveDuplicateDispatchShortCircuit({ thread, act, pill, spec: stepCmdSpec, scratchDir: ws.scratchDir, worktreeInfo, turnId: assistantMsg.id, recordThreadEvent, persistAndNotify }) : null
+        if (dupRes) return { act, idx, pill, res: dupRes }
         const stepRole = stepCmdSpec?.role || 'implement'
         const stepExcludeVendors = Array.from(
           new Set([

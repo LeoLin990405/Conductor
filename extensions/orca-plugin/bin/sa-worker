@@ -1056,6 +1056,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     } else {
       let lastProgressLine = ''
       let lastProgressAt = 0
+      let emittedOrcaSessionId = ''
       result = await runHeadlessWorker({
         agent,
         prompt: activePrompt,
@@ -1079,7 +1080,11 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
             ? Math.max(idleSec * 2, 600) * 1000
             : 0,
         signal: workerAbort.signal,
-        onProgress: ({ tail, heartbeat = false }) => {
+        onProgress: ({ tail, heartbeat = false, orcaSessionId = '' }) => {
+          if (orcaSessionId && !emittedOrcaSessionId) {
+            emittedOrcaSessionId = orcaSessionId
+            emitWorkerMeta(`[sa-worker:orca-session] ${JSON.stringify({ orcaSessionId, agentId: agent.id })}`)
+          }
           const line = String(tail || '')
             .split(/\r?\n/)
             .map((l) => l.trim())

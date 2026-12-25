@@ -375,6 +375,65 @@ export function parseOrcaAgentReadEntries(readData) {
 }
 
 /**
+ * List live/recent Orca Desktop native agent sessions belonging to `cwd`'s worktree.
+ * Always fails open to `[]` when Orca Desktop is offline or worktree is unregistered.
+ */
+export async function listOrcaWorktreeSessions(
+  cwd,
+  { worktrees = null, execFileImpl = null, timeoutMs = 4000 } = {}
+) {
+  if (!cwd || !String(cwd).trim()) return []
+  const selector =
+    (await resolveOrcaWorktreeSelectorForCwd(cwd, { worktrees, execFileImpl, timeoutMs })) ||
+    `path:${safeRealpath(cwd)}`
+  const res = await runOrcaCliJson(['agent', 'list', '--worktree', selector], { timeoutMs, execFileImpl })
+  if (!res.ok || !res.data) return []
+  const raw = res.data?.result?.agents || res.data?.result?.sessions || res.data?.result || []
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((s) => s && typeof s === 'object' && (s.orcaSessionId || s.id))
+    .map((s) => {
+      const rawId = String(s.orcaSessionId || s.id).trim()
+      return {
+        sessionId: rawId.startsWith('orca_session_id:') ? rawId : `orca_session_id:${rawId}`,
+        agent: String(s.agent || '').trim().toLowerCase(),
+        title: String(s.title || '').trim(),
+        state: String(s.state || s.status || '').trim().toLowerCase(),
+        updatedAt: Number.isFinite(Number(s.updatedAt)) ? Number(s.updatedAt) : 0
+      }
+    })
+}
+
+/**
+ * Read the current state & latest assistant output of an Orca Desktop native session.
+ */
+export async function readOrcaSessionFinalResult(
+  sessionId,
+  { limit = 12, execFileImpl = null, timeoutMs = 6000 } = {}
+) {
+  const cleanId = String(sessionId || '').trim()
+  if (!cleanId) {
+    return { ok: false, state: '', lastAssistantText: '', lastProgressLine: '', isTransientDisconnect: false }
+  }
+  const canonicalId = cleanId.startsWith('orca_session_id:') ? cleanId : `orca_session_id:${cleanId}`
+  const res = await runOrcaCliJson(['agent', 'read', canonicalId, '--limit', String(Math.max(2, Number(limit) || 12))], {
+    timeoutMs,
+    execFileImpl
+  })
+  if (!res.ok || !res.data) {
+    return { ok: false, state: '', lastAssistantText: '', lastProgressLine: '', isTransientDisconnect: false }
+  }
+  const parsed = parseOrcaAgentReadEntries(res.data)
+  return {
+    ok: true,
+    state: parsed.state,
+    lastAssistantText: parsed.lastAssistantText,
+    lastProgressLine: parsed.lastProgressLine,
+    isTransientDisconnect: isTransientOrcaReconnectText(parsed.lastAssistantText)
+  }
+}
+
+/**
  * Execute one worker task over Orca Desktop's native Structured Chat / ACP / JSONL-RPC
  * harness (`orca agent launch --surface chat` -> `send` -> `wait` -> `read`).
  *
@@ -456,7 +515,9 @@ export async function runOrcaNativeHarnessWorker({
 
   onProgress?.({
     tail: `已接入 Orca 原生 ${elig.transport} 会话 (${elig.orcaAgent})`,
-    elapsedMs: Date.now() - startedAt
+    elapsedMs: Date.now() - startedAt,
+    orcaSessionId: session.sessionId,
+    orcaAgent: elig.orcaAgent
   })
 
   const cleanMode = String(mode || '').trim().toLowerCase()
