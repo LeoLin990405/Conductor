@@ -416,6 +416,73 @@ export function probeZcodeLocalModels({
   return discovered.slice(0, 12)
 }
 
+const DEFAULT_QWEN_FALLBACK_MODELS = Object.freeze([
+  'qwen3.8-max',
+  'qwen4-max',
+  'qwen3.7-plus',
+  'qwen3.6-plus',
+  'qwen3.5-plus'
+])
+
+/**
+ * Best-effort read-only probe of local `~/.qwen/settings.json` (reads ONLY non-secret
+ * `model.name` and `modelProviders.openai[].id`, refuses symlinks, never reads keys/envKeys)
+ * so Qwen Code (`qwen-code`) always reflects the user's real configured default & models.
+ */
+export function probeQwenLocalModels({
+  configPath = path.join(os.homedir(), '.qwen', 'settings.json'),
+  fallbackModels = DEFAULT_QWEN_FALLBACK_MODELS
+} = {}) {
+  const discovered = []
+  const seen = new Set()
+  const pushModel = (rawId, isDefault = false) => {
+    const clean = String(rawId || '').trim()
+    if (!clean || !/^[a-zA-Z0-9._:/-]{2,80}$/.test(clean)) return
+    const key = clean.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    discovered.push({
+      id: clean,
+      label: isDefault ? `${clean} (本地默认)` : clean,
+      isDefault: Boolean(isDefault),
+      model: clean,
+      efforts: []
+    })
+  }
+  try {
+    if (configPath && fs.existsSync(configPath)) {
+      const st = fs.lstatSync(configPath)
+      if (!st.isSymbolicLink() && st.isFile() && st.size <= 512 * 1024) {
+        const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+        const defaultName =
+          typeof parsed?.model === 'string'
+            ? parsed.model
+            : parsed?.model && typeof parsed.model === 'object'
+              ? parsed.model.name || parsed.model.id || ''
+              : ''
+        if (defaultName) pushModel(defaultName, true)
+        const providers = parsed?.modelProviders && typeof parsed.modelProviders === 'object' ? parsed.modelProviders : {}
+        for (const list of Object.values(providers)) {
+          if (!Array.isArray(list)) continue
+          for (const entry of list) {
+            if (!entry || typeof entry !== 'object') continue
+            const mid = typeof entry.id === 'string' ? entry.id.trim() : ''
+            if (mid && /^qwen/i.test(mid)) {
+              pushModel(mid, discovered.length === 0)
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // non-fatal: fall through to static Qwen fallback list
+  }
+  for (const fb of Array.isArray(fallbackModels) ? fallbackModels : []) {
+    pushModel(fb, discovered.length === 0)
+  }
+  return discovered.slice(0, 12)
+}
+
 /**
  * Probe installed Orca ACP agent models (dynamically merging `orca agent installed` IDs
  * so newly installed vendor CLIs are discovered automatically) + optional local `pi --list-models`
@@ -457,6 +524,11 @@ export async function probeInstalledAgentModels({
   if (!Array.isArray(nextMap.zcode) || nextMap.zcode.length === 0) {
     const zcodeModels = probeZcodeLocalModels()
     if (zcodeModels.length > 0) nextMap.zcode = zcodeModels
+  }
+  // Enrich `qwen-code` from local `~/.qwen/settings.json` (orca agent models does not list qwen-code)
+  if (!Array.isArray(nextMap['qwen-code']) || nextMap['qwen-code'].length === 0) {
+    const qwenModels = probeQwenLocalModels()
+    if (qwenModels.length > 0) nextMap['qwen-code'] = qwenModels
   }
   // Best-effort `pi --list-models` enrichment (merges any models not already returned by `orca agent models --agent pi`)
   try {

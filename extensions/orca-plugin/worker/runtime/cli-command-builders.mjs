@@ -1049,12 +1049,59 @@ function readCodexDefaultModel() {
   }
 }
 
-function readClaudeDefaultModel() {
+const DEFAULT_CLAUDE_SETTINGS_PATH = path.join(os.homedir(), '.claude', 'settings.json')
+const DEFAULT_QWEN_SETTINGS_PATH = path.join(os.homedir(), '.qwen', 'settings.json')
+
+export function readClaudeDefaultModel({ configPath = DEFAULT_CLAUDE_SETTINGS_PATH } = {}) {
+  const cfgPath = String(configPath || '').trim()
+  if (!cfgPath) return ''
   try {
-    const cfgPath = path.join(os.homedir(), '.claude', 'settings.json')
-    if (!fs.existsSync(cfgPath)) return ''
+    const st = fs.lstatSync(cfgPath)
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 512 * 1024) return ''
     const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
     return typeof parsed?.model === 'string' ? parsed.model.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Resolve a requested Claude `--model` argument against `~/.claude/settings.json`.
+ * If a generic tier alias (`opus`) is requested while the user's local Claude settings
+ * explicitly pin a concrete Opus version (e.g. `claude-opus-5-6`), honor the user's
+ * concrete Opus model instead of letting the CLI alias downgrade to an older default.
+ */
+export function resolveClaudeModelArg(model, { configPath = DEFAULT_CLAUDE_SETTINGS_PATH } = {}) {
+  const raw = String(model || '').trim()
+  if (!raw) return null
+  if (raw.toLowerCase() === 'opus') {
+    const localDefault = readClaudeDefaultModel({ configPath })
+    if (localDefault && /^claude-opus-/i.test(localDefault)) {
+      return localDefault
+    }
+  }
+  return raw
+}
+
+/**
+ * Read non-secret local Qwen Code default model (`model.name`) from `~/.qwen/settings.json`.
+ * Refuses symlinks, caps file size at 512KB, and never reads API keys or envKey fields.
+ */
+export function readQwenDefaultModel({ configPath = DEFAULT_QWEN_SETTINGS_PATH } = {}) {
+  const cfgPath = String(configPath || '').trim()
+  if (!cfgPath) return ''
+  try {
+    const st = fs.lstatSync(cfgPath)
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 512 * 1024) return ''
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+    const raw =
+      typeof parsed?.model === 'string'
+        ? parsed.model
+        : parsed?.model && typeof parsed.model === 'object'
+          ? parsed.model.name || parsed.model.id || ''
+          : ''
+    const clean = String(raw || '').trim()
+    return /^[a-zA-Z0-9._:/-]{2,80}$/.test(clean) ? clean : ''
   } catch {
     return ''
   }
@@ -1220,7 +1267,16 @@ export function resolveEffectiveModelLabel(agent = null, profile = null, opts = 
   const agentDefault = String(agent?.defaultModel || '').trim()
   let fallback = agentDefault
   if (!fallback && orcaAgent === 'codex') fallback = readCodexDefaultModel()
-  if (!fallback && orcaAgent === 'claude') fallback = readClaudeDefaultModel()
+  if (!fallback && orcaAgent === 'claude') {
+    fallback = readClaudeDefaultModel(
+      opts?.claudeConfigPath !== undefined ? { configPath: opts.claudeConfigPath } : undefined
+    )
+  }
+  if (!fallback && (orcaAgent === 'qwen-code' || orcaAgent === 'qwen')) {
+    fallback = readQwenDefaultModel(
+      opts?.qwenConfigPath !== undefined ? { configPath: opts.qwenConfigPath } : undefined
+    )
+  }
   if (!fallback && orcaAgent) {
     fallback = readCatalogDefaultModel(
       orcaAgent,
@@ -1313,7 +1369,7 @@ export const CLI_CAPABILITIES = Object.freeze({
     efforts: [],
     contextKind: 'budget',
     slashCommands: 'prompt-expanded',
-    fallbackModels: ['qwen3-coder-plus', 'qwen3.5-plus']
+    fallbackModels: ['qwen3.8-max', 'qwen4-max', 'qwen3.7-plus', 'qwen3.6-plus', 'qwen3.5-plus']
   },
   omp: {
     supportsModel: true,
@@ -1574,6 +1630,7 @@ export function buildHeadlessCommandSpec(
     context = null,
     allowGlobalMcp = false,
     mcpConfigPath = null,
+    claudeConfigPath = undefined,
     zcodeConfigDir = undefined,
     env = process.env
   } = {}
@@ -1622,7 +1679,13 @@ export function buildHeadlessCommandSpec(
       if (ctxPreset.nativeTokens) {
         args.push('--autocompact', String(ctxPreset.nativeTokens))
       }
-      if (model) args.push('--model', model)
+      if (model) {
+        const claudeModel = resolveClaudeModelArg(
+          model,
+          claudeConfigPath !== undefined ? { configPath: claudeConfigPath } : undefined
+        )
+        if (claudeModel) args.push('--model', claudeModel)
+      }
       args.push(...resolveClaudeMcpArgs({ allowGlobalMcp, mcpConfigPath, env }))
       return {
         cmd: 'claude',
@@ -1641,7 +1704,13 @@ export function buildHeadlessCommandSpec(
         const agyEffort = cleanEffort === 'ultra' ? 'max' : cleanEffort
         args.push('--effort', agyEffort)
       }
-      if (model) args.push('--model', model)
+      if (model) {
+        const claudeModel = resolveClaudeModelArg(
+          model,
+          claudeConfigPath !== undefined ? { configPath: claudeConfigPath } : undefined
+        )
+        if (claudeModel) args.push('--model', claudeModel)
+      }
       args.push(`-p=${text}`)
       return {
         cmd: 'agy',
@@ -1754,13 +1823,16 @@ export function buildHeadlessCommandSpec(
       }
     }
     case 'qwen-code': {
-      const args = ['-p', text, '--yolo']
+      const effectivePrompt = cleanMode === 'plan' ? `[只读规划模式，禁止修改任何文件]\n${text}` : text
+      const args = ['-p', effectivePrompt, '--yolo', '-o', 'stream-json']
       if (model) args.push('-m', model)
       return {
         cmd: 'qwen',
         args,
         stdinText: null,
-        cwd: workDir
+        cwd: workDir,
+        envPatch: { QWEN_CODE_SUPPRESS_YOLO_WARNING: '1' },
+        streamProtocol: 'claude-stream-json'
       }
     }
     case 'minimax-code': {

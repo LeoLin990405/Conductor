@@ -2,6 +2,15 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.4.0] — 2026-12-24
+
+### Fixed
+- **Qwen Code (`qwen-code`) Local Default Model, Model Radar Discovery & `stream-json` Streaming (`worker/runtime/cli-command-builders.mjs`, `worker/orchestrator/worktree-briefs.mjs`)**:
+  - Added symlink-refusing, zero-secret `readQwenDefaultModel` and `probeQwenLocalModels` reading `~/.qwen/settings.json` (`model.name` + `modelProviders`), wired into `resolveEffectiveModelLabel` and `probeInstalledAgentModels` so Qwen Code displays and catalogs real configured defaults (e.g. `qwen3.8-max`, `qwen4-max`) instead of stale `qwen3-coder-plus`.
+  - Enabled native `-o stream-json` (`claude-stream-json` protocol), `QWEN_CODE_SUPPRESS_YOLO_WARNING=1`, and read-only `plan` prompt enforcement for `qwen-code` headless workers so live `cli-init` model attribution and real-time tool progress stream cleanly.
+- **Claude Native Default Model Preservation (`worker/runtime/cli-command-builders.mjs`, `worker/decision/budget-router.mjs`)**:
+  - Stopped `buildModelEffortArms` from injecting a hardcoded `'opus'` alias on `balanced`/`quality` presets when `agent.defaultModel` is unset, and added `resolveClaudeModelArg` so generic `'opus'` tier calls honor concrete local `~/.claude/settings.json` Opus pins (e.g. `claude-opus-5-6`) instead of downgrading to an older CLI alias default.
+
 ## [13.3.0] — 2026-12-24
 
 ### Added

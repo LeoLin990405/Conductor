@@ -296,7 +296,7 @@ test('v4.8 resolveWorkerExecutionProfile & buildHeadlessCommandSpec translate mo
   assert.equal(pSaved.model, null) // codex keeps authenticated default unless explicit --model
 
   const cwd = os.tmpdir()
-  const claudePlan = buildHeadlessCommandSpec({ orcaAgent: 'claude' }, { prompt: 'plan it', cwd, mode: 'plan', effort: 'high', model: 'opus' })
+  const claudePlan = buildHeadlessCommandSpec({ orcaAgent: 'claude' }, { prompt: 'plan it', cwd, mode: 'plan', effort: 'high', model: 'opus', claudeConfigPath: '' })
   assert.ok(claudePlan.args.includes('--permission-mode') && claudePlan.args.includes('plan'))
   assert.ok(claudePlan.args.includes('--effort') && claudePlan.args.includes('high'))
   assert.ok(claudePlan.args.includes('--model') && claudePlan.args.includes('opus'))

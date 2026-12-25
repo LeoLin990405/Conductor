@@ -331,8 +331,6 @@ export function buildModelEffortArms({
         const isEconomyPreset = String(budgetPreset || '').trim().toLowerCase() === 'economy'
         if (isEconomyPreset) {
           model = effort === 'high' ? 'opus' : 'sonnet'
-        } else {
-          model = model || 'opus'
         }
       }
       arms.push({
