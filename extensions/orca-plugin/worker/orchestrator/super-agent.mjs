@@ -16,6 +16,7 @@ import {
   clampPeerReviewRounds,
   recordPeerReviewRound
 } from './peer-review-loop.mjs'
+import { canAdmitWorkerOnLane } from './lane-scheduler.mjs'
 import {
   CODEXBAR_SNAPSHOT_PATH,
   DEFAULT_ROUTING_POLICY,
@@ -1048,7 +1049,12 @@ export function createSuperAgentManager({
     let launchedAny = false
     for (const task of mission.tasks) {
       if (task.status !== 'pending') continue
-      if (countActiveWorkers() >= maxWorkers) break
+      const activeTasks = missions.filter((m) => m.status === 'running').flatMap((m) => (m.tasks || []).filter((t) => t.status === 'working' || t.status === 'launching'))
+      const laneCheck = canAdmitWorkerOnLane({ task, activeTasks, maxConcurrentWorkers: maxWorkers, fastLaneReserve: policy.fastLaneReserve })
+      if (!laneCheck.allowed) {
+        if (laneCheck.reason === 'max_concurrent_workers_reached') break
+        continue
+      }
       const depsDone = task.dependsOn.every((depKey) => {
         const dep = mission.tasks.find((x) => x.key === depKey)
         return dep && dep.status === 'done'

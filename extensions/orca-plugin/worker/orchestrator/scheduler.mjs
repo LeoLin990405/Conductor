@@ -948,6 +948,7 @@ export function createEventDrivenScheduler({
   persistAndNotify,
   isThreadAlive = null,
   onStallWakeup = null,
+  onTick = null,
   stallThresholdMs = DEFAULT_STALL_THRESHOLD_MS,
   pollIntervalMs = DEFAULT_LIVENESS_POLL_MS,
   maxAutoRetries = DEFAULT_MAX_AUTO_RETRIES,
@@ -1357,6 +1358,9 @@ export function createEventDrivenScheduler({
       }
     }
 
+    if (typeof onTick === 'function') {
+      try { onTick(nowMs) } catch { /* non-fatal */ }
+    }
     if (anyChanged) persistAndNotify?.()
     return stalledEvents
   }

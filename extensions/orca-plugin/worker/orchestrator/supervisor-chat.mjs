@@ -633,7 +633,8 @@ export function createSupervisorChatManager({
       if (!stopped && ev?.job) {
         triggerAsyncJobWakeup(ev.job, { ok: false, exitCode: 124, error: ev.reason }, ev)
       }
-    }
+    },
+    onTick: (nowMs) => { if (!stopped) asyncPlane?.scanStragglers?.(nowMs) }
   })
 
   let externalSyncTimer = null

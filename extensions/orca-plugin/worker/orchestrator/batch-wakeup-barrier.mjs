@@ -84,7 +84,9 @@ function snapshotBarrier(barrier) {
     released: barrier.released,
     ...(barrier.pipelineOwnership ? { pipelineOwnership: barrier.pipelineOwnership } : {}),
     jobIds: [...barrier.jobOrder],
-    settledJobIds: Array.from(barrier.settled.keys())
+    settledJobIds: Array.from(barrier.settled.keys()),
+    settledEntries: Array.from(barrier.settled.values()),
+    detachedStragglers: Array.isArray(barrier.detachedStragglers) ? [...barrier.detachedStragglers] : []
   }
 }
 
@@ -135,6 +137,7 @@ export function createBatchWakeupBarrierStore() {
       expectedCount: cleanJobIds.length,
       jobOrder: cleanJobIds,
       settled: new Map(),
+      detachedStragglers: [],
       released: false
     }
     barriers.set(id, barrier)
@@ -312,24 +315,107 @@ export function createBatchWakeupBarrierStore() {
     return out
   }
 
+  function getAllActiveBarriers() {
+    const out = []
+    for (const b of barriers.values()) {
+      if (b && !b.released) out.push(snapshotBarrier(b))
+    }
+    return out
+  }
+
+  function detachStragglersFromBarrier({
+    barrierId,
+    stragglerJobIds = [],
+    stragglerInfos = [],
+    reason = 'straggler_detached',
+    nowMs = Date.now()
+  } = {}) {
+    const bid = String(barrierId || '').trim()
+    const barrier = bid ? barriers.get(bid) : null
+    if (!barrier || barrier.released) {
+      return { handled: false, ready: false, partialRelease: false, entries: [], detachedStragglers: [] }
+    }
+    const infoById = new Map(
+      (Array.isArray(stragglerInfos) ? stragglerInfos : [])
+        .filter((x) => x && x.jobId)
+        .map((x) => [String(x.jobId).trim(), x])
+    )
+    const detached = []
+    for (const rawId of Array.isArray(stragglerJobIds) ? stragglerJobIds : []) {
+      const jid = String(rawId || '').trim()
+      if (!jid || !barrier.expectedJobIds.has(jid) || barrier.settled.has(jid)) continue
+      barrier.expectedJobIds.delete(jid)
+      const info = infoById.get(jid) || {}
+      const entry = {
+        jobId: jid,
+        title: String(info.title || jid).trim() || jid,
+        agentLabel: String(info.agentLabel || 'worker').trim() || 'worker',
+        modelUsed: String(info.modelUsed || '').trim(),
+        elapsedSec: Number.isFinite(Number(info.elapsedSec)) ? Math.max(0, Math.round(Number(info.elapsedSec))) : 0,
+        reason: String(reason || 'straggler_detached'),
+        detachedAt: nowMs
+      }
+      barrier.detachedStragglers.push(entry)
+      detached.push(entry)
+    }
+    if (detached.length === 0) {
+      return { handled: false, ready: false, partialRelease: false, entries: [], detachedStragglers: [] }
+    }
+    barrier.jobOrder = barrier.jobOrder.filter((id) => barrier.expectedJobIds.has(id))
+    barrier.expectedCount = barrier.expectedJobIds.size
+    const settledCount = barrier.settled.size
+    const remainingCount = Math.max(0, barrier.expectedCount - settledCount)
+    if (settledCount > 0 && remainingCount === 0) {
+      barrier.released = true
+      detachBarrier(barrier)
+      const entries = barrier.jobOrder.map((id) => barrier.settled.get(id)).filter(Boolean)
+      return {
+        handled: true,
+        ready: true,
+        partialRelease: true,
+        settledCount,
+        expectedCount: barrier.expectedCount,
+        remainingCount: 0,
+        entries,
+        detachedStragglers: [...barrier.detachedStragglers],
+        barrier: snapshotBarrier(barrier)
+      }
+    }
+    return {
+      handled: true,
+      ready: false,
+      partialRelease: false,
+      settledCount,
+      expectedCount: barrier.expectedCount,
+      remainingCount,
+      entries: [],
+      detachedStragglers: [...barrier.detachedStragglers],
+      barrier: snapshotBarrier(barrier)
+    }
+  }
+
   return {
     registerBatchBarrier,
     recordBarrierJobSettlement,
     dropJobFromBarrier,
     failPreSpawnJobInBarrier,
+    detachStragglersFromBarrier,
     clearThreadBarriers,
-    getThreadActiveBarriers
+    getThreadActiveBarriers,
+    getAllActiveBarriers
   }
 }
 
 export function buildBarrierConsolidatedWakeupPrompt({
   entries = [],
+  detachedStragglers = [],
   threadId = '',
   barrierId = '',
   maxChars = MAX_BARRIER_WAKEUP_PROMPT_CHARS
 } = {}) {
   const cap = Math.max(400, Math.min(MAX_BARRIER_WAKEUP_PROMPT_CHARS, Number(maxChars) || MAX_BARRIER_WAKEUP_PROMPT_CHARS))
   const list = Array.isArray(entries) ? entries.filter(Boolean) : []
+  const detachedList = Array.isArray(detachedStragglers) ? detachedStragglers.filter(Boolean) : []
   const bid = String(barrierId || '').trim() || 'batch'
 
   let doneCount = 0
@@ -346,10 +432,21 @@ export function buildBarrierConsolidatedWakeupPrompt({
 
   const countsParts = [`done=${doneCount}`, `failed=${failedCount}`, `cancelled=${cancelledCount}`]
   if (stalledCount > 0) countsParts.push(`stalled=${stalledCount}`)
+  if (detachedList.length > 0) countsParts.push(`detached_running=${detachedList.length}`)
 
-  const header = `[异步完成唤醒][批量全员完成] barrierId=${bid}${threadId ? ` thread=${cleanLine(threadId, 48)}` : ''} total=${list.length} (${countsParts.join(', ')})`
+  const headerTag = detachedList.length > 0 ? '[批量部分放行·慢尾已转后台]' : '[批量全员完成]'
+  const header = `[异步完成唤醒]${headerTag} barrierId=${bid}${threadId ? ` thread=${cleanLine(threadId, 48)}` : ''} total=${list.length} (${countsParts.join(', ')})`
+  const detachedBlock =
+    detachedList.length > 0
+      ? `[慢尾后台续跑中（勿重复派发，完后将自动单独唤醒并执行合并前 rebase 门禁）]\n${detachedList
+          .slice(0, 6)
+          .map((d) => `- ${cleanLine(d.title || d.jobId, 60)} (${cleanLine(d.agentLabel || 'worker', 28)}, 已跑 ${Math.round(Number(d.elapsedSec || 0))}s, jobId=${d.jobId})`)
+          .join('\n')}`
+      : ''
   const fullFooter =
-    'Instruction: All sibling workers in this barrier batch have settled. Review every worker status, error, and disk artifact above, then respond in ONE turn (retry failed slices with another agent if needed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or deliver the consolidated Chinese Markdown summary via {"action":"reply",...}).'
+    detachedList.length > 0
+      ? `${detachedBlock}\nInstruction: Fast sibling workers have settled while slow straggler(s) continue independently in the background. Immediately advance/review/merge the completed fast slices above in ONE turn — do NOT duplicate the still-running detached stragglers.`
+      : 'Instruction: All sibling workers in this barrier batch have settled. Review every worker status, error, and disk artifact above, then respond in ONE turn (retry failed slices with another agent if needed, dispatch next planned step, ask ONE concrete decision via {"action":"ask",...}, or deliver the consolidated Chinese Markdown summary via {"action":"reply",...}).'
   const shortFooter = 'Instruction: Review all workers above and respond in ONE turn.'
 
   if (list.length === 0) {

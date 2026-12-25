@@ -2,6 +2,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  DEFAULT_FAST_LANE_RESERVE,
+  sanitizeFastLaneReserve
+} from './lane-scheduler.mjs'
+import {
   DEFAULT_CONFIDENCE_THRESHOLD,
   DEFAULT_DECISION_BACKEND,
   DEFAULT_DECISION_HARNESS_CONFIG,
@@ -281,6 +285,7 @@ export const DEFAULT_ROUTING_POLICY = {
   autonomousDelivery: true,
   memoryAutoCommitMode: 'peer_reviewed',
   maxConcurrentWorkers: 4,
+  fastLaneReserve: DEFAULT_FAST_LANE_RESERVE,
   maxAutoFailoverRetries: 1,
   maxConsecutiveAutoWakeups: 12,
   autoFixOnReviewReject: true,
@@ -334,6 +339,7 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH, { autoMigrat
           DEFAULT_ROUTING_POLICY.memoryAutoCommitMode
         ),
         maxConcurrentWorkers: Math.max(1, Math.min(8, Number(raw?.maxConcurrentWorkers) || DEFAULT_ROUTING_POLICY.maxConcurrentWorkers)),
+        fastLaneReserve: sanitizeFastLaneReserve(raw?.fastLaneReserve, DEFAULT_ROUTING_POLICY.fastLaneReserve),
         maxAutoFailoverRetries: Math.max(
           0,
           Math.min(3, raw?.maxAutoFailoverRetries !== undefined ? Number(raw.maxAutoFailoverRetries) : DEFAULT_ROUTING_POLICY.maxAutoFailoverRetries)
@@ -424,6 +430,10 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
       patch?.maxConcurrentWorkers !== undefined
         ? Math.max(1, Math.min(8, Number(patch.maxConcurrentWorkers) || current.maxConcurrentWorkers))
         : current.maxConcurrentWorkers,
+    fastLaneReserve:
+      patch?.fastLaneReserve !== undefined
+        ? sanitizeFastLaneReserve(patch.fastLaneReserve, current.fastLaneReserve)
+        : current.fastLaneReserve,
     maxAutoFailoverRetries:
       patch?.maxAutoFailoverRetries !== undefined
         ? Math.max(0, Math.min(3, Number(patch.maxAutoFailoverRetries)))

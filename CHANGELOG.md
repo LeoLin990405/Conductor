@@ -2,6 +2,16 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [14.2.0] — 2026-12-25
+
+### Added
+- **Straggler-Proof Scheduling, Barrier Straggler Detach & Fast/Long Lane Isolation (`worker/orchestrator/lane-scheduler.mjs`, `batch-wakeup-barrier.mjs`, `async-job-plane.mjs`, `super-agent.mjs`, `roster-quota.mjs`, `scheduler.mjs`, `supervisor-chat.mjs`, `freehand-protocol.mjs`)**:
+  - **Non-Destructive Barrier Straggler Detach (`evaluateBarrierStragglerDetach`, `detachStragglersFromBarrier`, `scanStragglers`)**: When fast sibling workers in a `barrier` batch settle while a slow worker (e.g., long Claude refactor) lags behind (`>= 3x` settled median & `>= 8m` elapsed after `3m` grace, or `10m` hard wait cap after first settlement), Conductor immediately releases the completed fast slices (`[批量部分放行·慢尾已转后台]`, `batch.barrier_straggler_detached`) and detaches the slow worker into independent background execution without killing it.
+  - **Mandatory Rebase-Before-Merge Guard (`buildDetachedStragglerRebaseGuard`)**: Detached stragglers carry `requiresRebaseBeforeMerge: true`; when they eventually finish, their independent wakeup injects an explicit guard forbidding blind merges onto `main` before rebasing against fast commits landed in the interim and re-running targeted tests.
+  - **Fast / Long Lane Concurrency Isolation (`classifyTaskLane`, `canAdmitWorkerOnLane`, `fastLaneReserve`)**: Reserves `fastLaneReserve` (default `1` when `maxConcurrentWorkers >= 3`) express slot(s) for `research`, `review`, `architect`, and `plan` tasks so long-running `implement`/`debug` workers never starve quick reviews or research slices; preserves flat-cap compatibility when `maxConcurrentWorkers <= 2`.
+  - **Role Soft Time Budget Early Warnings (`ROLE_SOFT_BUDGET_SEC`, `evaluateSoftBudgetWarning`)**: Emits one-shot `job.straggler_warning` telemetry when active jobs cross soft role budgets (`research`/`review`: 8m, `architect`: 10m, `implement`/`debug`: 18m) well ahead of hard watchdog ceilings.
+  - **Anti-Monolith Prompt Discipline**: Updated `buildFreehandSystemPrompt` to default independent parallel slices to `wakeupPolicy: "each"` and forbid bundling edits + full slow test suites + merge/push into a single monolithic worker.
+
 ## [14.1.0] — 2026-12-25
 
 ### Fixed

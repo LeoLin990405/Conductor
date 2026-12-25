@@ -37,6 +37,11 @@ import {
 } from './wakeup-supervision.mjs'
 import { handleMidRunHandoffRelay } from './midrun-handoff.mjs'
 import { formatGoalLedgerContextBlock } from './goal-autopilot.mjs'
+import {
+  buildDetachedStragglerRebaseGuard,
+  evaluateBarrierStragglerDetach,
+  evaluateSoftBudgetWarning
+} from './lane-scheduler.mjs'
 import { handlePlannerJobCompletion } from './plan-compiler.mjs'
 import {
   advanceWavePipelineOnSettlement,
@@ -140,6 +145,7 @@ export function createAsyncJobPlane({
             intro: '',
             content: buildBarrierConsolidatedWakeupPrompt({
               entries: barrierEntries,
+              detachedStragglers: barrierRelease?.detachedStragglers || [],
               threadId: th.id,
               barrierId
             }),
@@ -680,6 +686,7 @@ export function createAsyncJobPlane({
       if (barrierEntries) {
         const consolidated = buildBarrierConsolidatedWakeupPrompt({
           entries: barrierEntries,
+          detachedStragglers: barrierRelease?.detachedStragglers || [],
           threadId: liveThread.id,
           barrierId
         })
@@ -712,7 +719,8 @@ export function createAsyncJobPlane({
           formatCleanWakeupWorkerLabelFn: formatCleanWakeupWorkerLabel
         })
         effectiveJobStatus = single.effectiveJobStatus
-        wakeupPrompt = goalAutopilotBlock ? `${single.wakeupPrompt}\n\n${goalAutopilotBlock}` : single.wakeupPrompt
+        const rebaseGuard = buildDetachedStragglerRebaseGuard(job)
+        wakeupPrompt = [single.wakeupPrompt, rebaseGuard || null, goalAutopilotBlock || null].filter(Boolean).join('\n\n')
         wakeupFact = single.wakeupFact
       }
 
@@ -738,7 +746,9 @@ export function createAsyncJobPlane({
         worktreePath: worktreeInfo.path,
         worktreeName: worktreeInfo.displayName,
         intro: barrierEntries
-          ? `批量后台任务（${barrierEntries.length} 个子任务）已全员结束，主管正在汇总结果…`
+          ? barrierRelease?.detachedStragglers?.length
+            ? `批量快任务（${barrierEntries.length} 个）已完成，${barrierRelease.detachedStragglers.length} 个慢尾任务已转后台续跑，主管正在先行推进…`
+            : `批量后台任务（${barrierEntries.length} 个子任务）已全员结束，主管正在汇总结果…`
           : `后台任务「${p.title || job.id}」已${job.status === 'done' ? '完成' : '异常结束'}，主管正在整理汇报…`,
         content: '',
         delegations: [],
@@ -762,7 +772,9 @@ export function createAsyncJobPlane({
         type: 'turn.started',
         payload: {
           userText: barrierEntries
-            ? `[异步完成唤醒][批量全员完成] (${barrierEntries.length} 个子任务)`
+            ? barrierRelease?.detachedStragglers?.length
+              ? `[异步完成唤醒][批量部分放行·慢尾已转后台] (${barrierEntries.length} 个已完成 / ${barrierRelease.detachedStragglers.length} 个后台续跑)`
+              : `[异步完成唤醒][批量全员完成] (${barrierEntries.length} 个子任务)`
             : `${isStallWakeup ? '[停滞自愈唤醒]' : '[异步完成唤醒]'} ${p.title || job.id}`,
           brainId: brain.id,
           targetHost: hostId,
@@ -1178,12 +1190,139 @@ export function createAsyncJobPlane({
     return { ok: true, cancelledCount: cancelledIds.length, cancelledIds, snapshot: getSnapshot(targetTid) }
   }
 
+  function scanStragglers(nowMs = Date.now(), { stragglerPolicy = undefined } = {}) {
+    if (isStopped()) return { warnings: 0, detachedBarriers: 0 }
+    const threads = getThreads()
+    let warnings = 0
+    let detachedBarriers = 0
+    let dirty = false
+
+    // 1. One-shot soft time budget warnings for long-running active jobs
+    for (const job of Array.from(activeJobs.values())) {
+      if (!job || job.status !== 'running' || job._softBudgetWarned) continue
+      const chk = evaluateSoftBudgetWarning({ job, nowMs })
+      if (!chk.exceeded) continue
+      job._softBudgetWarned = true
+      if (job.pill) {
+        job.pill.softBudgetExceeded = true
+        job.pill.softBudgetSec = chk.softBudgetSec
+      }
+      warnings += 1
+      dirty = true
+      recordThreadEvent(job.threadId, {
+        turnId: job.turnId || null,
+        worktreePath: job.worktreeInfo?.path || null,
+        worktreeName: job.worktreeInfo?.displayName || '',
+        type: 'job.straggler_warning',
+        payload: {
+          jobId: job.id,
+          role: chk.role,
+          lane: chk.lane,
+          elapsedSec: chk.elapsedSec,
+          softBudgetSec: chk.softBudgetSec,
+          agentId: job.pill?.agentId || '',
+          title: job.pill?.title || job.id
+        }
+      })
+    }
+
+    // 2. Non-destructive Barrier Straggler Detach: release settled fast siblings early
+    for (const snap of batchBarriers.getAllActiveBarriers()) {
+      const evalRes = evaluateBarrierStragglerDetach({
+        barrier: snap,
+        activeJobs,
+        nowMs,
+        ...(stragglerPolicy ? { policy: stragglerPolicy } : {})
+      })
+      if (!evalRes.shouldDetach) continue
+      const stragglerInfos = evalRes.detachedJobIds.map((jid) => {
+        const j = activeJobs.get(jid)
+        const p = j?.pill || {}
+        return {
+          jobId: jid,
+          title: p.title || jid,
+          agentLabel: formatCleanWakeupWorkerLabel(p.agentLabel || p.agentId || 'worker', p.agentId, p.modelUsed),
+          modelUsed: p.modelUsed ? formatModelIdentity(p.modelUsed) : '',
+          elapsedSec: j ? Math.max(0, Math.round((nowMs - Number(j.startedAt || nowMs)) / 1000)) : 0
+        }
+      })
+      const detachRes = batchBarriers.detachStragglersFromBarrier({
+        barrierId: snap.barrierId,
+        stragglerJobIds: evalRes.detachedJobIds,
+        stragglerInfos,
+        reason: evalRes.reason,
+        nowMs
+      })
+      if (!detachRes.handled) continue
+      for (const jid of evalRes.detachedJobIds) {
+        const j = activeJobs.get(jid)
+        if (!j) continue
+        j.batchBarrierId = null
+        j.detachedFromBarrierId = snap.barrierId
+        j.detachedAt = nowMs
+        j.requiresRebaseBeforeMerge = true
+        if (j.pill) {
+          j.pill.batchBarrierId = null
+          j.pill.detachedStraggler = true
+        }
+      }
+      const th = threads.find((t) => t.id === snap.threadId)
+      if (!th) continue
+      detachedBarriers += 1
+      dirty = true
+      recordThreadEvent(th.id, {
+        turnId: snap.turnId || null,
+        worktreePath: snap.worktreePath || th.worktreePath || null,
+        worktreeName: th.worktreeName || '',
+        type: 'batch.barrier_straggler_detached',
+        payload: {
+          barrierId: snap.barrierId,
+          reason: evalRes.reason,
+          settledJobIds: detachRes.entries.map((e) => e.jobId),
+          detachedJobIds: evalRes.detachedJobIds,
+          settledMedianSec: evalRes.settledMedianSec,
+          waitSinceFirstSettledSec: evalRes.waitSinceFirstSettledSec
+        }
+      })
+      if (detachRes.ready && detachRes.entries.length > 0) {
+        const lead = detachRes.entries[0]
+        const syntheticJob = {
+          id: lead.jobId,
+          threadId: th.id,
+          turnId: snap.turnId || null,
+          batchBarrierId: snap.barrierId,
+          ...(snap.pipelineOwnership ? { pipelineOwnership: snap.pipelineOwnership } : {}),
+          status: detachRes.entries.every((e) => e.status === 'done') ? 'done' : 'failed',
+          worktreeInfo: snap.worktreePath ? { path: snap.worktreePath, displayName: th.worktreeName || '' } : null,
+          pill: {
+            title: lead.title || '批量快任务先行放行',
+            agentLabel: lead.agentLabel || 'worker',
+            modelUsed: lead.modelUsed || '',
+            elapsedMs: Number(lead.elapsedSec || 0) * 1000
+          }
+        }
+        proceedWithWakeup({
+          th,
+          job: syntheticJob,
+          res: { ok: syntheticJob.status === 'done', exitCode: syntheticJob.status === 'done' ? 0 : 1, output: '' },
+          eventMeta: { kind: 'batch.barrier_straggler_detached', reason: evalRes.reason },
+          isStallWakeup: false,
+          barrierRelease: detachRes
+        })
+      }
+    }
+
+    if (dirty && detachedBarriers === 0) persistAndNotify()
+    return { warnings, detachedBarriers }
+  }
+
   return {
     getRunningJobsForThread,
     buildLiveJobsContextBlock,
     collectThreadJobsHistory,
     triggerAsyncJobWakeup,
     spawnAsyncBackgroundJob,
+    scanStragglers,
     cancelJob,
     extendJob,
     cancelAllJobs,
