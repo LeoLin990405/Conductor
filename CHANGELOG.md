@@ -2,6 +2,20 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [14.1.0] — 2026-12-25
+
+### Fixed
+- **Orca Native Chat Harness Long-Command & Reconnect Hardening (`worker/runtime/orca-native-harness.mjs`, `bin/sa-worker`)**:
+  - Reduced `orca agent wait` poll slices to `25s` and always emit `heartbeat: true` progress updates on `timed_out` slices (and flush heartbeats every `>= 15s` in `sa-worker`), preventing parent OS idle-watchdog false kills when Orca Desktop runs long silent commands (`python3`, builds, test suites) inside its own daemon process tree.
+  - Added a post-wait settle loop that keeps polling when Orca's session remains `state: 'working'` after `orca agent wait` returns early (absorbing Orca's `Connection problem · Claude continued` auto-continue), retries brief empty-read journal flush lag (`1s / 2s / 3s`), and rejects terminal reconnect-only errors (`API Error: Connection lost mid-response`) as `ok: false` instead of falsely reporting success.
+  - Appended the `plan` read-only guard at the **end** of `effectivePrompt` instead of prepending it so Orca Desktop's native sidebar auto-titler derives clean task titles instead of `[只读规划模式...]`.
+
+### Added
+- **First-Class SenseTime `SenseNova-Decision-4B` Local SystemOne Support (`worker/decision/decision-backend.mjs`, `tests/v141-orca-harness-and-sensenova.test.mjs`)**:
+  - Extended `isSystemOneEndpoint` to recognize both `/v1/systemone` and SenseNova's native `/v1/decisions` path.
+  - Added `SENSENOVA_SYSTEMONE_MODEL` (`SenseNova-Decision`), `SENSENOVA_DECISION_MODEL` (`sensenova/SenseNova-Decision-4B`), and `isSenseNovaDecisionModel` normalization so all routing calls and 5-Gate runtime harness checks satisfy SenseNova's strict `model: "SenseNova-Decision"` wire contract and report `sensenova-local:SenseNova-Decision` provenance without disturbing existing Nemotron-8B callers.
+  - Live head-to-head Apple Silicon MPS benchmark vs `NVIDIA-Nemotron-3.5-Decision-8B-BF16`: identical **100% EDD accuracy** (`0%` FPR / `0%` FNR / `0%` Error), faster routing (`P50 723ms` vs `777ms`) and `guard` P95 (`163ms` vs `302ms`), accurate `codex` debug role routing, and **52.5% lower unified memory** (`9.5 GB` vs `20.0 GB`).
+
 ## [14.0.0] — 2026-12-25
 
 ### Refactored (Spec-Driven Development — `SPEC-v140-backend-sdd-architecture.md`)

@@ -33,11 +33,38 @@ import {
 const execFileAsync = promisify(execFile)
 
 const DEFAULT_ORCA_PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || '/usr/bin:/bin'}`
-const DEFAULT_WAIT_SLICE_SEC = 45
-const MAX_WAIT_SLICE_SEC = 120
+const DEFAULT_WAIT_SLICE_SEC = 25
+const MAX_WAIT_SLICE_SEC = 60
+const POST_WAIT_POLL_INTERVAL_MS = 8000
+const EMPTY_READ_SETTLE_DELAYS_MS = [1000, 2000, 3000]
+const TRANSIENT_ORCA_RECONNECT_RE =
+  /^(?:API Error:\s*Connection lost mid-response|Connection (?:problem|lost|reset)|Stream interrupted)/i
 // `pi` auto-discovery in `~/.pi/agent/extensions/` loads `.ts`/`.js` files (ignores `.mjs`).
 const PI_GLOBAL_EXT_FILENAME = 'conductor-subagent.js'
 const LEGACY_PI_GLOBAL_EXT_FILENAME = 'conductor-subagent.mjs'
+
+function sleepMs(ms, signal = null) {
+  if (!ms || ms <= 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export function isTransientOrcaReconnectText(text) {
+  const s = String(text || '').trim()
+  if (!s) return false
+  return TRANSIENT_ORCA_RECONNECT_RE.test(s) && s.length < 240
+}
 
 function safeRealpath(p) {
   const clean = path.resolve(String(p || ''))
@@ -433,10 +460,13 @@ export async function runOrcaNativeHarnessWorker({
   })
 
   const cleanMode = String(mode || '').trim().toLowerCase()
+  const rawPrompt = String(prompt || '').trim()
+  // Append read-only guard after the task prompt so Orca's native sidebar auto-titler
+  // derives a clean human title from the task instead of `[只读规划模式...]`.
   const effectivePrompt =
-    cleanMode === 'plan' && !String(prompt || '').includes('只读规划模式')
-      ? `[只读规划模式，严禁修改任何仓库文件；如派生子代理请仅使用只读角色（如 scout / reviewer / planner）]\n\n${String(prompt || '').trim()}`
-      : String(prompt || '').trim()
+    cleanMode === 'plan' && !rawPrompt.includes('只读规划模式')
+      ? `${rawPrompt}\n\n[只读规划模式，严禁修改任何仓库文件；如派生子代理请仅使用只读角色（如 scout / reviewer / planner）]`
+      : rawPrompt
 
   const sendRes = await runOrcaCliJson(['agent', 'send', session.sessionId, effectivePrompt], {
     timeoutMs: 25_000,
@@ -451,10 +481,16 @@ export async function runOrcaNativeHarnessWorker({
     }
   }
 
-  // Wait loop in bounded slices so we can stream progress from `orca agent read` and respect AbortSignal
+  // Wait loop in bounded slices so we can stream progress heartbeats from `orca agent read`
+  // (preventing parent idle-watchdog false kills while Orca runs long tool commands) and respect AbortSignal.
   const deadlineAt = timeoutMs > 0 ? startedAt + timeoutMs : 0
-  let lastReportedProgress = ''
   let waitOutcome = null
+  const emitHeartbeat = (detail = '') => {
+    const elapsedMs = Date.now() - startedAt
+    const sec = Math.max(1, Math.round(elapsedMs / 1000))
+    const label = detail ? `Orca 会话运行中 (${sec}s) · ${detail}` : `Orca 会话运行中 (${sec}s)…`
+    onProgress?.({ tail: label, elapsedMs, heartbeat: true })
+  }
 
   while (true) {
     if (signal?.aborted) {
@@ -501,21 +537,20 @@ export async function runOrcaNativeHarnessWorker({
     }
 
     if (waitRes.exitCode === 2 || waitStatus === 'timed_out') {
-      // Still running — read latest progress from Orca session transcript
+      // Still running — read latest progress from Orca session transcript & ALWAYS emit a live heartbeat
       const pollRead = await runOrcaCliJson(['agent', 'read', session.sessionId, '--limit', '8'], {
         timeoutMs: 10_000,
         execFileImpl
       })
       if (pollRead.ok && pollRead.data) {
         const parsed = parseOrcaAgentReadEntries(pollRead.data)
-        if (parsed.lastProgressLine && parsed.lastProgressLine !== lastReportedProgress) {
-          lastReportedProgress = parsed.lastProgressLine
-          onProgress?.({ tail: parsed.lastProgressLine, elapsedMs: Date.now() - startedAt })
-        }
-        if (parsed.state === 'done' && parsed.lastAssistantText) {
+        emitHeartbeat(parsed.lastProgressLine || '')
+        if (parsed.state === 'done' && parsed.lastAssistantText && !isTransientOrcaReconnectText(parsed.lastAssistantText)) {
           waitOutcome = { status: 'done', fromRead: true }
           break
         }
+      } else {
+        emitHeartbeat('等待 Orca 会话响应…')
       }
       continue
     }
@@ -532,23 +567,66 @@ export async function runOrcaNativeHarnessWorker({
     }
   }
 
-  // Read final assistant reply from Orca session
-  const finalRead = await runOrcaCliJson(['agent', 'read', session.sessionId, '--limit', '20'], {
-    timeoutMs: 15_000,
-    execFileImpl
-  })
-  const parsedFinal = finalRead.ok && finalRead.data ? parseOrcaAgentReadEntries(finalRead.data) : null
+  // Post-wait settle loop: absorbs (a) Orca auto-continue after transient API disconnect where
+  // `state === 'working'` persists after `wait` returns early, and (b) brief journal flush lag.
+  const pollDelayMs = typeof execFileImpl === 'function' ? 10 : POST_WAIT_POLL_INTERVAL_MS
+  const settleDelays = typeof execFileImpl === 'function' ? [5, 5, 5] : EMPTY_READ_SETTLE_DELAYS_MS
+  let parsedFinal = null
+  let emptyRetries = 0
+  let workingPolls = 0
+
+  while (true) {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        exitCode: -1,
+        output: '',
+        error: '任务已取消 (aborted)',
+        elapsedMs: Date.now() - startedAt,
+        harness: 'orca-native-chat',
+        orcaSessionId: session.sessionId
+      }
+    }
+
+    const finalRead = await runOrcaCliJson(['agent', 'read', session.sessionId, '--limit', '20'], {
+      timeoutMs: 15_000,
+      execFileImpl
+    })
+    parsedFinal = finalRead.ok && finalRead.data ? parseOrcaAgentReadEntries(finalRead.data) : null
+
+    const stillWorking =
+      parsedFinal?.state === 'working' &&
+      (deadlineAt === 0 || Date.now() < deadlineAt) &&
+      workingPolls < 360
+    if (stillWorking) {
+      workingPolls += 1
+      emitHeartbeat(parsedFinal.lastProgressLine || '断线自动续跑中…')
+      await sleepMs(pollDelayMs, signal)
+      continue
+    }
+
+    if (!parsedFinal?.lastAssistantText && emptyRetries < settleDelays.length) {
+      await sleepMs(settleDelays[emptyRetries], signal)
+      emptyRetries += 1
+      continue
+    }
+    break
+  }
+
   const turnOutcome = String(waitOutcome?.outcome || waitOutcome?.turnOutcome || '').trim().toLowerCase()
   const failedTurn = Boolean(turnOutcome && !['success', 'completed', 'done', 'ok'].includes(turnOutcome))
+  const transientErrOnly = isTransientOrcaReconnectText(parsedFinal?.lastAssistantText)
 
-  if (failedTurn || !parsedFinal?.lastAssistantText) {
+  if (failedTurn || !parsedFinal?.lastAssistantText || transientErrOnly) {
     return {
       ok: false,
       exitCode: 1,
-      output: parsedFinal?.lastAssistantText || '',
-      error: failedTurn
-        ? `Orca 原生会话回合未成功结束 (${turnOutcome})`
-        : 'Orca 原生会话未返回有效正文',
+      output: transientErrOnly ? '' : parsedFinal?.lastAssistantText || '',
+      error: transientErrOnly
+        ? `Orca 原生会话上游断连未恢复: ${parsedFinal.lastAssistantText.slice(0, 140)}`
+        : failedTurn
+          ? `Orca 原生会话回合未成功结束 (${turnOutcome})`
+          : 'Orca 原生会话未返回有效正文',
       elapsedMs: Date.now() - startedAt,
       harness: 'orca-native-chat',
       orcaSessionId: session.sessionId

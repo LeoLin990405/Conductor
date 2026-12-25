@@ -29,13 +29,20 @@ export const VALID_DECISION_BACKENDS = Object.freeze(['local-bandit', 'nemotron-
 export const DEFAULT_DECISION_BACKEND = 'local-bandit'
 export const DEFAULT_DECISION_MODEL = 'nvidia/nemotron-3.5-decision-8b'
 export const DEFAULT_SYSTEMONE_MODEL = 'nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16'
+export const SENSENOVA_SYSTEMONE_MODEL = 'SenseNova-Decision'
+export const SENSENOVA_DECISION_MODEL = 'sensenova/SenseNova-Decision-4B'
 export const DEFAULT_LOCAL_DECISION_URL = 'http://127.0.0.1:8094/v1/decide'
 export const DEFAULT_LOCAL_SYSTEMONE_URL = 'http://127.0.0.1:8094/v1/systemone'
 export const DEFAULT_OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 export const DEFAULT_CONFIDENCE_THRESHOLD = 0.72
 
 export function isSystemOneEndpoint(url = '') {
-  return /\/systemone(?:\/?$|\?)/i.test(String(url || '').trim())
+  return /\/(?:systemone|decisions)(?:\/?$|\?)/i.test(String(url || '').trim())
+}
+
+export function isSenseNovaDecisionModel(rawModel = '') {
+  const s = String(rawModel || '').trim().toLowerCase()
+  return s === 'sensenova-decision' || s.startsWith('sensenova/') || s.startsWith('sensenova-decision')
 }
 
 export function resolveDecisionApiKey(env = process.env) {
@@ -49,6 +56,9 @@ export function resolveDecisionApiKey(env = process.env) {
 
 export function normalizeSystemOneModel(rawModel) {
   const cleanModel = sanitizeDecisionModel(rawModel, DEFAULT_SYSTEMONE_MODEL)
+  if (isSenseNovaDecisionModel(cleanModel)) {
+    return SENSENOVA_SYSTEMONE_MODEL
+  }
   return cleanModel.toLowerCase() === DEFAULT_DECISION_MODEL.toLowerCase()
     ? DEFAULT_SYSTEMONE_MODEL
     : cleanModel
@@ -779,8 +789,15 @@ export async function runDecisionModel({
       ? Boolean(features?.riskLevel === 'high' || modelFlaggedConfirm || (parsed.needsConfirmProb >= 0.35 && lowConfidence))
       : Boolean(lowConfidence || features?.riskLevel === 'high')
 
+    const cleanModelId = sanitizeDecisionModel(model)
+    const isSenseNova = isSenseNovaDecisionModel(cleanModelId) || isSenseNovaDecisionModel(data?.model)
+    const localEnginePrefix = isSenseNova ? 'sensenova-local' : 'nemotron-local'
+    const apiEnginePrefix = isSenseNova ? 'sensenova-api' : 'nemotron-api'
     return {
-      engine: cleanBackend === 'local-http' ? `nemotron-local:${sanitizeDecisionModel(model)}` : `nemotron-api:${sanitizeDecisionModel(model)}`,
+      engine:
+        cleanBackend === 'local-http'
+          ? `${localEnginePrefix}:${isSenseNova ? SENSENOVA_SYSTEMONE_MODEL : cleanModelId}`
+          : `${apiEnginePrefix}:${cleanModelId}`,
       protocol: parsed.protocol || (useSystemOne ? 'systemone' : cleanBackend),
       chosen: top,
       probabilities: fused.slice(0, 5),

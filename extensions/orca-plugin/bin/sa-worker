@@ -1079,14 +1079,16 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
             ? Math.max(idleSec * 2, 600) * 1000
             : 0,
         signal: workerAbort.signal,
-        onProgress: ({ tail }) => {
+        onProgress: ({ tail, heartbeat = false }) => {
           const line = String(tail || '')
             .split(/\r?\n/)
             .map((l) => l.trim())
             .filter(Boolean)
             .at(-1)
           const now = Date.now()
-          if (!line || line === lastProgressLine || now - lastProgressAt < 1200) return
+          if (!line) return
+          if (!heartbeat && (line === lastProgressLine || now - lastProgressAt < 1200)) return
+          if (heartbeat && now - lastProgressAt < 15_000) return
           lastProgressLine = line
           lastProgressAt = now
           emitWorkerMeta(`[sa-worker:progress] ${line.slice(0, 180)}`)
