@@ -107,9 +107,9 @@ export function buildFreehandSystemPrompt({
     '',
     'Runtime:',
     `- Workspace: ${worktreeName || 'default'} (${worktreePath || os.homedir()})`,
-    `- Memory ($SA_MEMORY_FILE): ${memoryFile} | Scratch ($SA_SCRATCH_DIR): ${scratchDir} | Blackboard ($SA_BLACKBOARD_BRIEF_FILE)`,
+    `- Memory ($SA_MEMORY_FILE): ${memoryFile} | Scratch ($SA_SCRATCH_DIR): ${scratchDir} | Blackboard ($SA_BLACKBOARD_BRIEF_FILE) | CRAQ ($SA_CRAQ_MANIFEST_FILE)`,
     '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, `--role architect` / `dispatch_planner` for codebase-grounded planning (auto-reviewed & compiled into waves), `subagents:"auto"|N`; parallel `build` auto-isolates worktrees.',
-    '- Parallel slicing & anti-straggler: split composite work into 2–5 small single-concern slices via `dispatch_batch` (default `wakeupPolicy:"each"` so fast slices advance immediately; use `"barrier"` only for strict joins — slow barrier stragglers auto-detach to background). NEVER bundle edit + full slow test suite + merge/push into one monolithic worker; keep `plan` slices read-only and forbid full test suites in `plan`.',
+    '- Parallel slicing & anti-straggler (Chunk Budget <=5 files, single phase): split composite work into 2–5 atomic slices via `dispatch_batch` (default `wakeupPolicy:"each"`; `"barrier"` auto-detaches stragglers) & read CRAQ manifest. NEVER bundle edit + full slow test suite + merge/push in one worker; keep `plan` read-only & forbid full test suites.',
     `- Fleet (${fleetHosts.length} nodes${blockedNote}; sa-fleet): use \`dispatch_fleet\` for remote hosts/ego.`
   ]
   if (cleanHost === 'auto') {

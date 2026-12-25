@@ -23,6 +23,13 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import {
+  evaluateGoalTerminationContract,
+  formatMetaBacklogL0Summary,
+  loadMetaBacklog,
+  saveMetaBacklog
+} from './meta-backlog-store.mjs'
+
 export const GOAL_LEDGER_VERSION = 1
 export const GOAL_VERIFIED_COMPLETE_TOKEN = 'GOAL_VERIFIED_COMPLETE'
 
@@ -243,7 +250,7 @@ function readGitProgressSnapshot(worktreePath) {
  * Deterministic SHA-256 fingerprint of observable progress in this thread + git repo,
  * used by the no-progress circuit breaker to detect infinite zero-progress spinning.
  */
-export function computeGoalProgressFingerprint({ thread, worktreePath = '', gitSnapshot = null } = {}) {
+export function computeGoalProgressFingerprint({ thread, worktreePath = '', gitSnapshot = null, metaBacklog = null } = {}) {
   const git = gitSnapshot || readGitProgressSnapshot(worktreePath)
   const msgs = Array.isArray(thread?.messages) ? thread.messages : []
   let doneWorkers = 0
@@ -259,6 +266,13 @@ export function computeGoalProgressFingerprint({ thread, worktreePath = '', gitS
     }
   }
   const doneMilestones = (thread?.goalLedger?.milestones || []).filter((m) => m.status === 'done').length
+  const mb = metaBacklog || thread?.metaBacklog || null
+  const mbDoneChunks = Array.isArray(mb?.chunks)
+    ? mb.chunks.filter((c) => c?.status === 'committed' || c?.status === 'done').length
+    : 0
+  const mbOraclesPass = Array.isArray(mb?.oracles)
+    ? mb.oracles.filter((o) => o?.status === 'pass').length
+    : 0
   const payload = JSON.stringify({
     head: git.head,
     branch: git.branch,
@@ -266,7 +280,8 @@ export function computeGoalProgressFingerprint({ thread, worktreePath = '', gitS
     doneWorkers,
     failedWorkers,
     changedFilesCount,
-    doneMilestones
+    doneMilestones,
+    ...(mb ? { metaEpoch: Number(mb.metaEpoch || 0), mbDoneChunks, mbOraclesPass } : {})
   })
   return crypto.createHash('sha256').update(payload, 'utf8').digest('hex').slice(0, 16)
 }
@@ -321,6 +336,8 @@ export function evaluateGoalStopGuard({
   draftReply = '',
   gitSnapshot = null,
   isReadOnlyActive = null,
+  scratchDir = '',
+  remainingQuotaPct = null,
   nowMs = Date.now()
 } = {}) {
   // 1. User control, non-autonomous mode, or read-only thread -> always allow stop
@@ -347,17 +364,50 @@ export function evaluateGoalStopGuard({
     return { shouldContinue: false, reason: 'jobs_still_in_flight' }
   }
 
+  // 2b. Load active 3FS Meta Backlog (works even when dispatch_planner was never used)
+  const effectiveScratchDir = scratchDir || thread._scratchDir || ''
+  let metaBacklog = null
+  try {
+    const onDisk = effectiveScratchDir ? loadMetaBacklog(effectiveScratchDir) : null
+    const candidate = onDisk || thread.metaBacklog || null
+    if (candidate && candidate.status === 'active') metaBacklog = candidate
+  } catch {
+    metaBacklog = thread.metaBacklog?.status === 'active' ? thread.metaBacklog : null
+  }
+  const metaContract = metaBacklog
+    ? evaluateGoalTerminationContract({ backlog: metaBacklog, remainingQuotaPct, nowMs })
+    : null
+  const metaHasRemaining = Boolean(metaContract && !metaContract.shouldStop)
+
   // 3. Explicit verified completion or critical human-only blocker -> allow stop
+  //    (If Meta Backlog still has unfinished chunks or failing/pending acceptance oracles,
+  //     refuse premature GOAL_VERIFIED_COMPLETE claims!)
   const text = String(draftReply || '').trim()
-  if (EXPLICIT_COMPLETE_RE.test(text)) {
+  if (HUMAN_BLOCKER_RE.test(text)) {
+    return { shouldContinue: false, reason: 'human_blocker_passthrough', ...(metaContract ? { metaContract } : {}) }
+  }
+  if (EXPLICIT_COMPLETE_RE.test(text) && !metaHasRemaining) {
     if (thread.goalLedger && thread.goalLedger.status === 'active') {
       thread.goalLedger.status = 'completed'
       thread.goalLedger.updatedAt = nowMs
     }
-    return { shouldContinue: false, reason: 'goal_verified_complete' }
+    if (metaBacklog && metaContract?.reason === 'goal_complete') {
+      metaBacklog.status = 'completed'
+      if (effectiveScratchDir) {
+        try { saveMetaBacklog(effectiveScratchDir, metaBacklog, { nowMs, force: true }) } catch { /* fail-open */ }
+      }
+    }
+    return { shouldContinue: false, reason: 'goal_verified_complete', ...(metaContract ? { metaContract } : {}) }
   }
-  if (HUMAN_BLOCKER_RE.test(text)) {
-    return { shouldContinue: false, reason: 'human_blocker_passthrough' }
+
+  // 3b. Meta Backlog hard safety ceilings (maxIterations, maxWallClockMs, quotaFloorPct, all_remaining_blocked)
+  if (
+    metaContract &&
+    metaContract.shouldStop &&
+    metaContract.reason !== 'goal_complete' &&
+    metaContract.reason !== 'goal_completed'
+  ) {
+    return { shouldContinue: false, reason: metaContract.reason, halted: true, metaContract }
   }
 
   const ledger = thread.goalLedger && thread.goalLedger.status === 'active' ? thread.goalLedger : null
@@ -366,27 +416,34 @@ export function evaluateGoalStopGuard({
     ? (ledger.milestones || []).filter((m) => m.status === 'pending' || m.status === 'in_progress')
     : []
 
-  if (!ledger && !incompleteCheck.incomplete) {
-    return { shouldContinue: false, reason: 'no_active_goal_or_remaining_work' }
+  if (!ledger && !incompleteCheck.incomplete && !metaHasRemaining) {
+    return { shouldContinue: false, reason: 'no_active_goal_or_remaining_work', ...(metaContract ? { metaContract } : {}) }
   }
-  if (ledger && pendingMilestones.length === 0 && !incompleteCheck.incomplete) {
+  if (ledger && pendingMilestones.length === 0 && !incompleteCheck.incomplete && !metaHasRemaining) {
     ledger.status = 'completed'
     ledger.updatedAt = nowMs
-    return { shouldContinue: false, reason: 'all_milestones_done' }
+    return { shouldContinue: false, reason: 'all_milestones_done', ...(metaContract ? { metaContract } : {}) }
   }
 
   // 4. Enforce hard circuit breakers when an active ledger exists (or auto-initialize one)
   const activeLedger =
     ledger ||
     initOrUpdateGoalLedger(thread, {
-      objective: thread.title || 'Autonomous Goal Delivery',
-      milestones: [
-        {
-          id: 'M1',
-          title: '完成当前未收口分支的跨厂商复核、合入与剩余计划迭代',
-          status: 'in_progress'
-        }
-      ],
+      objective: metaBacklog?.objective || thread.title || 'Autonomous Goal Delivery',
+      milestones:
+        Array.isArray(metaBacklog?.chunks) && metaBacklog.chunks.length > 0
+          ? metaBacklog.chunks.slice(0, 12).map((c) => ({
+              id: c.id,
+              title: c.title || c.id,
+              status: c.status === 'done' || c.status === 'committed' ? 'done' : c.status === 'blocked' ? 'blocked' : c.status === 'leased' || c.status === 'verify' ? 'in_progress' : 'pending'
+            }))
+          : [
+              {
+                id: 'M1',
+                title: '完成当前未收口分支的跨厂商复核、合入与剩余计划迭代',
+                status: 'in_progress'
+              }
+            ],
       now: nowMs
     })
 
@@ -394,16 +451,16 @@ export function evaluateGoalStopGuard({
     activeLedger.status = 'halted'
     activeLedger.lastHaltReason = 'max_iterations_reached'
     activeLedger.updatedAt = nowMs
-    return { shouldContinue: false, reason: 'max_iterations_reached', halted: true }
+    return { shouldContinue: false, reason: 'max_iterations_reached', halted: true, ...(metaContract ? { metaContract } : {}) }
   }
   if (nowMs - activeLedger.startedAt >= activeLedger.maxWallClockMs) {
     activeLedger.status = 'halted'
     activeLedger.lastHaltReason = 'max_wall_clock_reached'
     activeLedger.updatedAt = nowMs
-    return { shouldContinue: false, reason: 'max_wall_clock_reached', halted: true }
+    return { shouldContinue: false, reason: 'max_wall_clock_reached', halted: true, ...(metaContract ? { metaContract } : {}) }
   }
 
-  const fp = computeGoalProgressFingerprint({ thread, worktreePath, gitSnapshot })
+  const fp = computeGoalProgressFingerprint({ thread, worktreePath, gitSnapshot, metaBacklog })
   const madeProgress = !activeLedger.lastProgressFingerprint || activeLedger.lastProgressFingerprint !== fp
   const nextStreak = madeProgress ? 0 : activeLedger.noProgressStreak + 1
   if (nextStreak >= activeLedger.maxNoProgressRounds) {
@@ -411,11 +468,17 @@ export function evaluateGoalStopGuard({
     activeLedger.status = 'halted'
     activeLedger.lastHaltReason = 'no_progress_stall'
     activeLedger.updatedAt = nowMs
-    return { shouldContinue: false, reason: 'no_progress_stall', halted: true }
+    return { shouldContinue: false, reason: 'no_progress_stall', halted: true, ...(metaContract ? { metaContract } : {}) }
   }
 
   const remainingLines = pendingMilestones.map((m) => `- [${m.id}] (${m.status}) ${m.title}`).join('\n')
+  const metaL0 = metaBacklog ? formatMetaBacklogL0Summary(metaBacklog) : ''
   const reasonSummary = [
+    ...(metaHasRemaining
+      ? [
+          `Meta Backlog 仍有未收口项 (${metaContract.reason}: remaining=${metaContract.remainingCount}, oracles=${metaContract.oraclesPassed}/${metaContract.oraclesTotal})`
+        ]
+      : []),
     ...(pendingMilestones.length > 0 ? [`仍有 ${pendingMilestones.length} 个未完成里程碑`] : []),
     ...incompleteCheck.reasons
   ].join('; ')
@@ -427,14 +490,16 @@ export function evaluateGoalStopGuard({
     nextStreak,
     nextIteration: activeLedger.iteration + 1,
     ledger: activeLedger,
+    ...(metaContract ? { metaContract } : {}),
     continuationPrompt: [
       `[GOAL_AUTOPILOT_CONTINUE · Iteration ${activeLedger.iteration + 1}/${activeLedger.maxIterations}]`,
       `自治目标尚未收口（${reasonSummary}），禁止在此停下来等待用户输入「请继续」！`,
       `目标：${activeLedger.objective}`,
+      metaL0 || null,
       remainingLines ? `未完成里程碑：\n${remainingLines}` : null,
       '请立即采取行动：',
       '1. 若有未复核/未合入的隔离分支或剩余阶段，立刻派发独立跨厂商审查/合入 worker（`dispatch_batch` / `dispatch_worker`，默认 `subagents:"auto"`）或通过 `dispatch_planner` 规划下一轮迭代波次；',
-      '2. 仅当全部验收标准都已被真实测试与独立复核证明通过时，才在最终 `reply` 中包含标记 `GOAL_VERIFIED_COMPLETE` 正式收工；',
+      '2. 仅当全部验收标准与 Meta Backlog Oracles 都已被真实测试与独立复核证明通过时，才在最终 `reply` 中包含标记 `GOAL_VERIFIED_COMPLETE` 正式收工；',
       '3. 若遇到真实外部凭据缺失、破坏性操作或必须人类拍板的产品分歧，再说明具体阻塞点停下。'
     ]
       .filter(Boolean)
@@ -471,7 +536,8 @@ export function maybeContinueGoalOnReply({
     policy,
     worktreePath: worktreeInfo?.path || thread?.worktreePath || '',
     activeJobCount,
-    draftReply: finalContent
+    draftReply: finalContent,
+    scratchDir
   })
   if (!evalRes.shouldContinue) {
     if (evalRes.halted && typeof recordThreadEvent === 'function') {
@@ -539,24 +605,38 @@ export function maybeContinueGoalOnReply({
  * Format an active `thread.goalLedger` summary block to attach to wakeups (including post-restart
  * recovery wakeups and end-of-pipeline wakeups) so the Brain never loses sight of the overarching goal.
  */
-export function formatGoalLedgerContextBlock(thread) {
+export function formatGoalLedgerContextBlock(thread, { scratchDir = '' } = {}) {
   const ledger = thread?.goalLedger
-  if (!ledger || ledger.status !== 'active') return ''
-  const pending = (ledger.milestones || []).filter((m) => m.status === 'pending' || m.status === 'in_progress')
-  const doneCount = (ledger.milestones || []).filter((m) => m.status === 'done').length
-  const totalCount = (ledger.milestones || []).length
-  const lines = [
-    `[ACTIVE GOAL AUTOPILOT · Iteration ${ledger.iteration}/${ledger.maxIterations} · ${doneCount}/${totalCount} 里程碑完成]`,
-    `总目标：${ledger.objective}`
-  ]
-  if (pending.length > 0) {
-    lines.push('待完成里程碑：')
-    for (const m of pending.slice(0, 6)) {
-      lines.push(`- [${m.id}] (${m.status}) ${m.title}`)
+  const effectiveScratchDir = scratchDir || thread?._scratchDir || ''
+  let metaBacklog = null
+  try {
+    const onDisk = effectiveScratchDir ? loadMetaBacklog(effectiveScratchDir) : null
+    const cand = onDisk || thread?.metaBacklog || null
+    if (cand && cand.status === 'active') metaBacklog = cand
+  } catch {
+    metaBacklog = thread?.metaBacklog?.status === 'active' ? thread.metaBacklog : null
+  }
+  const metaL0 = metaBacklog ? formatMetaBacklogL0Summary(metaBacklog) : ''
+  if ((!ledger || ledger.status !== 'active') && !metaL0) return ''
+  const lines = []
+  if (ledger && ledger.status === 'active') {
+    const pending = (ledger.milestones || []).filter((m) => m.status === 'pending' || m.status === 'in_progress')
+    const doneCount = (ledger.milestones || []).filter((m) => m.status === 'done').length
+    const totalCount = (ledger.milestones || []).length
+    lines.push(
+      `[ACTIVE GOAL AUTOPILOT · Iteration ${ledger.iteration}/${ledger.maxIterations} · ${doneCount}/${totalCount} 里程碑完成]`,
+      `总目标：${ledger.objective}`
+    )
+    if (pending.length > 0) {
+      lines.push('待完成里程碑：')
+      for (const m of pending.slice(0, 6)) {
+        lines.push(`- [${m.id}] (${m.status}) ${m.title}`)
+      }
     }
   }
+  if (metaL0) lines.push(metaL0)
   lines.push(
-    '指令：本波次完成后，若总目标仍有剩余里程碑或未复核/未合入改动，直接通过 `dispatch_planner` 或 `dispatch_batch`（`subagents:"auto"`）继续派发下一轮迭代，不要停下来等用户输入「请继续」；全部验收通过后在最终回复中写入 `GOAL_VERIFIED_COMPLETE`。'
+    '指令：本波次完成后，若总目标仍有剩余里程碑、Meta Backlog 切片或未通过 Oracles，直接继续派发下一轮迭代，不要停下来等用户输入「请继续」；全部验收通过后在最终回复中写入 `GOAL_VERIFIED_COMPLETE`。'
   )
   return lines.join('\n')
 }

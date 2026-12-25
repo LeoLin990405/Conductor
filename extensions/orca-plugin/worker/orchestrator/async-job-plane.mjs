@@ -37,6 +37,15 @@ import {
 } from './wakeup-supervision.mjs'
 import { handleMidRunHandoffRelay } from './midrun-handoff.mjs'
 import { formatGoalLedgerContextBlock } from './goal-autopilot.mjs'
+import { formatMetaBacklogL0Summary, loadMetaBacklog, saveMetaBacklog } from './meta-backlog-store.mjs'
+import { harvestCompletionBatch } from './sq-cq-loop.mjs'
+import {
+  commitFactTail,
+  loadCraqContextStore,
+  releaseFileLeases,
+  saveCraqContextStore,
+  writeCraqManifestFile
+} from './craq-context-store.mjs'
 import {
   buildDetachedStragglerRebaseGuard,
   evaluateBarrierStragglerDetach,
@@ -101,6 +110,64 @@ export function createAsyncJobPlane({
 
   function collectThreadJobsHistory(th, limit = 24) {
     return collectThreadJobsHistoryFromStore(th, th?.id ? getRunningJobsForThread(th.id) : [], limit)
+  }
+
+  function settleJobIn3fsControlPlane({ th, job, res, isStallWakeup, worktreeInfo, now }) {
+    const p = job?.pill || {}
+    const scratchDir =
+      job?.ws?.scratchDir || th?._scratchDir || (p.outputFilePath ? path.dirname(p.outputFilePath) : '') || (p.logPath ? path.dirname(p.logPath) : '')
+    if (!scratchDir) return ''
+    const notes = []
+    try {
+      const craqStore = loadCraqContextStore(scratchDir)
+      let craqMutated = releaseFileLeases(craqStore, { chunkId: job?.act?._chunkId || p.key || '', jobId: job?.id || '' }).released.length > 0
+      const isReviewJob = p.workerRole === 'review' || /(?:^|\s)--role\s+review(?:\s|$)/i.test(String(job?.act?.command || ''))
+      const rv = String(p.reviewVerdict || '').trim().toLowerCase()
+      const tailVerdict = rv === 'approved' || rv === 'approve' ? 'APPROVE' : rv === 'changes_requested' ? 'CHANGES_REQUESTED' : rv === 'rejected' || rv === 'reject' ? 'REJECT' : ''
+      if (isReviewJob && tailVerdict) {
+        const targetCid = String(job?.act?._targetChunkId || job?.act?._chunkId || '').trim()
+        const cids = targetCid ? [targetCid] : Array.from(new Set((craqStore.facts || []).filter((f) => f?.state === 'dirty' && f.chunkId).map((f) => f.chunkId)))
+        const promotedIds = []
+        let lastAction = 'noop'
+        for (const cid of cids) {
+          const tailRes = commitFactTail(craqStore, { chunkId: cid, verifiedBy: p.agentId || 'reviewer', verdict: tailVerdict, nowMs: now })
+          if (tailRes.ok) { craqMutated = true; lastAction = tailRes.action; promotedIds.push(...tailRes.updatedFactIds) }
+        }
+        if (promotedIds.length > 0) {
+          recordThreadEvent(th.id, {
+            turnId: job.turnId || null, worktreePath: worktreeInfo?.path || th.worktreePath || null, worktreeName: worktreeInfo?.displayName || th.worktreeName || '',
+            type: 'craq.tail_committed',
+            payload: { jobId: job.id, verdict: tailVerdict, action: lastAction, contextEpoch: craqStore.contextEpoch, updatedFactIds: promotedIds }
+          })
+          notes.push(`[CRAQ Tail ${lastAction.toUpperCase()} · verdict=${tailVerdict} · contextEpoch=${craqStore.contextEpoch} · facts=${promotedIds.length}]`)
+        }
+      }
+      if (craqMutated) saveCraqContextStore(craqStore, scratchDir, { nowMs: now })
+
+      const backlog = loadMetaBacklog(scratchDir)
+      if (backlog && backlog.status === 'active') {
+        const comp = {
+          chunkId: job?.act?._chunkId || undefined, jobId: job.id,
+          status: isStallWakeup ? 'stalled' : job.status || (res?.ok ? 'done' : 'failed'),
+          ...(tailVerdict ? { verdict: tailVerdict } : {}),
+          ...(p.outputFilePath ? { outputFile: p.outputFilePath } : {}),
+          ...(p.error ? { error: p.error } : {})
+        }
+        const cq = harvestCompletionBatch({ backlog, completions: [comp], nowMs: now })
+        saveMetaBacklog(scratchDir, backlog, { nowMs: now })
+        th.metaBacklog = backlog
+        recordThreadEvent(th.id, {
+          turnId: job.turnId || null, worktreePath: worktreeInfo?.path || th.worktreePath || null, worktreeName: worktreeInfo?.displayName || th.worktreeName || '',
+          type: 'sqcq.harvested',
+          payload: { jobId: job.id, action: cq.action, reason: cq.reason, readyCount: cq.nextReadyChunks?.length || 0, summary: cq.summary }
+        })
+        writeCraqManifestFile(craqStore, scratchDir, { backlogL0: formatMetaBacklogL0Summary(backlog), role: 'implement', nowMs: now })
+        notes.push(`[3FS CQ HARVEST] ${cq.summary}`)
+      } else if (craqMutated) {
+        writeCraqManifestFile(craqStore, scratchDir, { role: 'implement', nowMs: now })
+      }
+    } catch { /* strict fail-open on 3FS CQ / CRAQ settlement */ }
+    return notes.join('\n')
   }
 
   function proceedWithWakeup({ th, job, res, eventMeta = null, isStallWakeup = false, barrierRelease = null }) {
@@ -677,8 +744,16 @@ export function createAsyncJobPlane({
 
       const goalAutopilotBlock =
         remainingActiveJobs.length === 0 && !pendingWavesDirective && !pendingWavesStatusNote
-          ? formatGoalLedgerContextBlock(liveThread)
+          ? formatGoalLedgerContextBlock(liveThread, { scratchDir: job?.ws?.scratchDir || liveThread?._scratchDir || '' })
           : ''
+      const cqCraqBlock = settleJobIn3fsControlPlane({
+        th: liveThread,
+        job,
+        res,
+        isStallWakeup,
+        worktreeInfo,
+        now
+      })
 
       let effectiveJobStatus
       let wakeupPrompt
@@ -699,6 +774,7 @@ export function createAsyncJobPlane({
           barrierReadOnlyGuardLine,
           liveSiblingJobsBlock || null,
           pendingWavesDirective || pendingWavesStatusNote || endOfRunManifestBlock || null,
+          cqCraqBlock || null,
           goalAutopilotBlock || null
         ]
           .filter(Boolean)
@@ -720,7 +796,7 @@ export function createAsyncJobPlane({
         })
         effectiveJobStatus = single.effectiveJobStatus
         const rebaseGuard = buildDetachedStragglerRebaseGuard(job)
-        wakeupPrompt = [single.wakeupPrompt, rebaseGuard || null, goalAutopilotBlock || null].filter(Boolean).join('\n\n')
+        wakeupPrompt = [single.wakeupPrompt, rebaseGuard || null, cqCraqBlock || null, goalAutopilotBlock || null].filter(Boolean).join('\n\n')
         wakeupFact = single.wakeupFact
       }
 
@@ -1120,6 +1196,13 @@ export function createAsyncJobPlane({
       job.pill.status = 'cancelled'
       job.pill.error = '用户手动停止此后台任务'
       job.pill.finishedAt = Date.now()
+    }
+    if (job.ws?.scratchDir) {
+      try {
+        const craq = loadCraqContextStore(job.ws.scratchDir)
+        const rel = releaseFileLeases(craq, { chunkId: job.act?._chunkId || job.pillKey || '', jobId: job.id })
+        if (rel.released.length > 0) saveCraqContextStore(craq, job.ws.scratchDir)
+      } catch { /* fail-open */ }
     }
     recordThreadEvent(job.threadId, {
       turnId: job.turnId,

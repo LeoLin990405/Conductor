@@ -10,7 +10,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v14.3.0"><img src="https://img.shields.io/badge/release-v14.3.0-2563EB?style=flat-square" alt="Release v14.3.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v15.0.0"><img src="https://img.shields.io/badge/release-v15.0.0-2563EB?style=flat-square" alt="Release v15.0.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 个 Orca 插件"></a>
   <a href="#3-独立验证工程与反熵治理"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 四层验证"></a>
@@ -150,6 +150,7 @@ Conductor 包含 **3 个原生 Orca Desktop 插件**，可全部安装或按需�
 
 ### 1. 事件驱动多 Agent 编排与多波次流水线
 - **结构化 Pure Dispatcher + 原生 Function Calling 与三支柱反幽灵派发**：用类型化原语（`dispatch_worker`、`dispatch_batch`、`dispatch_pipeline`、`dispatch_fleet`、进程内零 Shell `board` / `memory`、`ask`、`reply`）替代脆弱 Shell 拼接，结合原生 OpenAI Function Calling（`SUPERVISOR_OPENAI_TOOLS` 及 `400/422` 自动降级）、宿主确定性异步派发回执与 Anti-Ghost-Dispatch 安全门禁，彻底根治“口头宣称已派发但未真正落盘”的幻觉。
+- **类 3FS 持续自治编排器（`v15.0.0`）**：自动初始化 CAS **Meta Backlog Store**（`meta-backlog.json`）与验收 Oracle 驱动的持续目标门禁、**Chunk Budget Gate**（单切片 `<= 5` 文件 / 单阶段 / `600s` 软预算）、**CRAQ 三层共享上下文与文件租约**（`craq-manifest.md` + `SA_CRAQ_MANIFEST_FILE`，独立评审者作为链尾将 `dirty` 事实提交为 `committed` 并递增 `contextEpoch`）以及 **USRBIO 风格 SQ/CQ** 持续补位闭环。
 - **L1 × L2 细粒度并行扇出与多波次自动推进**：单次 `dispatch_batch` 最多并行派发 8 个细粒度 L1 Worker，按 `M × N ≤ 18` 预算分配 L2 子代理，并按角色配置看门狗上限（`research/review: 1800s`、`architect: 2400s`、`implement/debug: 5400s`）；通过 `dispatch_pipeline`（1–6 波次）与 `wakeupPolicy: "each" | "barrier"` 自动串联 `plan → implement → 跨厂 review → fix → merge`。
 - **逐 Worker 能力授权与 MCP 隔离**：支持为单个 Worker 按需授予 `skills` 与白名单 `mcps`（全量过静态安全门禁、私有临时配置退出自动清理）；无头 `claude -p` 默认启用 `--strict-mcp-config` 隔离空闲常驻 MCP。
 - **全自动多轮跨厂商互审与零弹窗交付**：默认开启 `autonomousDelivery` 与 `maxAutoRemediateRounds: 3`（可配 `0..5`），自动串联 `implement → 跨厂商 review → fix → 换厂复审` 直至 `P0=0 && P1=0`（内置停滞熔断防震荡烧额度），仅在缺外部凭据或真正不可逆破坏命令（`git push --force` / `rm -rf`）时拦停。

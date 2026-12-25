@@ -37,6 +37,17 @@ import {
   summarizePrefixLedgerTelemetry
 } from './prefix-ledger.mjs'
 import { reconcileThreadOrcaSessions } from './orca-session-reconciler.mjs'
+import {
+  autoSeedGoalBacklog,
+  formatMetaBacklogL0Summary,
+  loadMetaBacklog
+} from './meta-backlog-store.mjs'
+import {
+  loadCraqContextStore,
+  renderThreeTierContextManifest,
+  writeCraqManifestFile
+} from './craq-context-store.mjs'
+import { readGitHead } from './git-evidence.mjs'
 
 const BLACKBOARD_L1_KIND_RANK = Object.freeze({
   env_fact: 0,
@@ -519,6 +530,84 @@ export function createTurnMeterUpdater({
   return { totalCtxChars, updateMeter }
 }
 
+/**
+ * Auto-seed Meta Backlog on multi-step user requests and materialize the CRAQ L0/L1/L2
+ * shared manifest on disk (`<scratchDir>/craq-manifest.md`), returning a grounding block
+ * carrying the `SA_CRAQ_MANIFEST_FILE` pointer for zero-middleman parallel workers.
+ * Strictly fail-open.
+ */
+export async function prepareTurnMetaAndCraqContext({
+  thread = null,
+  userText = '',
+  scratchDir = '',
+  worktreePath = '',
+  worktreeInfo = null,
+  turnId = null,
+  isAsyncWakeup = false,
+  recordThreadEvent = null,
+  nowMs = Date.now()
+} = {}) {
+  if (!scratchDir) return { backlog: null, craqStore: null, manifestPath: '', groundingBlock: '' }
+  try {
+    const mainHead = worktreePath ? (await readGitHead(worktreePath).catch(() => '')) || '' : ''
+    let seedRes = null
+    if (!isAsyncWakeup && userText) {
+      seedRes = autoSeedGoalBacklog({ thread, userText, scratchDir, mainHead, nowMs })
+      if (seedRes?.seeded && typeof recordThreadEvent === 'function' && thread?.id) {
+        recordThreadEvent(thread.id, {
+          turnId,
+          worktreePath: worktreeInfo?.path || worktreePath || null,
+          worktreeName: worktreeInfo?.displayName || thread.worktreeName || '',
+          type: 'meta.backlog_seeded',
+          payload: {
+            goalId: seedRes.backlog?.goalId || '',
+            reason: seedRes.reason || '',
+            chunkCount: Array.isArray(seedRes.backlog?.chunks) ? seedRes.backlog.chunks.length : 0,
+            oracleCount: Array.isArray(seedRes.backlog?.oracles) ? seedRes.backlog.oracles.length : 0
+          }
+        })
+      }
+    }
+    const backlog = loadMetaBacklog(scratchDir) || seedRes?.backlog || null
+    if (backlog && thread && typeof thread === 'object') thread.metaBacklog = backlog
+    const craqStore = loadCraqContextStore(scratchDir, { mainHead, nowMs })
+    const hasActiveBacklog = Boolean(backlog && backlog.status === 'active')
+    const hasCraqState =
+      (Array.isArray(craqStore?.facts) && craqStore.facts.length > 0) ||
+      (craqStore?.leases && Object.keys(craqStore.leases).length > 0)
+    if (!hasActiveBacklog && !hasCraqState) {
+      return { backlog, craqStore, manifestPath: '', groundingBlock: '' }
+    }
+    const backlogL0 = backlog ? formatMetaBacklogL0Summary(backlog) : ''
+    const written = writeCraqManifestFile(craqStore, scratchDir, {
+      backlogL0,
+      role: 'implement',
+      baseMainHead: mainHead,
+      maxChars: 3200,
+      nowMs
+    })
+    if (thread && typeof thread === 'object') {
+      thread._craqManifestPath = written.path
+      thread._scratchDir = scratchDir
+    }
+    const brainManifest = renderThreeTierContextManifest({
+      store: craqStore,
+      backlogL0,
+      role: 'review',
+      baseMainHead: mainHead,
+      maxChars: 1400,
+      nowMs
+    })
+    const groundingBlock = [
+      `[3FS Meta Backlog & CRAQ Shared Context · SA_CRAQ_MANIFEST_FILE=${written.path}]`,
+      brainManifest
+    ].join('\n')
+    return { backlog, craqStore, manifestPath: written.path, groundingBlock }
+  } catch {
+    return { backlog: null, craqStore: null, manifestPath: '', groundingBlock: '' }
+  }
+}
+
 export async function assembleTurnContext({
   thread,
   userText,
@@ -780,6 +869,23 @@ export async function assembleTurnContext({
       thread._lastOrcaWorktreeSessions = orcaRecon.sessions || []
       if (orcaRecon.block) {
         groundingParts.push(orcaRecon.block)
+      }
+    } catch {
+      // strict fail-open
+    }
+    try {
+      const metaCraq = await prepareTurnMetaAndCraqContext({
+        thread,
+        userText,
+        scratchDir: ws.scratchDir,
+        worktreePath: worktreeInfo.path,
+        worktreeInfo,
+        turnId: assistantMsg.id,
+        isAsyncWakeup: isAsyncWakeupTurn,
+        recordThreadEvent
+      })
+      if (metaCraq?.groundingBlock) {
+        groundingParts.push(metaCraq.groundingBlock)
       }
     } catch {
       // strict fail-open

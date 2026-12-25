@@ -29,7 +29,16 @@ import {
   resolveEffectiveModelLabel
 } from '../runtime/index.mjs'
 import { buildAsyncDispatchFeedback, spawnAsyncBatchWithOptionalBarrier } from './batch-wakeup-barrier.mjs'
-import { resolveDuplicateDispatchShortCircuit } from './orca-session-reconciler.mjs'
+import { evaluateChunkBudget, formatChunkBudgetRejectionMessage } from './chunk-budget-gate.mjs'
+import {
+  acquireFileLeases,
+  loadCraqContextStore,
+  proposeDirtyFact,
+  releaseFileLeases,
+  saveCraqContextStore,
+  writeCraqManifestFile
+} from './craq-context-store.mjs'
+import { resolveDuplicateDispatchShortCircuit, resolveNonCollidingOutputFile } from './orca-session-reconciler.mjs'
 import { recordWaveDispatchResult } from './wave-pipeline.mjs'
 import {
   diffChangedFiles,
@@ -73,6 +82,16 @@ import {
   publishWorkerBlackboardFailover,
   scanLiveMetaLogTraces
 } from './wakeup-supervision.mjs'
+
+function rewriteOutputFileArg(command, oldOut, newOut) {
+  if (!command || !oldOut || !newOut || oldOut === newOut) return command
+  const esc = oldOut.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`(--output-file(?:=|\\s+))(['"]?)${esc}\\2(?=\\s|$)`)
+  if (re.test(command)) return command.replace(re, `$1$2${newOut}$2`)
+  const baseEsc = path.basename(oldOut).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const reBase = new RegExp(`(--output-file(?:=|\\s+))(['"]?)([^\\s'"]*${baseEsc})\\2(?=\\s|$)`)
+  return reBase.test(command) ? command.replace(reBase, `$1$2${newOut}$2`) : command
+}
 
 export function collectRecentThreadVendors(thread) {
   const out = []
@@ -127,67 +146,41 @@ export function buildDispatchApprovalItems({
       Boolean(decision?.chosen?.agentId)
     const recPayload = learnedRec
       ? {
-          ruleId: learnedRec.ruleId || null,
-          status: learnedRec.status || 'candidate',
-          scope: learnedRec.scope || 'global',
-          scopeLabel: learnedRec.scopeLabel || '',
-          source: learnedRec.source,
-          verifiedHits: Number(learnedRec.verifiedHits || 0),
-          decayPct: learnedRec.decayPct ?? null,
-          reason: learnedRec.reason,
-          agentId: learnedRec.agentId,
-          model: learnedRec.model || '',
-          effort: learnedRec.effort || 'auto',
-          context: learnedRec.context || 'auto',
+          ruleId: learnedRec.ruleId || null, status: learnedRec.status || 'candidate',
+          scope: learnedRec.scope || 'global', scopeLabel: learnedRec.scopeLabel || '',
+          source: learnedRec.source, verifiedHits: Number(learnedRec.verifiedHits || 0),
+          decayPct: learnedRec.decayPct ?? null, reason: learnedRec.reason,
+          agentId: learnedRec.agentId, model: learnedRec.model || '',
+          effort: learnedRec.effort || 'auto', context: learnedRec.context || 'auto',
           confidence: decision?.confidence ?? null
         }
       : decision?.chosen?.agentId
         ? {
-            ruleId: null,
-            status: 'candidate',
-            scope: 'global',
-            scopeLabel: decision.engine,
-            source: decision.engine,
-            verifiedHits: Number(decision.chosen.verifiedRuns || 0),
-            decayPct: null,
-            reason: decision.reason || `决策置信度 ${Math.round((decision.confidence || 0) * 100)}%`,
-            agentId: decision.chosen.agentId,
-            model: decision.chosen.model || '',
-            effort: decision.chosen.effort || 'auto',
-            context: decision.chosen.context || 'auto',
+            ruleId: null, status: 'candidate', scope: 'global', scopeLabel: decision.engine,
+            source: decision.engine, verifiedHits: Number(decision.chosen.verifiedRuns || 0),
+            decayPct: null, reason: decision.reason || `决策置信度 ${Math.round((decision.confidence || 0) * 100)}%`,
+            agentId: decision.chosen.agentId, model: decision.chosen.model || '',
+            effort: decision.chosen.effort || 'auto', context: decision.chosen.context || 'auto',
             confidence: decision.confidence ?? null
           }
         : null
     return {
-      index: idx,
-      isWorker: true,
-      label: act.label || meta.title,
-      role: spec.role,
-      briefPreview: spec.briefPreview || act.label || meta.title,
-      originalCommand: act.command,
-      agentId: autoAgent?.id || 'auto',
-      orcaAgent: autoAgent?.orcaAgent || autoAgent?.id || '',
-      vendor: autoAgent?.vendor || '',
-      model: profile.model || '',
-      mode: profile.mode,
-      effort: profile.effort,
-      context: profile.context || 'auto',
-      learningMode,
-      routingAuthority: unified.authority,
+      index: idx, isWorker: true, label: act.label || meta.title, role: spec.role,
+      briefPreview: spec.briefPreview || act.label || meta.title, originalCommand: act.command,
+      agentId: autoAgent?.id || 'auto', orcaAgent: autoAgent?.orcaAgent || autoAgent?.id || '',
+      vendor: autoAgent?.vendor || '', model: profile.model || '',
+      mode: profile.mode, effort: profile.effort, context: profile.context || 'auto',
+      learningMode, routingAuthority: unified.authority,
       ...(unified.blockedReason ? { blockedReason: unified.blockedReason } : {}),
       features,
       decision: decision
         ? {
-            engine: decision.engine,
-            confidence: decision.confidence,
+            engine: decision.engine, confidence: decision.confidence,
             rawConfidence: decision.rawConfidence ?? decision.confidence,
             chosenAgentId: decision.chosen?.agentId || decision.probabilities?.[0]?.agentId || '',
-            lowConfidence: Boolean(decision.lowConfidence),
-            shouldAskConfirm: Boolean(decision.shouldAskConfirm),
-            probabilities: decision.probabilities || [],
-            latencyMs: decision.latencyMs || 0,
-            fallbackReason: decision.fallbackReason || null,
-            memfwBacked: Boolean(decision.chosen?.memfwBacked)
+            lowConfidence: Boolean(decision.lowConfidence), shouldAskConfirm: Boolean(decision.shouldAskConfirm),
+            probabilities: decision.probabilities || [], latencyMs: decision.latencyMs || 0,
+            fallbackReason: decision.fallbackReason || null, memfwBacked: Boolean(decision.chosen?.memfwBacked)
           }
         : null,
       guardVerdict: guardResults[idx] || null,
@@ -604,53 +597,26 @@ export function createTurnStepDispatcher({
       const initPillId = resolveInitialWorkerPillIdentity({ act, stepSpec, meta, roster, scratchDir: ws.scratchDir })
       const pill = {
         key: isParallelBatch ? `${keyPrefix}${step}_${idx + 1}` : `${keyPrefix}${step}`,
-        title: meta.title,
-        role: meta.isFleet ? 'fleet' : meta.isWorker ? 'worker' : 'shell',
-        agentId: initPillId.agentId,
-        agentLabel: initPillId.agentLabel,
-        vendor: initPillId.vendor,
-        command: act.command,
-        timeoutSec: act.timeoutSec,
-        maxSec: timeoutPolicy.maxSec, autoExtendCapSec: timeoutPolicy.autoExtendCapSec, workerRole: timeoutPolicy.role,
-        idleSec: timeoutPolicy.idleSec,
-        timeoutMode: timeoutPolicy.mode,
-        extendedSec: 0,
-        activityState: 'active',
-        idleMs: 0,
-        lastAliveAt: Date.now(),
-        status: 'working',
-        progressTail: meta.isFleet
-          ? '正在通过 sa-fleet 跨机执行…'
-          : meta.isWorker
-            ? '正在按额度池选派专业 Agent…'
-            : `$ ${act.command.split('\n')[0].slice(0, 80)}`,
-        output: '',
-        traceEvents: [],
-        changedFiles: [],
-        logPath: null,
+        title: meta.title, role: meta.isFleet ? 'fleet' : meta.isWorker ? 'worker' : 'shell',
+        agentId: initPillId.agentId, agentLabel: initPillId.agentLabel, vendor: initPillId.vendor,
+        command: act.command, timeoutSec: act.timeoutSec, maxSec: timeoutPolicy.maxSec,
+        autoExtendCapSec: timeoutPolicy.autoExtendCapSec, workerRole: timeoutPolicy.role,
+        idleSec: timeoutPolicy.idleSec, timeoutMode: timeoutPolicy.mode, extendedSec: 0,
+        activityState: 'active', idleMs: 0, lastAliveAt: Date.now(), status: 'working',
+        progressTail: meta.isFleet ? '正在通过 sa-fleet 跨机执行…' : meta.isWorker ? '正在按额度池选派专业 Agent…' : `$ ${act.command.split('\n')[0].slice(0, 80)}`,
+        output: '', traceEvents: [], changedFiles: [], logPath: null,
         ...(initPillId.outputFilePath ? { outputFilePath: initPillId.outputFilePath } : {}),
-        exitCode: null,
-        error: null,
-        elapsedMs: 0,
-        startedAt: Date.now()
+        exitCode: null, error: null, elapsedMs: 0, startedAt: Date.now()
       }
       assistantMsg.delegations.push(pill)
       recordThreadEvent(thread.id, {
-        turnId: assistantMsg.id,
-        worktreePath: worktreeInfo.path,
-        worktreeName: worktreeInfo.displayName,
+        turnId: assistantMsg.id, worktreePath: worktreeInfo.path, worktreeName: worktreeInfo.displayName,
         type: 'step.dispatched',
         payload: {
-          step,
-          pillKey: pill.key,
-          title: pill.title,
-          role: pill.role,
-          agentId: pill.agentId,
-          agentLabel: pill.agentLabel,
-          requestedAgent: act._requestedAgent || null,
-          resolvedModel: act._resolvedModel || null,
-          routingAuthority: act._routingAuthority || null,
-          costTier: act._costTier || null,
+          step, pillKey: pill.key, title: pill.title, role: pill.role,
+          agentId: pill.agentId, agentLabel: pill.agentLabel,
+          requestedAgent: act._requestedAgent || null, resolvedModel: act._resolvedModel || null,
+          routingAuthority: act._routingAuthority || null, costTier: act._costTier || null,
           decisionConfidence: act._decisionScore?.confidence ?? null,
           commandPreview: String(act.command || '').slice(0, 220)
         }
@@ -778,6 +744,7 @@ export function createTurnStepDispatcher({
           try { rel() } catch {}
         }
       }
+      let acquiredLeaseChunkId = ''
       try {
         const effectiveCwd = isolatedWorktree?.worktreePath || worktreeInfo.path
         const applyWorkerMeta = (wm) => applyWorkerMetaToPill(pill, wm, act)
@@ -790,6 +757,36 @@ export function createTurnStepDispatcher({
         const dupRes = meta.isWorker ? resolveDuplicateDispatchShortCircuit({ thread, act, pill, spec: stepCmdSpec, scratchDir: ws.scratchDir, worktreeInfo, turnId: assistantMsg.id, recordThreadEvent, persistAndNotify }) : null
         if (dupRes) return { act, idx, pill, res: dupRes }
         const stepRole = stepCmdSpec?.role || 'implement'
+        // v14.3.1: prevent outputFile basename collisions across distinct completed tasks
+        if (meta.isWorker && stepCmdSpec?.outputFile && ws?.scratchDir) {
+          const nonCol = resolveNonCollidingOutputFile({ thread, outputFile: stepCmdSpec.outputFile, scratchDir: ws.scratchDir, pillKey: pill.key })
+          if (nonCol.collided && nonCol.outputFile) {
+            act.command = rewriteOutputFileArg(act.command, stepCmdSpec.outputFile, nonCol.outputFile)
+            pill.command = act.command
+            pill.outputFilePath = nonCol.outputFilePath
+          }
+        }
+        // v15.0.0 3FS Pillar 2 (Chunk Budget Gate) & Pillar 4 (CRAQ File Leases)
+        let leaseFiles = []
+        const isMutatingWorker = Boolean(meta.isWorker && stepCmdSpec && (['implement', 'debug', 'worker'].includes(stepRole) || stepCmdSpec.mode === 'build'))
+        if (meta.isWorker && stepCmdSpec) {
+          const budgetEval = evaluateChunkBudget({ role: stepRole, mode: stepCmdSpec.mode, label: pill.title, brief: stepCmdSpec.prompt || stepCmdSpec.briefPreview || '', command: act.command, targetFiles: act._structuredSpec?.targetFiles || [] })
+          if (budgetEval.severity !== 'ok') {
+            pill.chunkBudgetSeverity = budgetEval.severity
+            pill.chunkBudgetAdvisory = formatChunkBudgetRejectionMessage(budgetEval)
+            recordThreadEvent(thread.id, { turnId: assistantMsg.id, worktreePath: worktreeInfo.path, worktreeName: worktreeInfo.displayName, type: 'chunk.budget_advisory', payload: { pillKey: pill.key, role: stepRole, severity: budgetEval.severity, violations: budgetEval.violations, suggestedCount: budgetEval.suggestedChunks.length } })
+          }
+          leaseFiles = Array.isArray(act._structuredSpec?.targetFiles) && act._structuredSpec.targetFiles.length > 0 ? act._structuredSpec.targetFiles : budgetEval.extractedFiles
+          if (isMutatingWorker && leaseFiles.length > 0 && ws?.scratchDir) {
+            try {
+              const craq = loadCraqContextStore(ws.scratchDir, { mainHead: beforeHead || '' })
+              const cId = act._chunkId || pill.key
+              const leaseRes = acquireFileLeases(craq, { chunkId: cId, jobId: pill.jobId || pill.key, agentId: pill.agentId || 'worker', files: leaseFiles })
+              if (leaseRes.ok) { saveCraqContextStore(craq, ws.scratchDir); acquiredLeaseChunkId = cId }
+              else { pill.fileLeaseConflicts = leaseRes.conflicts; recordThreadEvent(thread.id, { turnId: assistantMsg.id, worktreePath: worktreeInfo.path, worktreeName: worktreeInfo.displayName, type: 'craq.lease_conflict', payload: { pillKey: pill.key, chunkId: cId, conflicts: leaseRes.conflicts } }) }
+            } catch { /* strict fail-open */ }
+          }
+        }
         const stepExcludeVendors = Array.from(
           new Set([
             ...(Array.isArray(act._excludeVendors) ? act._excludeVendors : []),
@@ -947,29 +944,15 @@ export function createTurnStepDispatcher({
               if (typeof cpuSec === 'number' && cpuSec >= 0) pill.cpuSec = cpuSec
               emitDelta(
                 {
-                  type: 'pill',
-                  threadId: thread.id,
-                  msgId: assistantMsg.id,
-                  pillKey: pill.key,
-                  status: pill.status,
-                  agentId: pill.agentId,
-                  agentLabel: pill.agentLabel,
-                  vendor: pill.vendor,
-                  execMode: pill.execMode || null,
-                  effort: pill.effort || null,
-                  modelUsed: pill.modelUsed || null,
-                  modelProvider: pill.modelProvider || null,
-                  modelSource: pill.modelSource || null,
-                  failoverNote: pill.failoverNote || null,
-                  metaLogPath: pill.metaLogPath || null,
-                  progressTail: pill.progressTail,
-                  traceEvents: (pill.traceEvents || []).slice(-20),
-                  elapsedMs: pill.elapsedMs,
-                  idleMs: pill.idleMs,
-                  activityState: pill.activityState,
-                  maxSec: pill.maxSec,
-                  idleSec: pill.idleSec,
-                  procCount: pill.procCount || 1
+                  type: 'pill', threadId: thread.id, msgId: assistantMsg.id, pillKey: pill.key, status: pill.status,
+                  agentId: pill.agentId, agentLabel: pill.agentLabel, vendor: pill.vendor,
+                  execMode: pill.execMode || null, effort: pill.effort || null,
+                  modelUsed: pill.modelUsed || null, modelProvider: pill.modelProvider || null,
+                  modelSource: pill.modelSource || null, failoverNote: pill.failoverNote || null,
+                  metaLogPath: pill.metaLogPath || null, progressTail: pill.progressTail,
+                  traceEvents: (pill.traceEvents || []).slice(-20), elapsedMs: pill.elapsedMs,
+                  idleMs: pill.idleMs, activityState: pill.activityState, maxSec: pill.maxSec,
+                  idleSec: pill.idleSec, procCount: pill.procCount || 1
                 },
                 { force: metaChanged }
               )
@@ -1254,9 +1237,21 @@ export function createTurnStepDispatcher({
             })
           }
         }
+        if (isThreadAlive(thread.id) && res.ok && isMutatingWorker && pill.execMode !== 'plan' && ws?.scratchDir) {
+          try {
+            const craq = loadCraqContextStore(ws.scratchDir, { mainHead: beforeHead || '' })
+            const factFiles = Array.isArray(pill.changedFiles) && pill.changedFiles.length > 0 ? pill.changedFiles : leaseFiles
+            proposeDirtyFact(craq, { chunkId: act._chunkId || pill.key, kind: 'commit', module: worktreeInfo?.displayName || '', files: factFiles, summary: `${pill.title}: ${cleanStepOut.replace(/\s+/g, ' ').trim().slice(0, 180)}`, proposedBy: pill.agentId || 'worker' })
+            saveCraqContextStore(craq, ws.scratchDir)
+            writeCraqManifestFile(craq, ws.scratchDir, { role: 'implement', baseMainHead: beforeHead || '' })
+          } catch { /* strict fail-open */ }
+        }
         persistAndNotify()
         return { act, idx, pill, res }
       } finally {
+        if (acquiredLeaseChunkId && ws?.scratchDir) {
+          try { const craq = loadCraqContextStore(ws.scratchDir); releaseFileLeases(craq, { chunkId: acquiredLeaseChunkId, jobId: pill.jobId || pill.key }); saveCraqContextStore(craq, ws.scratchDir) } catch {}
+        }
         releaseAllScratchGates()
       }
     }

@@ -10,7 +10,7 @@ Coordinate parallel coding agents across isolated git worktrees, route tasks wit
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v14.3.0"><img src="https://img.shields.io/badge/release-v14.3.0-2563EB?style=flat-square" alt="Release v14.3.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v15.0.0"><img src="https://img.shields.io/badge/release-v15.0.0-2563EB?style=flat-square" alt="Release v15.0.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 Orca Plugins"></a>
   <a href="#3-verification-engineering-and-anti-entropy"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
@@ -150,6 +150,7 @@ Cross-domain imports must pass through each domain's `index.mjs` barrel, and all
 
 ### 1. Event-Driven Orchestration & Multi-Wave Pipelines
 - **Structured Pure Dispatcher with Native Tool Calling & Anti-Ghost-Dispatch Cure**: Replaces fragile shell-string assembly with typed actions (`dispatch_worker`, `dispatch_batch`, `dispatch_pipeline`, `dispatch_fleet`, in-process `board` and `memory`, `ask`, `reply`), supported by native OpenAI Function Calling (`SUPERVISOR_OPENAI_TOOLS` with automatic `400/422` fallback), deterministic host-rendered async dispatch receipts, and an Anti-Ghost-Dispatch safety gate.
+- **3FS-Inspired Continuous Orchestrator (`v15.0.0`)**: Auto-seeded CAS **Meta Backlog Store** (`meta-backlog.json`) with oracle-gated Goal Autopilot, **Chunk Budget Gate** (`<= 5` files, single phase, `600s` soft budget), **CRAQ 3-Tier Context & File Leases** (`craq-manifest.md` + `SA_CRAQ_MANIFEST_FILE` with reviewer Tail promotion `dirty -> committed`), and **USRBIO-style SQ/CQ** continuous refill loop.
 - **L1 × L2 Parallel Fan-Out & Multi-Wave Queues**: Dispatch up to 8 fine-grained parallel L1 workers in a single batch with a bounded `M × N ≤ 18` L2 sub-agent budget and per-role watchdog ceilings (`research/review: 1800s`, `architect: 2400s`, `implement/debug: 5400s`); chain 1–6 waves (`plan → implement → cross-vendor review → fix → merge`) automatically via `dispatch_pipeline` and `wakeupPolicy: "each" | "barrier"`.
 - **Per-Worker Capability Grants**: Assign specific `skills` and allowlisted `mcps` per worker with fail-closed static scanning and ephemeral `0700`/`0600` configs; isolate headless `claude -p` workers with `--strict-mcp-config` by default.
 - **Autonomous Multi-Round Peer Review & Zero-Confirm Delivery**: Loops `implement → cross-vendor review → fix → re-review` up to 3 rounds (configurable `0..5`, rotating reviewer vendors, with a stagnation circuit breaker) until `P0=0 && P1=0`, reserving human interruption strictly for missing external credentials or truly destructive commands (`git push --force`, `rm -rf`).

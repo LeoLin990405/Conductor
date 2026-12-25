@@ -2,6 +2,27 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [15.0.0] — 2026-12-25
+
+### Added (3FS-Inspired Continuous Orchestrator — `SPEC-v150-3fs-continuous-orchestrator.md`)
+- **Pillar 1 — Stateless CAS Meta Backlog Store (`worker/orchestrator/meta-backlog-store.mjs`)**:
+  - Atomic `0600` symlink-safe CAS-versioned Goal + Chunk DAG store at `<scratchDir>/meta-backlog.json` (`schemaVersion: 1`, monotonic `metaEpoch`, `mainHead` tracking, DAG cycle rejection, strict chunk state machine `pending -> leased -> verify -> committed -> done`, stale lease expiry, and compact `<= 600`-char L0 summary).
+  - Auto-seeds active Meta Backlogs (`autoSeedGoalBacklog`) on multi-step/continuous engineering requests even without `dispatch_planner`, while ignoring trivial one-line lookups and read-only constraints.
+  - Enforces a deterministic oracle-gated termination contract (`evaluateGoalTerminationContract`) wired into `goal-autopilot.mjs` (`evaluateGoalStopGuard` + `formatGoalLedgerContextBlock`) so continuous goal loops never halt prematurely while chunks remain or acceptance oracles are not `pass` (subject to fail-closed `maxIterations`, `maxWallClockMs`, `quotaFloorPct`, and human-blocker ceilings).
+- **Pillar 2 — Fixed-Size Atomic Chunk Budget Gate (`worker/orchestrator/chunk-budget-gate.mjs`)**:
+  - Deterministic pre-dispatch sizing gate (`MAX_CHUNK_TARGET_FILES = 5`, `DEFAULT_CHUNK_SOFT_BUDGET_SEC = 600`) that detects monolithic edit + full-test + merge bundles, `> 5` target files, and `>= 3` lifecycle phases, generating atomic parallel split suggestions (`formatChunkBudgetRejectionMessage`) wired into `turn-step-dispatcher.mjs` (`chunk.budget_advisory`) and `freehand-protocol.mjs`.
+- **Pillars 3 & 4 — CRAQ 3-Tier Shared Context & File Leases (`worker/orchestrator/craq-context-store.mjs`)**:
+  - Atomic `0600` symlink-safe `<scratchDir>/craq-context.json` providing disjoint TTL File Leases (`acquireFileLeases`, `releaseFileLeases`, `listActiveFileLeases`), CRAQ Write-Chain (`proposeDirtyFact` -> independent reviewer Chain Tail `commitFactTail` promoting `dirty -> committed` + `contextEpoch += 1` on `APPROVE` or `superseded` on `REJECT`/`CHANGES_REQUESTED`), and context drift detection (`detectContextDrift`).
+  - Materializes `<scratchDir>/craq-manifest.md` (`L0` goal/epoch/leases/drift, `L1` relevance-ranked facts isolating implementers to `committed` facts while exposing `dirty` facts to reviewers, `L2` cold chunk pointers) and injects `SA_CRAQ_MANIFEST_FILE` into Brain turn grounding via `turn-context-builder.mjs`.
+- **Pillar 5 — USRBIO-Style SQ/CQ Continuous Iteration Loop (`worker/orchestrator/sq-cq-loop.mjs`)**:
+  - Submission Queue (`planSubmissionBatch`) filters DAG-ready chunks against active File Leases and Fast/Long lane admission (`canAdmitWorkerOnLane`).
+  - Completion Queue (`harvestCompletionBatch`) wired into `async-job-plane.mjs` harvests settled worker completions, promotes CRAQ Chain Tail facts on review `APPROVE`, updates `craq-manifest.md`, and routes deterministically between `sq_refill`, `wake_brain_oracle_verify`, `wake_brain_replan`, `goal_complete`, and `halt_circuit_breaker`.
+
+### Fixed (`v14.3.1` Reconciliation & Deduplication Hardening)
+- **Anti-False-Green Mutating Dispatch Guard & Non-Colliding Output Files (`worker/orchestrator/orca-session-reconciler.mjs`, `turn-step-dispatcher.mjs`)**:
+  - Mutating/write tasks (`implement`/`debug`, `mode=build`, or merge/push prompts) never short-circuit solely on `outputFile` basename collision; added `resolveNonCollidingOutputFile` appending `-r2`/`-r3` when a basename belongs to a different completed pill, and stamped `pill.livenessLabel = '已复用已有产物'` on genuine artifact reuse.
+  - Hardened `reconcileThreadOrcaSessions` with strict 1-to-1 lifetime `claimedSessionIds` ownership across all historical pills & active jobs, removed loose `tokHits >= 2` matching, and enforced strong-anchor + `[startedAt - 60s, finishedAt + 45m]` time-window guards for legacy pills.
+
 ## [14.3.0] — 2026-12-25
 
 ### Fixed
