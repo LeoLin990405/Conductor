@@ -1,5 +1,5 @@
 /**
- * worker/verification/index.mjs — Conductor v10.3 Verification Engineering Public Surface
+ * worker/verification/index.mjs — Conductor v10.3 / v14.0 Verification Engineering Public Surface
  */
 
 export {
@@ -23,8 +23,11 @@ export {
 export {
   DEFAULT_ENTROPY_SCAN_DIRS,
   DEFAULT_MAX_FILE_LINES,
-  DEFAULT_SKILL_MAX_BYTES,
   auditRepoEntropy,
-  evaluateSkillRegressionGate,
   formatEntropyReport
 } from './entropy-audit.mjs'
+
+export {
+  DEFAULT_SKILL_MAX_BYTES,
+  evaluateSkillRegressionGate
+} from './skill-regression-gate.mjs'

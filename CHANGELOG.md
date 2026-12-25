@@ -2,6 +2,17 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [14.0.0] — 2026-12-25
+
+### Refactored (Spec-Driven Development — `SPEC-v140-backend-sdd-architecture.md`)
+- **Canonical Backend SDD Specification & Permanent Contract Guard (`docs/specs/SPEC-v140-backend-sdd-architecture.md`, `tests/v140-sdd-backend-architecture.test.mjs`)**:
+  - Consolidated all `v9.0`–`v13.8` architectural subsystems (Prefix Ledger, Security Guard, Router Calibration, Anti-Entropy Audit, L1×L2 Subagents, Planner-Dispatcher Separation, Free-Tier Demotion, Mid-Run Handoff & Post-Restart Recovery, Universal Subagents + Managed `pi` Extension, Orca `1.4.322` Hybrid Native Harness, and Goal-Driven Iterative Autopilot) under one machine-verified 5-domain SDD contract (`INV-SDD-1..6`).
+  - Eliminated **all 9 oversized backend modules** (`> 1500` LOC -> `0`) and **all duplicate function blocks** (`1 -> 0`), raising overall `sa-entropy` engineering health across the entire 73k-LOC backend with **zero intra-domain circular imports across all 5 domains** and **100% backward-compatible barrel exports**:
+    - **`worker/runtime/`**: split `cli-command-builders.mjs` (`2044 -> 696` LOC) into `model-identity-prober.mjs` + `vendor-capability-matrix.mjs`; extracted `process-group.mjs` (`terminateProcessGroup`) while keeping `pi-subagent-ext.mjs` 100% standalone (`node:*` only).
+    - **`worker/verification/`**: split `entropy-audit.mjs` (`1545 -> 736` LOC) into `skill-regression-gate.mjs` + `js-static-scanner.mjs`.
+    - **`worker/knowledge/`**: split `memfw-briefs.mjs` (`1796 -> 1038` LOC) -> `memfw-cli-adapter.mjs`; `skill-hub.mjs` (`1786 -> 1047` LOC) -> `skill-hub-materializer.mjs`; `memory-proposal.mjs` (`1701 -> 1059` LOC) -> `memory-proposal-store.mjs`.
+    - **`worker/orchestrator/`**: split `freehand-protocol.mjs` (`1971 -> 777` LOC) -> `freehand-action-parser.mjs`; `dispatcher-ops.mjs` (`1798 -> 589` LOC) -> `sa-worker-command-parser.mjs`; `dispatch-planner.mjs` (`1773 -> 1235` LOC) -> `shell-command-guard.mjs`; `interrupt-advisor.mjs` (`1563 -> 876` LOC) -> `advisor-consultation.mjs`.
+
 ## [13.8.0] — 2026-12-25
 
 ### Added

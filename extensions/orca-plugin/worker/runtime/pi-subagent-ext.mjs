@@ -315,30 +315,19 @@ export async function runPiSubagentTask({
       })
     }
 
-    const killTree = (sig) => {
-      let sent = false
+    // Standalone inline signal cleanup (pi-subagent-ext.mjs must remain zero-relative-import standalone)
+    const sendSignal = (sig) => {
       if (useProcessGroup && child?.pid) {
-        try {
-          process.kill(-child.pid, sig)
-          sent = true
-        } catch {
-          // fallback to direct kill
-        }
+        try { process.kill(-child.pid, sig); return } catch { /* fallback below */ }
       }
-      if (!sent) {
-        try {
-          child.kill(sig)
-        } catch {
-          // ignore
-        }
-      }
+      try { child.kill(sig) } catch { /* ignore */ }
     }
 
     let hardKillTimer = null
     const terminate = () => {
-      killTree('SIGTERM')
+      sendSignal('SIGTERM')
       if (!hardKillTimer) {
-        hardKillTimer = setTimeout(() => killTree('SIGKILL'), 2000)
+        hardKillTimer = setTimeout(() => sendSignal('SIGKILL'), 2000)
         hardKillTimer.unref?.()
       }
     }

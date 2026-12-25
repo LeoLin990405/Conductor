@@ -31,6 +31,7 @@ import {
   stripAnsi
 } from './cli-event-parsers.mjs'
 import { runOrcaNativeHarnessWorker } from './orca-native-harness.mjs'
+import { terminateProcessGroup } from './process-group.mjs'
 
 export {
   CLI_CAPABILITIES,
@@ -601,32 +602,7 @@ export async function runHeadlessWorker({
       }
     }
 
-    function killChildProcess(sig) {
-      let sent = false
-      if (useProcessGroup && child?.pid) {
-        try {
-          process.kill(-child.pid, sig)
-          sent = true
-        } catch {
-          // fall back to direct child.kill
-        }
-      }
-      if (!sent) {
-        try {
-          child.kill(sig)
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    function terminateChild(hardDelayMs = 3000) {
-      killChildProcess('SIGTERM')
-      const hardTimer = setTimeout(() => {
-        killChildProcess('SIGKILL')
-      }, hardDelayMs)
-      hardTimer.unref?.()
-    }
+    const terminateChild = (hardDelayMs = 3000) => terminateProcessGroup(child, { useProcessGroup, hardDelayMs })
 
     const onAbort = () => {
       killedByAbort = true
