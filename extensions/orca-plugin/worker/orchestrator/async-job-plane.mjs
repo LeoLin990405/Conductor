@@ -35,6 +35,7 @@ import {
   hasMutatingWorkerSpec,
   runWakeupSupervisionCheck
 } from './wakeup-supervision.mjs'
+import { handleMidRunHandoffRelay } from './midrun-handoff.mjs'
 import { handlePlannerJobCompletion } from './plan-compiler.mjs'
 import {
   advanceWavePipelineOnSettlement,
@@ -313,6 +314,37 @@ export function createAsyncJobPlane({
           now
         })
         if (planStep?.handled) return
+      }
+
+      // v13.5.0 Mid-Run Checkpoint Handoff (Layer B): when an individual worker is interrupted
+      // by timeout, stall watchdog, or quota exhaustion, persist a structured checkpoint handoff
+      // and relay automatically to a different healthy vendor (capped at 2 relays).
+      if (!barrierEntries && !job.cancelled && (isStallWakeup || job.status === 'error' || job.status === 'failed')) {
+        const handoffScratchDir = p.outputFilePath
+          ? path.dirname(p.outputFilePath)
+          : p.logPath
+            ? path.dirname(p.logPath)
+            : ''
+        const relayRes = await handleMidRunHandoffRelay({
+          liveThread,
+          job,
+          res,
+          isStallWakeup,
+          worktreeInfo,
+          brain,
+          hostId,
+          policy: supPolicy,
+          scratchDir: handoffScratchDir,
+          parseCommandSpecFn: parseSaWorkerCommandSpec,
+          dispatchAutoWaveFn: typeof getDispatchAutoWave === 'function' ? getDispatchAutoWave() : null,
+          activeAborts,
+          setThreads,
+          getThreads,
+          recordThreadEvent,
+          persistAndNotify,
+          now
+        })
+        if (relayRes?.handled) return
       }
 
       // v12.5.0 First-Class Multi-Wave Pipeline advancement:

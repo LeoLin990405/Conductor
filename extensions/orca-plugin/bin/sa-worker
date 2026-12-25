@@ -31,12 +31,16 @@ import {
 import {
   CODEXBAR_SNAPSHOT_PATH,
   ROUTING_POLICY_PATH,
+  buildMidRunHandoffPacket,
   buildQuotaAwareRoster,
+  captureWorktreeCheckpointSync,
+  classifyInterruptionReason,
   loadModelCatalog,
   loadRoutingPolicy,
   pickBestAgent,
   probeLocalQwenReachable,
-  resolveAdaptiveTimeoutPolicy
+  resolveAdaptiveTimeoutPolicy,
+  stripPriorMidRunHandoffHeader
 } from '../worker/orchestrator/index.mjs'
 import {
   CONTEXT_PRESETS,
@@ -963,7 +967,8 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     process.exit(0)
   }
 
-  const runOnce = async (agent, { isFailover = false } = {}) => {
+  const runOnce = async (agent, { isFailover = false, promptOverride = null } = {}) => {
+    const activePrompt = promptOverride || prompt
     const profile = resolveWorkerExecutionProfile({
       agent,
       role: opts.role,
@@ -1002,7 +1007,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     if (agent.kind === 'direct-bridge' && agent.bridgeUrl) {
       result = await runDirectBridge(
         agent,
-        prompt,
+        activePrompt,
         timeoutMs,
         (msg) => {
           emitWorkerMeta(`[sa-worker] progress: ${String(msg || '').replace(/\s+/g, ' ').slice(0, 140)}`)
@@ -1014,7 +1019,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       let lastProgressAt = 0
       result = await runHeadlessWorker({
         agent,
-        prompt,
+        prompt: activePrompt,
         cwd: opts.cwd,
         mode: profile.mode,
         effort: profile.effort,
@@ -1093,6 +1098,10 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     return true
   }
 
+  const initialWtSnap = captureWorktreeCheckpointSync(opts.cwd)
+  const initialBeforeHead = initialWtSnap?.currentHead || null
+  const cleanOriginalPrompt = stripPriorMidRunHandoffHeader(prompt)
+
   const reroutedFromRequested = reroutedEarly
   let res = await runOnce(chosen, { isFailover: reroutedFromRequested })
   if (!res.ok && !opts.noFailover) maybeRecordQuotaCooldown(chosen, res)
@@ -1137,11 +1146,35 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       triedVendors.add(tok)
     }
     const cleanReason = formatCleanErrorSummary(res.error, 110, 'failed')
-    emitWorkerMeta(
-      `[sa-worker] failover: ${lastAgent.id} failed (${cleanReason}) -> ${alt.id} (${alt.label})`
+    const interruptionReason = classifyInterruptionReason(
+      `${res.error || ''}\n${String(res.output || '').slice(-400)}`,
+      { timedOut: Boolean(res.timedOut) }
     )
+    const handoffPacket = buildMidRunHandoffPacket({
+      role: opts.role,
+      mode: opts.mode || (['research', 'architect', 'review'].includes(opts.role) ? 'plan' : 'build'),
+      prevAgentId: lastAgent.id,
+      prevAgentLabel: lastAgent.label,
+      prevVendor: lastAgent.vendor,
+      prevModel: res?.runtimeModel?.model || '',
+      reason: interruptionReason,
+      error: cleanReason,
+      elapsedSec: Math.round((res?.elapsedMs || 0) / 1000),
+      cwd: opts.cwd,
+      beforeHead: initialBeforeHead,
+      partialOutput: res.output || '',
+      outputFilePath: opts.outputFile || '',
+      relayAttempt: hop + 1,
+      maxRelays: 2
+    })
+    const dirtyCnt = handoffPacket.worktreeState?.dirtyFiles?.length || 0
+    const commitCnt = handoffPacket.worktreeState?.newCommits?.length || 0
+    emitWorkerMeta(
+      `[sa-worker] failover: ${lastAgent.id} failed (${cleanReason}) -> ${alt.id} (${alt.label}) [handoff: reason=${interruptionReason}, dirty=${dirtyCnt}, commits=${commitCnt}]`
+    )
+    const failoverPrompt = `${handoffPacket.promptBlock}\n\n---\n### Original Task\n${cleanOriginalPrompt}`
     lastAgent = alt
-    res = await runOnce(alt, { isFailover: true })
+    res = await runOnce(alt, { isFailover: true, promptOverride: failoverPrompt })
     if (!res.ok) maybeRecordQuotaCooldown(alt, res)
   }
 

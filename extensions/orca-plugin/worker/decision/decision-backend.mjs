@@ -60,12 +60,14 @@ function filterUsableRoster(roster, role, excludeVendors = [], { stepPrompt = ''
   const excludedSet = new Set(
     (excludeVendors || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
   )
-  return (roster || []).filter((a) => {
+  const base = (roster || []).filter((a) => {
     if (!a || !a.id || !a.available || a.depleted) return false
     if (a.cloudOnly && blockCloudOnly) return false
     if (excludedSet.has(String(a.vendor || '').trim().toLowerCase())) return false
     return true
   })
+  const paidOnly = base.filter((a) => !a.isFreeTier)
+  return paidOnly.length > 0 ? paidOnly : base
 }
 
 /**

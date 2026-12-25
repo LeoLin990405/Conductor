@@ -2,6 +2,17 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.5.0] — 2026-12-24
+
+### Added
+- **Free-Tier Plan Auto-Detection & Lowest-Priority Fallback Routing (`scripts/codexbar_snapshot.py`, `worker/orchestrator/roster-quota.mjs`, `worker/decision/budget-router.mjs`, `decision-backend.mjs`)**:
+  - Extended `codexbar_snapshot.py` (non-identifying `plan_tier: "free"`) and `routing-policy.json` (`freeTierVendors`) to identify free/trial plans (e.g. Grok Free) without exposing account PII.
+  - Demoted free-tier vendors to strict lowest-priority fallback across `pickBestAgent`, Jev 4D `buildModelEffortArms` (`free_tier_demoted`), and `filterUsableRoster` (Nemotron SystemOne / local-bandit) so paid/primary vendors always run first and free-tier plans only step in when all paid pools are unavailable/depleted or explicitly requested.
+- **Mid-Run Timeout & Quota-Exhaustion Checkpoint Handoff (`worker/orchestrator/midrun-handoff.mjs`, `bin/sa-worker`, `worker/orchestrator/async-job-plane.mjs`)**:
+  - Added deterministic, zero-LLM, secret-redacted `buildMidRunHandoffPacket` & `captureWorktreeCheckpointSync` capturing interruption reason (`quota_exhausted` / `timeout` / `stall` / `runtime_error`), `beforeHead..HEAD` commits, `git status --porcelain`, `git diff --stat`, and clean partial findings.
+  - **Layer A (`bin/sa-worker`)**: injects `[MID-RUN CHECKPOINT HANDOFF]` directly into cross-vendor failover hops (instructing replacement `build` workers to inspect `git diff` first, preserve valid partial work, and selectively fix broken hunks instead of restarting blindly).
+  - **Layer B (`async-job-plane.mjs`)**: atomically persists `scratch/handoff-<jobId>.md` (`0600`), records a `kind: 'handoff'` Session Blackboard entry + `worker.handoff_created` / `worker.handoff_dispatched` events, and autonomously relays timed-out/stalled/quota-exhausted workers to another vendor (capped at `MAX_MIDRUN_HANDOFF_RELAYS = 2`).
+
 ## [13.4.0] — 2026-12-24
 
 ### Fixed

@@ -270,6 +270,7 @@ export function buildModelEffortArms({
 
   const maskedUnhealthyAgents = []
   const eligibleAgents = []
+  const freeTierBackups = []
   for (const a of roster || []) {
     if (!a || !a.id) continue
     const aid = String(a.id).trim().toLowerCase()
@@ -295,13 +296,26 @@ export function buildModelEffortArms({
       maskedUnhealthyAgents.push({ agentId: a.id, reason: `infra_cooldown(${infraHits})` })
       continue
     }
+    if (a.isFreeTier) {
+      freeTierBackups.push({ agent: a, infraHits })
+      continue
+    }
     eligibleAgents.push({ agent: a, infraHits })
   }
 
+  // Demote free-tier plans to lowest-priority fallback: mask them out whenever any healthy
+  // paid/primary agent survives, and fall back to them only if no paid agent is available.
+  if (eligibleAgents.length > 0 && freeTierBackups.length > 0) {
+    for (const { agent } of freeTierBackups) {
+      maskedUnhealthyAgents.push({ agentId: agent.id, reason: 'free_tier_demoted' })
+    }
+  }
+  const survivingPrimary = eligibleAgents.length > 0 ? eligibleAgents : freeTierBackups
+
   // Graceful fallback: if masking removed EVERY agent, keep available non-excluded agents with stability penalty
   const pool =
-    eligibleAgents.length > 0
-      ? eligibleAgents
+    survivingPrimary.length > 0
+      ? survivingPrimary
       : (roster || [])
           .filter(
             (a) =>
@@ -340,6 +354,7 @@ export function buildModelEffortArms({
         vendor: agent.vendor || '',
         model,
         effort,
+        isFreeTier: Boolean(agent.isFreeTier),
         remainingPct: agent.remainingPct !== null && agent.remainingPct !== undefined ? Number(agent.remainingPct) : 65,
         infraHits
       })
@@ -526,7 +541,8 @@ export function routeWithBudgetUtility({
     const infraPen = arm.infraHits > 0 ? Math.min(0.45, arm.infraHits * 0.25) : 0
     const streak = vendorHits(arm.vendor)
     const streakPen = streak >= 3 ? 0.14 : streak >= 2 ? 0.07 : 0
-    const stabilityScore = Math.max(0.05, Math.min(1.0, 0.35 + quotaNorm * 0.65 - infraPen - streakPen))
+    const freeTierPen = arm.isFreeTier ? 0.25 : 0
+    const stabilityScore = Math.max(0.05, Math.min(1.0, 0.35 + quotaNorm * 0.65 - infraPen - streakPen - freeTierPen))
 
     // 4D Linear Utility Function: U = w_q * Q + w_c * C + w_l * L + w_s * S
     const utility =

@@ -427,6 +427,28 @@ def _single_result(payload: Any, provider: str) -> dict[str, Any] | None:
     return None
 
 
+_FREE_PLAN_RE = re.compile(r"(?:\b(?:free|trial|hobby)\b|免费)", re.IGNORECASE)
+
+
+def _classify_plan_tier(result: dict[str, Any], usage: dict[str, Any]) -> str | None:
+    """Extract coarse non-identifying plan tier (`free` or None) without exporting account identity."""
+    candidates: list[Any] = [
+        result.get("plan"),
+        result.get("planTier"),
+        result.get("loginMethod"),
+        usage.get("loginMethod"),
+        usage.get("plan"),
+    ]
+    identity = usage.get("identity")
+    if isinstance(identity, dict):
+        candidates.extend([identity.get("loginMethod"), identity.get("plan"), identity.get("tier")])
+    for raw in candidates:
+        if isinstance(raw, str) and raw.strip() and len(raw) <= 80:
+            if _FREE_PLAN_RE.search(raw):
+                return "free"
+    return None
+
+
 def _provider_row(payload: Any, provider: str) -> dict[str, Any]:
     if provider_kind(provider) == "balance":
         return _unknown_balance_row(provider)
@@ -450,6 +472,9 @@ def _provider_row(payload: Any, provider: str) -> dict[str, Any]:
     credits_remaining = _credits_remaining(result)
     if credits_remaining is not None:
         row["credits_remaining"] = credits_remaining
+    plan_tier = _classify_plan_tier(result, usage)
+    if plan_tier is not None:
+        row["plan_tier"] = plan_tier
     return row
 
 

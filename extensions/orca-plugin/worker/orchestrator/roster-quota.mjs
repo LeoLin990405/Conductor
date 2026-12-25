@@ -299,6 +299,7 @@ export const DEFAULT_ROUTING_POLICY = {
   decisionHarness: { ...DEFAULT_DECISION_HARNESS_CONFIG },
   calibrationTemperatures: {},
   disabledVendors: [],
+  freeTierVendors: [],
   roleBindings: { ...DEFAULT_ROLE_BINDINGS },
   roleProfiles: sanitizeRoleProfiles(DEFAULT_ROLE_PROFILES),
   rolePreferences: {
@@ -366,6 +367,7 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH, { autoMigrat
         decisionHarness: sanitizeDecisionHarnessConfig(raw?.decisionHarness, DEFAULT_DECISION_HARNESS_CONFIG),
         calibrationTemperatures: sanitizeCalibrationTemperatures(raw?.calibrationTemperatures),
         disabledVendors: sanitizeDisabledVendors(raw?.disabledVendors),
+        freeTierVendors: sanitizeDisabledVendors(raw?.freeTierVendors),
         roleBindings: sanitizeRoleBindings(raw?.roleBindings),
         roleProfiles: sanitizeRoleProfiles(raw?.roleProfiles),
         rolePreferences: {
@@ -494,6 +496,10 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
       patch?.disabledVendors !== undefined
         ? sanitizeDisabledVendors(patch.disabledVendors)
         : sanitizeDisabledVendors(current.disabledVendors),
+    freeTierVendors:
+      patch?.freeTierVendors !== undefined
+        ? sanitizeDisabledVendors(patch.freeTierVendors)
+        : sanitizeDisabledVendors(current.freeTierVendors),
     roleBindings:
       patch?.roleBindings && typeof patch.roleBindings === 'object'
         ? sanitizeRoleBindings({ ...current.roleBindings, ...patch.roleBindings })
@@ -879,6 +885,12 @@ export function formatCodexBarWindows(provider, rawWindows = [], nowMs = Date.no
   return normalized
 }
 
+const FREE_TIER_PLAN_RE = /\b(?:free|trial|hobby)\b|免费/i
+
+export function isFreeTierPlanLabel(raw) {
+  return Boolean(typeof raw === 'string' && raw.trim() && FREE_TIER_PLAN_RE.test(raw.trim()))
+}
+
 /**
  * Read CodexBar local usage snapshot (<1ms, zero secrets).
  * Supports percentage windows (with extra-window fallback for providers like Doubao that only
@@ -917,7 +929,16 @@ export function readQuotaMap(snapshotPath = CODEXBAR_SNAPSHOT_PATH, nowMs = Date
                 : 'CNY'
             }
           : null
-      map.set(key, { usedPct, remainingPct, balance, windows: quotaWindows })
+      const rawPlanTier = p.plan_tier ?? p.planTier ?? p.plan ?? p.loginMethod ?? null
+      const isFreeTier = isFreeTierPlanLabel(rawPlanTier)
+      map.set(key, {
+        usedPct,
+        remainingPct,
+        balance,
+        windows: quotaWindows,
+        planTier: isFreeTier ? 'free' : null,
+        isFreeTier
+      })
     }
     return { updatedAt: raw?.updatedAt || null, map }
   } catch {
@@ -954,6 +975,7 @@ export function buildQuotaAwareRoster({
   const hardStop = Math.max(50, Math.min(100, Number(policy?.quotaHardStopPct) || 95))
   const failClosedUnknown = Boolean(policy?.failClosedOnUnknownQuota)
   const disabledSet = buildExcludedVendorSet(policy?.disabledVendors)
+  const freeTierSet = buildExcludedVendorSet(policy?.freeTierVendors)
 
   const items = SUPER_AGENT_ROSTER.map((entry) => {
     const q = entry.quotaKey ? map.get(entry.quotaKey) : null
@@ -961,6 +983,8 @@ export function buildQuotaAwareRoster({
     const remainingPct = entry.quotaKey === null ? 100 : (q?.remainingPct ?? null)
     const balance = q?.balance ?? null
     const quotaWindows = Array.isArray(q?.windows) ? q.windows : []
+    const isFreeTier = Boolean(q?.isFreeTier || isAgentInVendorSet(entry, freeTierSet))
+    const planTier = isFreeTier ? 'free' : q?.planTier || null
     let available = true
     let resolvedKind = entry.kind
     let resolvedOrcaAgent = entry.orcaAgent
@@ -1019,7 +1043,8 @@ export function buildQuotaAwareRoster({
         ? (balance.amount <= 0 ? 0 : balance.amount < 5 ? 30 : balance.amount < 20 ? 65 : 85)
         : 65
     const nativeBonus = resolvedKind === 'native' ? 6 : resolvedKind === 'direct-bridge' ? -25 : 0
-    const score = (!available ? -1000 : 0) + (depleted ? -500 : 0) + quotaScore + nativeBonus
+    const freeTierPenalty = isFreeTier ? -220 : 0
+    const score = (!available ? -1000 : 0) + (depleted ? -500 : 0) + quotaScore + nativeBonus + freeTierPenalty
 
     return {
       ...entry,
@@ -1029,6 +1054,8 @@ export function buildQuotaAwareRoster({
       model: resolvedModel,
       available,
       disabledByPolicy,
+      isFreeTier,
+      planTier,
       usedPct,
       remainingPct,
       balance,
@@ -1071,7 +1098,15 @@ export function pickBestAgent(
   )
   const effectiveRoster = eligible.length > 0 ? eligible : nonDisabledRoster
   const available = effectiveRoster.filter((a) => a.available && !a.depleted)
-  const pool = available.length > 0 ? available : effectiveRoster.filter((a) => a.available)
+  // Always prefer non-free-tier (paid/primary) healthy agents over fragile free-tier plans;
+  // free-tier agents remain eligible as lowest-priority fallback or when explicitly requested.
+  const paidAvailable = available.filter((a) => !a.isFreeTier || explicitPreferred.has(a.id))
+  const pool =
+    paidAvailable.length > 0
+      ? paidAvailable
+      : available.length > 0
+        ? available
+        : effectiveRoster.filter((a) => a.available)
   if (pool.length === 0) return effectiveRoster[0]
 
   const rolePrefs = Array.isArray(policy?.rolePreferences?.[role]) ? policy.rolePreferences[role] : []
