@@ -23,13 +23,41 @@ export function normalizeFsPath(p) {
   return String(p || '').trim().replace(/\/+$/, '')
 }
 
-export function writeFileAtomicPrivate(targetPath, content, { dirMode } = {}) {
+export function writeFileAtomicPrivate(targetPath, content, { dirMode, rejectSymlink = false } = {}) {
+  const assertNoLink = (p) => {
+    try {
+      if (fs.lstatSync(p).isSymbolicLink()) {
+        throw new Error(`Refusing to write through symbolic link: ${p}`)
+      }
+    } catch (err) {
+      if (err?.code === 'ENOENT') return
+      throw err
+    }
+  }
   const dir = path.dirname(targetPath)
+  if (rejectSymlink) assertNoLink(targetPath)
   fs.mkdirSync(dir, dirMode !== undefined ? { recursive: true, mode: dirMode } : { recursive: true })
-  const tmp = `${targetPath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
-  fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 })
-  fs.chmodSync(tmp, 0o600)
-  fs.renameSync(tmp, targetPath)
+  if (rejectSymlink) assertNoLink(dir)
+  const tmp = `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  try {
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(tmp, 0o600)
+      } catch {
+        // ignore chmod failures on restricted fs
+      }
+    }
+    if (rejectSymlink) assertNoLink(targetPath)
+    fs.renameSync(tmp, targetPath)
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+    } catch {
+      // ignore cleanup error
+    }
+    throw err
+  }
 }
 
 function chmodPrivateBestEffort(filePath) {

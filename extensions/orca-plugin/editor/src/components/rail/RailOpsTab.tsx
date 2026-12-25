@@ -6,6 +6,7 @@ import { resolveAgentModelSuggestions } from '../../lib/modelSuggestions'
 import { supervisorApi } from '../../lib/supervisorApi'
 import { SupervisorSnapshot } from '../../lib/types'
 import { RailBlackboardTab } from './RailBlackboardTab'
+import { RailDisciplineCard } from './RailDisciplineCard'
 
 export function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
   const [showAll, setShowAll] = useState(false)
@@ -250,9 +251,17 @@ export function RolesPanel({
   const curBackend = String(policy.decisionBackend || 'local-bandit').toLowerCase()
   const curEndpoint = String(policy.decisionEndpoint || '')
   const curDecisionModel = String(policy.decisionModel || '')
+  const isSenseNovaModel = /sensenova/i.test(curDecisionModel) || /:8095\b/.test(curEndpoint)
   const isLemonModel = /lemon/i.test(curDecisionModel)
   const isSystemOneActive = curBackend !== 'local-bandit' && /\/systemone/i.test(curEndpoint)
-  const activePreset = curBackend === 'local-bandit' ? 'bandit' : isLemonModel ? 'lemon' : 'nemotron'
+  const activePreset =
+    curBackend === 'local-bandit'
+      ? 'bandit'
+      : isSenseNovaModel
+        ? 'sensenova'
+        : isLemonModel
+          ? 'lemon'
+          : 'nemotron'
   const curHarness = {
     contextReadiness: policy.decisionHarness?.contextReadiness || 'shadow',
     guard: policy.decisionHarness?.guard || 'shadow',
@@ -445,9 +454,11 @@ export function RolesPanel({
                 <strong className="fd-engine-name">
                   {activePreset === 'bandit'
                     ? 'Local Bandit (零延迟)'
-                    : activePreset === 'lemon'
-                      ? 'LemonDecider-4B (MPS)'
-                      : 'Nemotron-3.5-8B (MPS)'}
+                    : activePreset === 'sensenova'
+                      ? 'SenseNova-Decision-4B'
+                      : activePreset === 'lemon'
+                        ? 'LemonDecider-4B (MPS)'
+                        : 'Nemotron-3.5-8B (MPS)'}
                 </strong>
               </div>
               {probeResult && (
@@ -457,7 +468,28 @@ export function RolesPanel({
               )}
             </div>
 
+            <div className="fd-engine-readout mono">
+              {activePreset === 'bandit'
+                ? 'local-bandit'
+                : activePreset === 'sensenova'
+                  ? 'SenseNova-Decision-4B @ :8095'
+                  : curEndpoint || 'http://127.0.0.1:8094/v1/systemone'}
+            </div>
+
             <div className="fd-engine-presets">
+              <button
+                type="button"
+                className={`fd-strategy-opt${activePreset === 'sensenova' ? ' is-active' : ''}`}
+                onClick={() =>
+                  onSavePolicy({
+                    decisionBackend: 'local-http',
+                    decisionEndpoint: 'http://127.0.0.1:8095/v1/systemone',
+                    decisionModel: 'sensenova/SenseNova-Decision-4B'
+                  })
+                }
+              >
+                SenseNova-4B
+              </button>
               <button
                 type="button"
                 className={`fd-strategy-opt${activePreset === 'nemotron' ? ' is-active' : ''}`}
@@ -519,6 +551,21 @@ export function RolesPanel({
               })}
             </div>
           </div>
+
+          <div className="fd-rail-divider" />
+
+          <div className="fd-rail-section-head">
+            <span className="fd-rail-section-title">工程纪律与防漂移（v16 融合）</span>
+            <span className="fd-subtle-meta mono">Ponytail · TDD · Budget</span>
+          </div>
+
+          <RailDisciplineCard
+            policy={policy}
+            activePreset={activePreset}
+            curDecisionModel={curDecisionModel}
+            curEndpoint={curEndpoint}
+            onSavePolicy={onSavePolicy}
+          />
 
           <div className="fd-rail-divider" />
 

@@ -48,6 +48,11 @@ import {
   writeCraqManifestFile
 } from './craq-context-store.mjs'
 import { readGitHead } from './git-evidence.mjs'
+import {
+  buildGrillInterviewPrompt,
+  sanitizePonytailLevel,
+  shouldAutoGrillGoal
+} from './engineering-playbooks.mjs'
 
 const BLACKBOARD_L1_KIND_RANK = Object.freeze({
   env_fact: 0,
@@ -886,6 +891,36 @@ export async function assembleTurnContext({
       })
       if (metaCraq?.groundingBlock) {
         groundingParts.push(metaCraq.groundingBlock)
+      }
+    } catch {
+      // strict fail-open
+    }
+    try {
+      const effectivePolicy = initialEffectivePolicy || saSnap?.policy || {}
+      const ponytailLevel = sanitizePonytailLevel(effectivePolicy.ponytailLevel, 'full')
+      const tddStrict = effectivePolicy.tddStrictForCode !== false
+      const chunkBudgetMode = effectivePolicy.chunkBudgetMode === 'enforce' ? 'enforce' : 'advisory'
+      groundingParts.push(
+        `[Discipline v16: ponytail=${ponytailLevel} | tddStrictForCode=${tddStrict} | chunkBudget=${chunkBudgetMode}]`
+      )
+      const rawText = String(userText || '').trim()
+      const explicitGrill = /^\/grill(?:\s|$)/i.test(rawText) || rawText.includes('[FREEHAND_GRILL]')
+      const autoGrill = !explicitGrill && !isAsyncWakeupTurn && shouldAutoGrillGoal(rawText)
+      if (explicitGrill || autoGrill) {
+        const cleanGoal = rawText.replace(/^\/grill\s*/i, '').trim()
+        groundingParts.push(
+          buildGrillInterviewPrompt({
+            goalText: cleanGoal,
+            contextSummary: workspaceBrief.slice(0, 220)
+          })
+        )
+        recordThreadEvent(thread.id, {
+          turnId: assistantMsg.id,
+          worktreePath: worktreeInfo.path,
+          worktreeName: worktreeInfo.displayName,
+          type: 'meta.grill_interview',
+          payload: { mode: explicitGrill ? 'explicit' : 'auto', goalPreview: cleanGoal.slice(0, 140) }
+        })
       }
     } catch {
       // strict fail-open

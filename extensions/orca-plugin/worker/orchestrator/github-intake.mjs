@@ -15,6 +15,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { scanSkillContent } from '../knowledge/index.mjs'
+import { writeFileAtomicPrivate } from './event-log-store.mjs'
 import {
   DEFAULT_PR_MERGE_METHOD,
   DEFAULT_PR_QUORUM_SIZE,
@@ -150,20 +151,10 @@ function readPrivateJsonSafe(filePath) {
 }
 
 function writePrivateJsonAtomic(filePath, data) {
-  const dir = path.dirname(filePath)
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  if (fs.existsSync(filePath)) {
-    const st = fs.lstatSync(filePath)
-    if (st.isSymbolicLink()) throw new Error(`Refusing to overwrite symlink: ${filePath}`)
-  }
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
-  fs.renameSync(tmp, filePath)
-  try {
-    fs.chmodSync(filePath, 0o600)
-  } catch {
-    // best-effort
-  }
+  writeFileAtomicPrivate(filePath, `${JSON.stringify(data, null, 2)}\n`, {
+    dirMode: 0o700,
+    rejectSymlink: true
+  })
 }
 
 export function loadGithubIntakeConfig(configPath = GITHUB_INTAKE_CONFIG_PATH) {

@@ -1,29 +1,17 @@
 /* ============================================================================
-   Claude.app Editorial Alignment — Shared Motion, Floating Surfaces & Primitives (v9.6)
-   Trigger-origin popovers · Tactile press feedback · Status dots · Vendor pills
+   Precision Instrument Studio — Shared Motion & Primitives (v16.0)
+   Trigger-origin popovers · Crisp press feedback · Status dots · Vendor pills
    ============================================================================ */
 
-/* ---------- Motion Keyframes (Never scale(0), always ease-out) ---------- */
+/* ---------- Motion Keyframes (Transform/Opacity only, never scale(0)) ---------- */
 @keyframes qi-pop-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 @keyframes qi-sheet-in {
-  from {
-    opacity: 0;
-    transform: translateX(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 
 @keyframes qi-scrim-in {
@@ -32,25 +20,13 @@
 }
 
 @keyframes qi-toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @keyframes fd-pulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.42;
-    transform: scale(0.84);
-  }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.38; }
 }
 
 @keyframes fd-spin {
@@ -58,10 +34,10 @@
 }
 
 .fd-spin {
-  animation: fd-spin 0.85s linear infinite;
+  animation: fd-spin 0.8s linear infinite;
 }
 
-/* ---------- Live Status Dots ---------- */
+/* ---------- Live Status Dots (Opacity pulse only — no idle bounce/scale) ---------- */
 .fd-live-dot,
 .qi-dot {
   width: 6px;
@@ -79,11 +55,13 @@
 .qi-dot.tone-warn { background: var(--warn); }
 .fd-live-dot.tone-danger,
 .qi-dot.tone-danger { background: var(--danger); }
+.fd-live-dot.tone-info,
+.qi-dot.tone-info { background: var(--signal-info); }
 .fd-live-dot.tone-neutral,
 .qi-dot.tone-neutral { background: var(--ink-3); opacity: 0.55; }
 .fd-live-dot.is-pulse,
 .qi-dot.is-pulse {
-  animation: fd-pulse 1.5s var(--ease-in-out) infinite;
+  animation: fd-pulse 1.6s var(--ease-in-out) infinite;
 }
 
 /* ---------- Shared Vendor Icon & Agent Badges ---------- */
@@ -129,7 +107,7 @@
   box-shadow: var(--shadow-pop);
   max-width: 280px;
   transform-origin: var(--radix-tooltip-content-transform-origin);
-  animation: qi-pop-in 120ms var(--ease-out);
+  animation: qi-pop-in var(--dur-press) var(--ease-out);
   pointer-events: none;
 }
 
@@ -145,7 +123,7 @@
   animation: qi-pop-in var(--dur-fast) var(--ease-out);
 }
 
-/* ---------- Reusable Grouped List Primitive (.qi-group) ---------- */
+/* ---------- Grouped Hairline List Primitive ---------- */
 .qi-group {
   display: flex;
   flex-direction: column;
@@ -159,7 +137,7 @@
   border-top: 1px solid var(--line-1);
 }
 
-/* ---------- Unified Chrome Topbar / Tab Strip Primitives (.qi-*) ---------- */
+/* ---------- Unified Chrome Topbar / Tab Strip Primitives ---------- */
 .qi-topbar {
   height: var(--bar-h);
   padding: 0 10px;
@@ -190,5 +168,13 @@
 }
 
 .qi-btn-press:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-spin,
+  .fd-live-dot.is-pulse,
+  .qi-dot.is-pulse {
+    animation: none;
+  }
 }

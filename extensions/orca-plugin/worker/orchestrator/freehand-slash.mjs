@@ -41,6 +41,12 @@ import {
   parseSkillFrontmatter,
   readSkillContent
 } from '../knowledge/index.mjs'
+import {
+  VALID_PONYTAIL_LEVELS,
+  loadRoutingPolicy,
+  sanitizePolicyPonytailLevel,
+  saveRoutingPolicy
+} from './roster-quota.mjs'
 
 const PURE_POSIX_PATH_RE = /^\/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+$/
 const SAFE_LOCAL_CMD_RE = /^\/([a-zA-Z0-9][a-zA-Z0-9._:-]{0,63})$/
@@ -79,6 +85,28 @@ export const FREEHAND_ORCHESTRATE_COMMANDS = Object.freeze({
     desc: '双厂独立只读审计：并发派发两个不同厂商 Worker 交叉核查风险',
     keywords: 'audit 审计 复核 交叉 审查 只读',
     recommendedRole: 'review',
+    recommendedExecMode: 'plan'
+  }),
+  '/grill': Object.freeze({
+    cmd: '/grill',
+    category: 'freehand',
+    modeLabel: '访谈对齐',
+    composable: true,
+    control: false,
+    desc: '需求访谈模式：在派发改码前先提出 2–4 个关键边界问题与推荐默认值（Matt Pocock + Superpowers）',
+    keywords: 'grill 访谈 提问 需求 澄清 边界 验收 interview brainstorm',
+    recommendedRole: 'architect',
+    recommendedExecMode: 'plan'
+  }),
+  '/ponytail': Object.freeze({
+    cmd: '/ponytail',
+    category: 'freehand',
+    modeLabel: '极简档位',
+    composable: false,
+    control: false,
+    desc: '切换极简工程纪律档位：/ponytail [lite|full|ultra]（不传参数查看当前档位）',
+    keywords: 'ponytail 极简 minimal yagni 档位 lite full ultra',
+    recommendedRole: 'research',
     recommendedExecMode: 'plan'
   }),
   '/probe': Object.freeze({
@@ -424,18 +452,73 @@ function resolveLocalSkillOrTemplate(cmdToken, argsText, { cwd = '', homeDir = o
 }
 
 /**
+ * Inspect or persist `/ponytail [lite|full|ultra]` cleanly.
+ * When `policyPath` is omitted, stays 100% pure (never mutates user policy on disk).
+ */
+export function applyPonytailSlashCommand(rawArgs = '', { policyPath = null } = {}) {
+  const token = String(rawArgs || '').trim().split(/\s+/, 1)[0]?.toLowerCase() || ''
+  const currentLevel = policyPath
+    ? sanitizePolicyPonytailLevel(loadRoutingPolicy(policyPath)?.ponytailLevel, 'full')
+    : 'full'
+
+  if (!token) {
+    return {
+      ok: true,
+      ponytailLevel: currentLevel,
+      previousPonytailLevel: currentLevel,
+      requestedPonytailLevel: null,
+      persisted: false,
+      confirmationText: policyPath
+        ? `当前极简档位 ponytailLevel=${currentLevel}（可用 /ponytail lite|full|ultra 切换）。`
+        : `当前默认极简档位 ponytailLevel=${currentLevel}（可用 /ponytail lite|full|ultra 切换）。`
+    }
+  }
+
+  if (!VALID_PONYTAIL_LEVELS.includes(token)) {
+    return {
+      ok: false,
+      error: `无效的 /ponytail 档位：“${token}”。请使用 lite、full 或 ultra。`
+    }
+  }
+
+  if (!policyPath) {
+    return {
+      ok: true,
+      ponytailLevel: token,
+      previousPonytailLevel: null,
+      requestedPonytailLevel: token,
+      persisted: false,
+      confirmationText: `已解析 /ponytail ${token} 切换请求（待控制层持久化至 routing-policy.json）。`
+    }
+  }
+
+  const saved = saveRoutingPolicy({ ponytailLevel: token }, policyPath)
+  const effective = sanitizePolicyPonytailLevel(saved?.ponytailLevel, token)
+  return {
+    ok: true,
+    ponytailLevel: effective,
+    previousPonytailLevel: currentLevel,
+    requestedPonytailLevel: token,
+    persisted: true,
+    confirmationText: `已将极简档位 ponytailLevel 从 ${currentLevel} 切换并持久化为 ${effective}。`
+  }
+}
+
+/**
  * Pure-Dispatcher Freehand Slash Preflight:
  * - Normal text, POSIX paths (`/tmp/a/b.log`), and unknown `/cmd` tokens return `{ active: false }`.
  * - Shell-injected slash tokens (`/review;rm -rf /`, `/goal /review;id`) fail closed (`active: true, ok: false`).
- * - Only `/stop` yields `controlAction: 'stop'` (pure cancellation signal). All task commands compile
- *   into pure-dispatcher directives for Freehand Brain → `sa-worker` / `sa-skill-hub`.
+ * - Only `/stop` yields `controlAction: 'stop'` (pure cancellation signal), and `/ponytail` yields
+ *   `controlAction: 'ponytail'` (persists only when caller supplies `policyPath`). All task commands
+ *   compile into pure-dispatcher directives for Freehand Brain → `sa-worker` / `sa-skill-hub`.
  */
 export function resolveFreehandSlashPreflight({
   text = '',
   roster = [],
   cwd = '',
   homeDir = os.homedir(),
-  hubDir = DEFAULT_SKILL_HUB_DIR
+  hubDir = DEFAULT_SKILL_HUB_DIR,
+  policyPath = null
 } = {}) {
   const raw = String(text || '').trim()
   if (!raw.startsWith('/')) return { active: false }
@@ -450,6 +533,8 @@ export function resolveFreehandSlashPreflight({
     goal: false,
     swarm: false,
     audit: false,
+    grill: false,
+    ponytail: false,
     probe: false,
     skill: false,
     skillCreate: false,
@@ -493,6 +578,8 @@ export function resolveFreehandSlashPreflight({
       if (cmd === '/goal') modifiers.goal = true
       if (cmd === '/swarm') modifiers.swarm = true
       if (cmd === '/audit') modifiers.audit = true
+      if (cmd === '/grill') modifiers.grill = true
+      if (cmd === '/ponytail') modifiers.ponytail = true
       if (cmd === '/probe') modifiers.probe = true
       if (cmd === '/skill') modifiers.skill = true
       if (cmd === '/skill-create') modifiers.skillCreate = true
@@ -529,7 +616,20 @@ export function resolveFreehandSlashPreflight({
 
   const cleanArgs = String(remainder || '').trim()
   const primaryCmd = primaryCanonical || localTemplate?.cmd || chainTokens[0]
-  const controlAction = chainTokens.length === 1 && primaryCmd === '/stop' ? 'stop' : null
+  const controlAction =
+    chainTokens.length === 1 && primaryCmd === '/stop'
+      ? 'stop'
+      : chainTokens.length === 1 && primaryCmd === '/ponytail'
+        ? 'ponytail'
+        : null
+
+  let ponytailOutcome = null
+  if (controlAction === 'ponytail') {
+    ponytailOutcome = applyPonytailSlashCommand(cleanArgs, { policyPath })
+    if (!ponytailOutcome.ok) {
+      return { active: true, ok: false, error: ponytailOutcome.error }
+    }
+  }
 
   let agentId = 'auto'
   let vendor = ''
@@ -561,6 +661,9 @@ export function resolveFreehandSlashPreflight({
     mode = dispatch?.mode || 'prompt_emulated'
     cliArgs = Array.isArray(dispatch?.cliArgs) ? dispatch.cliArgs : []
     promptDirective = dispatch?.promptDirective || null
+  } else if (modifiers.grill) {
+    role = 'architect'
+    execMode = 'plan'
   } else if (modifiers.audit) {
     role = 'review'
     execMode = 'plan'
@@ -590,6 +693,16 @@ export function resolveFreehandSlashPreflight({
   if (modifiers.swarm) {
     directiveLines.push(
       '[FREEHAND_SWARM] Parallel `/swarm` mode: split independent streams and emit multiple `{"action":"bash",...}` lines with distinct `--output-file "$SA_SCRATCH_DIR/<stream>.md"` names (parallel repo builds auto-isolate into temp git worktrees), then run cross-vendor review.'
+    )
+  }
+  if (modifiers.grill) {
+    directiveLines.push(
+      '[FREEHAND_GRILL] Matt Pocock + Superpowers `/grill` interview mode: BEFORE dispatching any mutating `build` worker, ask 2–4 crisp design/boundary questions with recommended defaults and candidate acceptance oracles (read-only exploration via `--role architect --mode plan` is allowed). Wait for the user’s answers unless they explicitly approve the defaults.'
+    )
+  }
+  if (controlAction === 'ponytail' && ponytailOutcome) {
+    directiveLines.push(
+      `[FREEHAND_PONYTAIL level=${ponytailOutcome.ponytailLevel} persisted=${ponytailOutcome.persisted}] ${ponytailOutcome.confirmationText}`
     )
   }
   if (modifiers.audit) {
@@ -647,6 +760,16 @@ export function resolveFreehandSlashPreflight({
     commands: chainTokens,
     args: cleanArgs,
     controlAction,
+    ...(modifiers.grill ? { grillGoal: cleanArgs } : {}),
+    ...(controlAction === 'ponytail' && ponytailOutcome
+      ? {
+          ponytailLevel: ponytailOutcome.ponytailLevel,
+          previousPonytailLevel: ponytailOutcome.previousPonytailLevel,
+          requestedPonytailLevel: ponytailOutcome.requestedPonytailLevel,
+          persisted: ponytailOutcome.persisted,
+          confirmationText: ponytailOutcome.confirmationText
+        }
+      : {}),
     modifiers: {
       ...modifiers,
       skillQuery: modifiers.skill ? cleanArgs : null
@@ -669,6 +792,8 @@ export function resolveFreehandSlashPreflight({
         goal: modifiers.goal,
         swarm: modifiers.swarm,
         audit: modifiers.audit,
+        grill: modifiers.grill,
+        ponytail: modifiers.ponytail,
         probe: modifiers.probe,
         skill: modifiers.skill,
         skillCreate: modifiers.skillCreate,

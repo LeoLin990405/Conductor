@@ -116,6 +116,9 @@ export function MessageBubble({
   const isBusy = ['thinking', 'delegating', 'synthesizing'].includes(String(msg.status || ''))
   const live = isBusy ? liveStreams[msg.id] : undefined
   const delegations = msg.delegations || []
+  const reusedCount = delegations.filter((d) => d.reused || /已复用/.test(String(d.livenessLabel || ''))).length
+  const bgTailCount = delegations.filter((d) => d.movedToBackground || /慢尾|转后台/.test(String(d.livenessLabel || ''))).length
+  const reconciledCount = delegations.filter((d) => d.reconciledFromOrca || /回捞/.test(String(d.livenessLabel || ''))).length
 
   return (
     <article data-msg-id={msg.id} className="fd-msg fd-msg--assistant">
@@ -189,6 +192,21 @@ export function MessageBubble({
                     : '依据告警'}
               </span>
             )}
+          {reusedCount > 0 && (
+            <span className="fd-status-pill tone-ok" title="复用已有完成产物，未重复启动 Worker">
+              已复用已有产物{reusedCount > 1 ? ` ${reusedCount}` : ''}
+            </span>
+          )}
+          {bgTailCount > 0 && (
+            <span className="fd-status-pill tone-warn" title="慢尾任务已转入后台继续推进">
+              慢尾转后台{bgTailCount > 1 ? ` ${bgTailCount}` : ''}
+            </span>
+          )}
+          {reconciledCount > 0 && (
+            <span className="fd-status-pill tone-info" title="已从 Orca 会话回捞状态与结果">
+              已从 Orca 回捞{reconciledCount > 1 ? ` ${reconciledCount}` : ''}
+            </span>
+          )}
           {msg.status === 'error' && <span className="fd-status-pill tone-danger">执行中断</span>}
           {msg.status === 'cancelled' && <span className="fd-status-pill tone-neutral">已停止</span>}
         </div>

@@ -17,18 +17,18 @@ export function SuperAgentLogo({ size = 16, className = '' }: { size?: number; c
     >
       <defs>
         <linearGradient id={arcId} x1="20" y1="236" x2="236" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#4F46E5" />
-          <stop offset="52%" stopColor="#2563EB" />
-          <stop offset="100%" stopColor="#0EA5E9" />
+          <stop offset="0%" stopColor="#0891B2" />
+          <stop offset="52%" stopColor="#0B5FFF" />
+          <stop offset="100%" stopColor="#38BDF8" />
         </linearGradient>
         <linearGradient id={coreId} x1="68" y1="68" x2="188" y2="188" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#38BDF8" />
-          <stop offset="48%" stopColor="#2563EB" />
-          <stop offset="100%" stopColor="#4338CA" />
+          <stop offset="50%" stopColor="#0B5FFF" />
+          <stop offset="100%" stopColor="#0E7490" />
         </linearGradient>
         <linearGradient id={dotId} x1="184" y1="30" x2="236" y2="82" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#38BDF8" />
-          <stop offset="100%" stopColor="#2563EB" />
+          <stop offset="0%" stopColor="#4C8DFF" />
+          <stop offset="100%" stopColor="#0891B2" />
         </linearGradient>
       </defs>
       <path d="M 224 156 A 102 102 0 1 1 156 32" stroke={`url(#${arcId})`} strokeWidth="28" strokeLinecap="round" />

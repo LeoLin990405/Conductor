@@ -21,6 +21,7 @@ import {
   scanSkillContent
 } from './security-guard.mjs'
 import { DEFAULT_SKILL_HUB_DIR, loadSkillHubRegistry, readSkillContent } from './skill-hub.mjs'
+import { writeJsonAtomicPrivate } from './skill-hub-materializer.mjs'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Delayed Memory Read Gate Policy (Sigma-inspired, fused in v10.6)
@@ -240,13 +241,141 @@ const VALID_GUARD_MODES = new Set(['off', 'shadow', 'enforce'])
 const MAX_ADDENDUM_CHARS = 1500
 const MAX_PINNED_SKILLS = 8
 const MAX_PINNED_SKILL_PREVIEW_CHARS = 1600
+const INSTINCT_SECRET_RE =
+  /(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/
 
-function writeJsonAtomicPrivate(filePath, obj) {
-  const dir = path.dirname(filePath)
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-  fs.renameSync(tmp, filePath)
+function normalizeInstinctRuleKey(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/^[-*•]\s+/, '')
+    .replace(/[`"'.,;:!?。，；：！？]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function containsInstinctSecret(text) {
+  const s = String(text || '')
+  if (!s) return false
+  if (INSTINCT_SECRET_RE.test(s)) return true
+  const scan = scanSkillContent(s, { skillName: 'instinct-candidate', sourcePath: '' })
+  return scan?.findings?.some((f) => /secret|key|token|credential|private/i.test(String(f?.ruleId || f?.category || f?.message || ''))) || false
+}
+
+/**
+ * ECC Instinct Auto-Promotion (pure, non-mutating):
+ * Aggregates repeated high-confidence user corrections/observations and promotes qualifying rules
+ * (`count >= minCount && confidence >= minConfidence`) into a deduplicated, secret-free, bounded
+ * `systemPromptAddendum` draft.
+ */
+export function promoteHighConfidenceInstincts({
+  observations = [],
+  profile = null,
+  minCount = 3,
+  minConfidence = 0.8,
+  maxRules = 12
+} = {}) {
+  const safeMinCount = Math.max(1, Math.round(Number(minCount) || 3))
+  const safeMinConf = Math.max(0, Math.min(1, Number.isFinite(Number(minConfidence)) ? Number(minConfidence) : 0.8))
+  const safeMaxRules = Math.max(1, Math.min(24, Math.round(Number(maxRules) || 12)))
+
+  const baseAddendum = typeof profile?.systemPromptAddendum === 'string' ? profile.systemPromptAddendum.trim() : ''
+  const existingKeys = new Set(
+    baseAddendum
+      .split(/\r?\n/)
+      .map(normalizeInstinctRuleKey)
+      .filter(Boolean)
+  )
+
+  const groups = new Map()
+  const skipped = []
+  for (const obs of Array.isArray(observations) ? observations : []) {
+    const rawRule = String(obs?.rule || obs?.lesson || obs?.correction || obs?.text || obs?.cue || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180)
+    const count = Math.max(1, Math.round(Number(obs?.count ?? obs?.occurrences ?? 1) || 1))
+    const confRaw = Number(obs?.confidence ?? obs?.score ?? 0)
+    const confidence = Number.isFinite(confRaw) ? Math.max(0, Math.min(1, confRaw)) : 0
+    if (!rawRule) {
+      skipped.push({ rule: '', reason: 'empty', count, confidence })
+      continue
+    }
+    const key = normalizeInstinctRuleKey(rawRule)
+    if (!key) {
+      skipped.push({ rule: rawRule, reason: 'empty', count, confidence })
+      continue
+    }
+    if (containsInstinctSecret(rawRule)) {
+      skipped.push({ rule: '[REDACTED_SECRET_CANDIDATE]', reason: 'secret_detected', count, confidence })
+      continue
+    }
+    const prev = groups.get(key)
+    if (!prev) {
+      groups.set(key, {
+        key,
+        rule: rawRule,
+        count,
+        weightedConfSum: confidence * count,
+        evidence: String(obs?.evidence || '').trim().slice(0, 160)
+      })
+    } else {
+      prev.count += count
+      prev.weightedConfSum += confidence * count
+      if (!prev.evidence && obs?.evidence) {
+        prev.evidence = String(obs.evidence).trim().slice(0, 160)
+      }
+    }
+  }
+
+  const candidates = Array.from(groups.values())
+    .map((g) => ({
+      key: g.key,
+      rule: g.rule,
+      count: g.count,
+      confidence: Number((g.weightedConfSum / g.count).toFixed(4)),
+      evidence: g.evidence
+    }))
+    .sort((a, b) => b.confidence - a.confidence || b.count - a.count)
+
+  const promoted = []
+  let nextAddendum = baseAddendum
+  for (const item of candidates) {
+    if (existingKeys.has(item.key)) {
+      skipped.push({ rule: item.rule, reason: 'duplicate', count: item.count, confidence: item.confidence })
+      continue
+    }
+    if (item.count < safeMinCount || item.confidence < safeMinConf) {
+      skipped.push({ rule: item.rule, reason: 'below_threshold', count: item.count, confidence: item.confidence })
+      continue
+    }
+    if (promoted.length >= safeMaxRules) {
+      skipped.push({ rule: item.rule, reason: 'addendum_budget', count: item.count, confidence: item.confidence })
+      continue
+    }
+    const bullet = `- ${item.rule}`
+    const candidateAddendum = nextAddendum ? `${nextAddendum}\n${bullet}` : bullet
+    if (candidateAddendum.length > MAX_ADDENDUM_CHARS) {
+      skipped.push({ rule: item.rule, reason: 'addendum_budget', count: item.count, confidence: item.confidence })
+      continue
+    }
+    nextAddendum = candidateAddendum
+    existingKeys.add(item.key)
+    promoted.push(item)
+  }
+
+  const nextProfile = profile && typeof profile === 'object'
+    ? { ...profile, ...(nextAddendum ? { systemPromptAddendum: nextAddendum } : {}) }
+    : nextAddendum
+      ? { systemPromptAddendum: nextAddendum }
+      : null
+
+  return {
+    ok: true,
+    promoted,
+    skipped,
+    nextSystemPromptAddendum: nextAddendum,
+    nextProfile
+  }
 }
 
 export function normalizeDomainKey(raw) {

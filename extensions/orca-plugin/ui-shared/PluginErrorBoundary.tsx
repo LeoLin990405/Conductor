@@ -28,8 +28,8 @@ export function PluginErrorFallback({
         alignItems: 'center',
         justifyContent: 'center',
         padding: compact ? '16px' : '24px',
-        background: 'var(--bg-canvas, var(--bg, #FAF9F5))',
-        color: 'var(--text-primary, var(--text, #141413))',
+        background: 'var(--bg-canvas, var(--bg, #F4F6F9))',
+        color: 'var(--text-primary, var(--text, #0F172A))',
         fontFamily: 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)'
       }}
     >
@@ -39,9 +39,9 @@ export function PluginErrorFallback({
           width: '100%',
           padding: compact ? '16px 18px' : '20px 22px',
           borderRadius: '12px',
-          border: '1px solid var(--border, rgba(31, 30, 29, 0.12))',
+          border: '1px solid var(--border, rgba(15, 23, 42, 0.08))',
           background: 'var(--bg-surface, var(--surface, #FFFFFF))',
-          boxShadow: 'var(--shadow-md, 0 4px 18px rgba(20, 20, 19, 0.06))'
+          boxShadow: 'var(--shadow-md, 0 4px 18px rgba(15, 23, 42, 0.08))'
         }}
       >
         <div style={{ fontSize: compact ? '13.5px' : '15px', fontWeight: 600, marginBottom: '8px' }}>{title}</div>
@@ -49,7 +49,7 @@ export function PluginErrorFallback({
           style={{
             fontSize: '12.5px',
             lineHeight: 1.5,
-            color: 'var(--text-secondary, var(--text-muted, #5E5D59))',
+            color: 'var(--text-secondary, var(--text-muted, #475569))',
             marginBottom: '14px',
             wordBreak: 'break-word'
           }}
@@ -63,7 +63,7 @@ export function PluginErrorFallback({
             style={{
               padding: '6px 12px',
               borderRadius: '7px',
-              border: '1px solid var(--border-strong, var(--border, rgba(31, 30, 29, 0.16)))',
+              border: '1px solid var(--border-strong, var(--border, rgba(15, 23, 42, 0.15)))',
               background: 'transparent',
               color: 'inherit',
               fontSize: '12.5px',
@@ -80,7 +80,7 @@ export function PluginErrorFallback({
                 padding: '6px 12px',
                 borderRadius: '7px',
                 border: 'none',
-                background: 'var(--accent-solid, var(--accent, #D97757))',
+                background: 'var(--accent-solid, var(--accent, #0B5FFF))',
                 color: '#FFFFFF',
                 fontSize: '12.5px',
                 fontWeight: 500,

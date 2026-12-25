@@ -763,10 +763,10 @@ test('v9.6 E2E [3/3]: All 4 plugins dark mode guards, zero transition: all, and 
       /:root:not\(\[data-theme="light"\]\):not\(\.light\)/,
       `${relPath} must guard @media (prefers-color-scheme: dark) with :root:not([data-theme="light"]):not(.light)`
     )
-    // Ensure warm Claude.app alabaster/charcoal/terracotta tokens are present
-    assert.match(css, /--bg-canvas:\s*#FAF9F5/i, `${relPath} light --bg-canvas must use Claude warm alabaster #FAF9F5`)
-    assert.match(css, /--bg-canvas:\s*#262624/i, `${relPath} dark --bg-canvas must use Claude warm charcoal #262624`)
-    assert.match(css, /--accent-solid:\s*#D97757/i, `${relPath} --accent-solid must use Claude terracotta #D97757`)
+    // Ensure Precision Instrument Studio light/dark/accent tokens are present
+    assert.match(css, /--bg-canvas:\s*#F4F6F9/i, `${relPath} light --bg-canvas must use cool mineral paper #F4F6F9`)
+    assert.match(css, /--bg-canvas:\s*#0E1217/i, `${relPath} dark --bg-canvas must use carbon-slate #0E1217`)
+    assert.match(css, /--accent-solid:\s*#0B5FFF/i, `${relPath} --accent-solid must use Signal Cobalt #0B5FFF`)
   }
 
   // 2. Verify standalone .memhub editor stylesheet has BOTH dark-mode selector & light-guard + warm tokens

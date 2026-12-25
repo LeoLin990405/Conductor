@@ -30,6 +30,7 @@ import {
 } from '../runtime/index.mjs'
 import { buildAsyncDispatchFeedback, spawnAsyncBatchWithOptionalBarrier } from './batch-wakeup-barrier.mjs'
 import { evaluateChunkBudget, formatChunkBudgetRejectionMessage } from './chunk-budget-gate.mjs'
+import { buildRolePlaybookBlock } from './engineering-playbooks.mjs'
 import {
   acquireFileLeases,
   loadCraqContextStore,
@@ -323,8 +324,7 @@ export function createTurnStepDispatcher({
     prefixTracker,
     updateMeter
   }) {
-    // Unified Single-Authority Routing & Confidence-Gated Dispatch (v5.6.0 + v9.9 Domain Harness Fusion):
-    // Merges per-domain Harness Profile overrides (`guardOverrides` + `roleOverrides`) across FuguNano + Gates 0 & 1.
+    // Unified Single-Authority Routing & Confidence-Gated Dispatch (v5.6.0 + v9.9 Domain Harness).
     const livePolicy = resolvePolicyForWorktree((superAgent?.getSnapshot?.() || saSnap).policy || {}, worktreeInfo)
     const confirmMode = livePolicy.confirmBeforeDispatch || 'off'
     const learningMode = livePolicy.learningMode || 'prefill'
@@ -334,9 +334,7 @@ export function createTurnStepDispatcher({
     const expEntries = loadRoutingExperience({ ledgerPath: experiencePath })
     const threadRecentVendors = collectRecentThreadVendors(thread)
 
-    // Pre-compute features + Decision Model + Single-Authority resolution sequentially with
-    // intra-batch multi-vendor spread (v10.0). Skip on post-confirm resume so approved
-    // `_resolvedAgent`/`_resolvedModel` are never overwritten by a redundant second pass.
+    // Pre-compute features + Decision Model + Single-Authority resolution (skip on post-confirm resume).
     const evalResults = skipConfirmThisStep
       ? bashActions.map(() => ({}))
       : await evaluateBatchDispatchActions({
@@ -364,7 +362,7 @@ export function createTurnStepDispatcher({
           fetchImpl
         })
 
-    // Gate 0: Context & 3-Layer OKF Knowledge Readiness (v8.7 — ByteDance Step 02 + REDtech 4-state)
+    // Gate 0: Context & 3-Layer OKF Knowledge Readiness (v8.7)
     const harnessCfg = sanitizeDecisionHarnessConfig(livePolicy?.decisionHarness)
     if (!skipConfirmThisStep && harnessCfg.contextReadiness !== 'off' && worktreeInfo.path && bashActions.length > 0) {
       try {
@@ -418,9 +416,7 @@ export function createTurnStepDispatcher({
       }
     }
 
-    // Gate 1: SystemOne Pre-Dispatch AutoMode Guard (v8.2 + v12.4.1 chronological constraint anchoring)
-    // Preserves all non-followup historical constraints (including short boundaries like "只读，不要改代码"
-    // and later reversals). ENFORCE is fail-closed; SHADOW is telemetry-only.
+    // Gate 1: SystemOne Pre-Dispatch AutoMode Guard (ENFORCE fail-closed; SHADOW telemetry-only).
     const effectiveUserConstraint = !skipConfirmThisStep
       ? resolveGuardUserConstraint(thread, userText)
       : String(userText || '').trim()
@@ -487,12 +483,8 @@ export function createTurnStepDispatcher({
     const destructiveReason = hasDestructiveAction
       ? `检测到高危命令片段（${destructiveSnippets[0]}），需人工二次确认`
       : ''
-    // v11.1 Autonomous Experience-Driven Pairing:
-    // Default `confirmBeforeDispatch: 'off'` (经验自动) dispatches directly by pair experience
-    // without popping pairing confirmations, while STILL gating genuinely destructive commands
-    // and enforce-mode guard blocks. Explicit `smart` / `writes` / `always` modes honor their
+    // v11.1 default confirmBeforeDispatch='off' auto-dispatches; still gates destructive/enforce blocks.
     const hasIneligibleModelBlock = evalResults.some((ev) => ev?.unified?.blockedReason === 'catalog_model_ineligible')
-    // contract unless entry autopilot (`autopilotConfirmedAt`) was confirmed.
     const autopilotBypassConfirm = Boolean(thread.autopilotConfirmedAt) && !guardForcedConfirm && !hasDestructiveAction && !hasIneligibleModelBlock
     const mustConfirm = guardForcedConfirm || hasDestructiveAction || hasIneligibleModelBlock
 
@@ -569,10 +561,7 @@ export function createTurnStepDispatcher({
       }
     }
 
-    // Direct / Smart Auto-Pass Execution (Single-Authority Enforcement):
-    // - shadow mode: keep baseline unrewritten and log `shadowPick`
-    // - prefill / auto_trusted: materialize the unified decision directly into `sa-worker`
-    //   so `bin/sa-worker` never contradicts what Decision Model / FuguNano selected!
+    // Single-Authority enforcement: shadow keeps baseline unrewritten; prefill/auto_trusted materialize decision.
     if (!skipConfirmThisStep) {
       applySingleAuthorityBatchRewrites({
         bashActions,
@@ -627,12 +616,7 @@ export function createTurnStepDispatcher({
     assistantMsg.status = 'delegating'
     persistAndNotify()
 
-    // Strategy B (Strong Isolation + Same-Scratch-File Serialization):
-    //   1. Skip cloning temporary git worktrees for scratch-only tasks (explicitly repo read-only).
-    //   2. When >=2 parallel repo-modifying `build` workers target a clean git repo, isolate each
-    //      writer in a temp git worktree so concurrent edits & unit tests never collide.
-    //   3. When >=2 concurrent workers target the exact same `$SA_SCRATCH_DIR/<file>`, serialize
-    //      ONLY the colliding writers sequentially while disjoint tasks keep running in parallel.
+    // Strategy B: isolate parallel repo-modifying build workers in temp git worktrees; serialize same scratch file.
     const batchPlan = analyzeParallelBatchPlan(batchEntries)
     const parallelBuildEntries = batchPlan.repoBuildEntries
     const shouldIsolateBatch =
@@ -766,17 +750,27 @@ export function createTurnStepDispatcher({
             pill.outputFilePath = nonCol.outputFilePath
           }
         }
-        // v15.0.0 3FS Pillar 2 (Chunk Budget Gate) & Pillar 4 (CRAQ File Leases)
+        // v15/v16: Chunk Budget Gate (advisory/enforce), Role Playbook & CRAQ File Leases
         let leaseFiles = []
+        let playbookBlock = ''
         const isMutatingWorker = Boolean(meta.isWorker && stepCmdSpec && (['implement', 'debug', 'worker'].includes(stepRole) || stepCmdSpec.mode === 'build'))
         if (meta.isWorker && stepCmdSpec) {
-          const budgetEval = evaluateChunkBudget({ role: stepRole, mode: stepCmdSpec.mode, label: pill.title, brief: stepCmdSpec.prompt || stepCmdSpec.briefPreview || '', command: act.command, targetFiles: act._structuredSpec?.targetFiles || [] })
+          const targetFiles = act._structuredSpec?.targetFiles || []
+          const briefText = stepCmdSpec.prompt || stepCmdSpec.briefPreview || ''
+          playbookBlock = buildRolePlaybookBlock({ role: stepRole, mode: stepCmdSpec.mode, brief: briefText, label: pill.title, targetFiles, ponytailLevel: livePolicy?.ponytailLevel || 'full', tddStrictForCode: livePolicy?.tddStrictForCode !== false })
+          if (playbookBlock) { act._playbookBlock = playbookBlock; pill.playbookApplied = true; pill.ponytailLevel = livePolicy?.ponytailLevel || 'full' }
+          const budgetEval = evaluateChunkBudget({ role: stepRole, mode: stepCmdSpec.mode, label: pill.title, brief: briefText, command: act.command, targetFiles })
           if (budgetEval.severity !== 'ok') {
             pill.chunkBudgetSeverity = budgetEval.severity
             pill.chunkBudgetAdvisory = formatChunkBudgetRejectionMessage(budgetEval)
-            recordThreadEvent(thread.id, { turnId: assistantMsg.id, worktreePath: worktreeInfo.path, worktreeName: worktreeInfo.displayName, type: 'chunk.budget_advisory', payload: { pillKey: pill.key, role: stepRole, severity: budgetEval.severity, violations: budgetEval.violations, suggestedCount: budgetEval.suggestedChunks.length } })
+            const blocked = livePolicy?.chunkBudgetMode === 'enforce' && budgetEval.severity === 'block'
+            recordThreadEvent(thread.id, { turnId: assistantMsg.id, worktreePath: worktreeInfo.path, worktreeName: worktreeInfo.displayName, type: blocked ? 'chunk.budget_blocked' : 'chunk.budget_advisory', payload: { pillKey: pill.key, role: stepRole, severity: budgetEval.severity, violations: budgetEval.violations, suggestedCount: budgetEval.suggestedChunks.length } })
+            if (blocked) {
+              pill.chunkBudgetBlocked = true; pill.status = 'failed'; pill.exitCode = 2; pill.error = pill.chunkBudgetAdvisory; pill.progressTail = pill.chunkBudgetAdvisory.slice(0, 220); pill.finishedAt = Date.now(); persistAndNotify()
+              return { act, idx, pill, res: { ok: false, exitCode: 2, error: pill.chunkBudgetAdvisory, output: `[CHUNK_BUDGET_BLOCKED]\n${pill.chunkBudgetAdvisory}` } }
+            }
           }
-          leaseFiles = Array.isArray(act._structuredSpec?.targetFiles) && act._structuredSpec.targetFiles.length > 0 ? act._structuredSpec.targetFiles : budgetEval.extractedFiles
+          leaseFiles = Array.isArray(targetFiles) && targetFiles.length > 0 ? targetFiles : budgetEval.extractedFiles
           if (isMutatingWorker && leaseFiles.length > 0 && ws?.scratchDir) {
             try {
               const craq = loadCraqContextStore(ws.scratchDir, { mainHead: beforeHead || '' })
@@ -826,6 +820,7 @@ export function createTurnStepDispatcher({
             rosterFile: ws.rosterFile,
             recalledMemoriesFile: recalledMemoryBlock ? recalledMemFile : '',
             blackboardBriefFile,
+            ...(playbookBlock ? { playbookBlock } : {}),
             parallelL1Count: isParallelBatch ? bashActions.length : 1,
             memfwVaultRoot,
             excludeVendors: stepExcludeVendors,

@@ -235,6 +235,11 @@ export function validateDispatcherCommand(command, { memoryFile = '', scratchDir
   const raw = String(command || '').trim()
   if (!raw) return { ok: false, reason: '命令不能为空' }
 
+  const eccViolation = detectEccGuardrailViolation(raw)
+  if (eccViolation) {
+    return { ok: false, blockedVerb: eccViolation.code, reason: eccViolation.reason }
+  }
+
   const targetsOrchestratorFile = (text) => {
     if (text.includes(ORCH_PATH_MARKER)) return true
     if (/\$SA_(?:MEMORY_FILE|SCRATCH_DIR|ROSTER_JSON)|\$\{SA_(?:MEMORY_FILE|SCRATCH_DIR|ROSTER_JSON)\}/.test(text)) {
@@ -734,6 +739,117 @@ export function isShortControlFollowup(text = '') {
   return SHORT_CONTROL_FOLLOWUP_RE.test(String(text || '').trim())
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// ECC Hard Runtime Guardrails (v16.0.0)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const QUALITY_CONFIG_FILE_RE =
+  /(?:^|\/|\s)(?:\.eslintrc(?:\.[a-z0-9]+)?|eslint\.config\.[cm]?[jt]s|\.prettierrc(?:\.[a-z0-9]+)?|ruff\.toml|biome\.jsonc?|tsconfig(?:\.[a-z0-9_-]+)?\.json)(?=$|[\s"'`;|&>])/i
+const PYPROJECT_FILE_RE = /(?:^|\/|\s)pyproject\.toml(?=$|[\s"'`;|&>])/i
+const PYPROJECT_LINT_WEAKEN_RE =
+  /(?:\b(?:ignore|extend-ignore|per-file-ignores|noqa|disable)\b|select\s*=\s*\[\s*\]|\[tool\.ruff)/i
+const CONFIG_PATH_EXACT_RE =
+  /^(?:\.{0,2}\/)?(?:[A-Za-z0-9_@.-]+\/)*(?:\.eslintrc(?:\.[a-z0-9]+)?|eslint\.config\.[cm]?[jt]s|\.prettierrc(?:\.[a-z0-9]+)?|ruff\.toml|biome\.jsonc?|tsconfig(?:\.[a-z0-9_-]+)?\.json|pyproject\.toml)$/i
+const ECC_SECRET_LITERAL_RES = Object.freeze([
+  /\bsk-[A-Za-z0-9]{20,}\b/,
+  /\bghp_[A-Za-z0-9]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/
+])
+const READONLY_INSPECT_VERB_SET = new Set(['grep', 'rg', 'git', 'cat', 'head', 'tail', 'less', 'sed', 'awk'])
+
+function stripQuotedForEccGuard(cmd) {
+  return String(cmd || '').replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, sq, dq) => {
+    const inner = (sq !== undefined ? sq : dq || '').trim()
+    return CONFIG_PATH_EXACT_RE.test(inner) ? inner : '""'
+  })
+}
+
+function stripShellCommentLines(raw) {
+  return String(raw || '')
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n')
+}
+
+function isMutatingConfigSegment(skelSeg) {
+  const { verb, tokens } = extractSegmentVerb(skelSeg)
+  if (!verb) return false
+  if (verb === 'sed' && tokens.some((t) => /^-[a-zA-Z]*i/.test(t) || t === '--in-place')) return true
+  if (verb === 'perl' && tokens.some((t) => /^-[a-zA-Z]*i/.test(t))) return true
+  if (verb === 'tee' && /[|]|^tee\b/.test(skelSeg)) return true
+  if (/(?:^|\s)(?:1?>|>>)\s*/.test(skelSeg) && /^(?:cat|echo|printf|tee|node|python3?|jq)$/.test(verb)) return true
+  if (verb === 'cat' && /<<-?/.test(skelSeg) && /(?:1?>|>>)/.test(skelSeg)) return true
+  return false
+}
+
+/**
+ * Detect ECC hard runtime guardrail violations:
+ *   1. `git commit/push/merge --no-verify` or `git commit -n` bypass flags (CLI flags only, ignores quotes/comments)
+ *   2. Destructive shell edits to repo quality configs (eslint/prettier/ruff/biome/tsconfig/pyproject lint ignores)
+ *   3. Obvious literal secret credentials echoed/committed in non-readonly commands
+ */
+export function detectEccGuardrailViolation(cmd = '') {
+  const uncommented = stripShellCommentLines(cmd).trim()
+  if (!uncommented) return null
+
+  const skelSegs = splitCommandSegments(stripQuotedForEccGuard(uncommented))
+
+  // 1 & 2: Inspect quote-stripped CLI segments for git bypass flags & destructive config edits
+  for (const { seg: skelSeg } of skelSegs) {
+    const { verb, tokens, idx } = extractSegmentVerb(skelSeg)
+
+    if (verb === 'git') {
+      let gi = idx + 1
+      while (gi < tokens.length && tokens[gi].startsWith('-')) {
+        gi += ['-C', '-c', '--git-dir', '--work-tree'].includes(tokens[gi]) ? 2 : 1
+      }
+      const subcmd = tokens[gi] || ''
+      const args = tokens.slice(gi + 1)
+      if (subcmd === 'commit' || subcmd === 'push' || subcmd === 'merge') {
+        const hasNoVerify = args.includes('--no-verify')
+        const hasCommitShortN = subcmd === 'commit' && args.some((tok) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(tok))
+        if (hasNoVerify || hasCommitShortN) {
+          const flag = hasNoVerify ? '--no-verify' : '-n'
+          return { code: 'git_no_verify_bypass', match: `git ${subcmd} ${flag}`, reason: `ECC guardrail blocked \`git ${subcmd} ${flag}\`: hook bypass flags are prohibited.` }
+        }
+      }
+    }
+    if (isMutatingConfigSegment(skelSeg)) {
+      const targetMatch = skelSeg.match(QUALITY_CONFIG_FILE_RE)
+      if (targetMatch) {
+        return { code: 'quality_config_tamper', match: targetMatch[0].trim(), reason: `ECC guardrail blocked destructive shell edit to quality config \`${targetMatch[0].trim()}\`.` }
+      }
+      if (PYPROJECT_FILE_RE.test(skelSeg) && PYPROJECT_LINT_WEAKEN_RE.test(uncommented)) {
+        return { code: 'quality_config_tamper', match: 'pyproject.toml', reason: 'ECC guardrail blocked shell edit weakening lint configuration in `pyproject.toml`.' }
+      }
+    }
+  }
+
+  // 3: Block obvious secret literals in shell commands (skip pure read-only grep/rg/git diff/cat)
+  const hasSecretLiteral = ECC_SECRET_LITERAL_RES.find((re) => re.test(uncommented))
+  if (hasSecretLiteral) {
+    const allReadOnlyInspect = skelSegs.every(({ seg }) => {
+      const { verb, tokens, idx } = extractSegmentVerb(seg)
+      return (
+        READONLY_INSPECT_VERB_SET.has(verb) &&
+        !(verb === 'git' && (tokens[idx + 1] === 'commit' || tokens[idx + 1] === 'push')) &&
+        !/[>]/.test(seg) &&
+        !(verb === 'sed' && tokens.some((t) => /^-[a-zA-Z]*i/.test(t) || t === '--in-place'))
+      )
+    })
+    if (!allReadOnlyInspect) {
+      const m = uncommented.match(hasSecretLiteral)
+      return {
+        code: 'secret_literal_in_command',
+        match: m[0].slice(0, 12) + '...',
+        reason: 'ECC guardrail blocked obvious secret literal inside shell command.'
+      }
+    }
+  }
+  return null
+}
+
 /**
  * Return the first affirmative destructive command snippet (e.g. `git push --force`, `rm -rf /`),
  * or `null` if none is found. Scans every candidate match in every clause, prevents `git push`
@@ -748,6 +864,16 @@ export function detectDestructiveCommandMatch(cmd = '') {
   for (const part of clauses) {
     const clause = part.replace(/`/g, '').trim()
     if (!clause) continue
+    const mIdx = !/^\s*#/.test(clause) ? clause.search(/\bgit\s+(?:commit|push|merge)\b/i) : -1
+    const eccProbe = mIdx >= 0 ? clause.slice(mIdx) : clause
+    const eccHit = detectEccGuardrailViolation(eccProbe)
+    if (eccHit && eccHit.code !== 'secret_literal_in_command') {
+      const prefixIdx = eccHit.code === 'git_no_verify_bypass' ? mIdx : clause.search(/\b(?:sed|perl|cat|echo|printf|tee)\b/i)
+      const prefix = prefixIdx >= 0 ? clause.slice(0, prefixIdx).replace(/["'“”‘’[\]<>()（）]+\s*$/, '') : ''
+      const flagIdx = eccHit.code === 'git_no_verify_bypass' ? clause.search(/--no-verify\b|\s-[a-zA-Z]*n[a-zA-Z]*(?:\s|$)/) : -1
+      const inlinePrefix = flagIdx > prefixIdx && prefixIdx >= 0 ? clause.slice(prefixIdx, flagIdx).replace(/["'“”‘’[\]<>()（）]+\s*$/, '') : ''
+      if (!DIRECT_NEGATION_PREFIX_RE.test(prefix) && !INLINE_FLAG_NEGATION_RE.test(inlinePrefix)) return eccHit.match
+    }
     const re = new RegExp(DESTRUCTIVE_AUTOPILOT_CMD_RE.source, 'gi')
     let lastNegatedEnd = -1
     let match

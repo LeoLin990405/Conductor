@@ -2,6 +2,31 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [16.0.0] — 2026-12-25
+
+### Added (4-Skill Fusion & Disciplined Engineering — `SPEC-v160-disciplined-fusion-and-ui-redesign.md`)
+- **Role-Bound Engineering Playbooks (`worker/orchestrator/engineering-playbooks.mjs`)**: Single standalone source of truth (195 LOC, zero imports) emitting compact (`<= 120` tokens/role) directives fusing **Matt Pocock** vertical tracer-bullet slicing & `/grill`, **Ponytail** 7-step YAGNI ladder (`lite` | `full` | `ultra`), **Superpowers** TDD iron law (auto-skipped for pure docs/config/style slices via `isCodeLogicSlice`), 4-phase systematic debugging, and **ECC** no-tamper/no-secret rules.
+- **Vertical Slicing & ECC Hard Runtime Guardrails (`chunk-budget-gate.mjs`, `shell-command-guard.mjs`, `verification/contract.mjs`)**:
+  - `chunk-budget-gate.mjs` detects horizontal layer-only DB/API/UI mega-slices (`horizontal_layer_slice`) and suggests vertical tracer-bullet splits.
+  - `shell-command-guard.mjs` (`detectEccGuardrailViolation`) blocks `git commit/push/merge --no-verify` / `git commit -n` bypass flags, destructive weakening of quality configs (`.eslintrc*`, `eslint.config.*`, `.prettierrc*`, `ruff.toml`, `biome.json`, `tsconfig*.json`, `pyproject.toml`), and obvious secret literals (`sk-`, `ghp_`, `AKIA`, private keys) while honoring negated prose and read-only `grep -i` / `rg -i` inspection.
+  - `verification/contract.mjs` (`auditDiffTamperAndScope`) adds L1 detection for quality-config tampering (`TAMPER_DETECTED` / `config_rule_weakened`), diff-added secret literals (`FAIL` / `secret_added_in_diff`), and non-blocking Ponytail over-engineering advisories (`WARN` / `over_engineering_advisory`).
+- **Policy Discipline Knobs, Slash Commands & Instinct Promotion (`roster-quota.mjs`, `freehand-slash.mjs`, `knowledge/harness-profile.mjs`, `eval-datasets/v160-fusion-edd.jsonl`)**:
+  - Added `ponytailLevel` (`lite` | `full` | `ultra`), `tddStrictForCode` (`boolean`), and `chunkBudgetMode` (`advisory` | `enforce`) to routing policy persistence and `supervisor.saveRoleBindings`.
+  - Added `/grill <goal>` (architect/plan interview mode) and `/ponytail [lite|full|ultra]` slash commands.
+  - Added pure `promoteHighConfidenceInstincts` to `knowledge/harness-profile.mjs` for deduplicated, secret-screened ECC Instinct rule promotion.
+  - Added `worker/eval-datasets/v160-fusion-edd.jsonl` (12 bilingual golden EDD samples; offline 100% accuracy / 0% FPR / 0% FNR / 1 inconclusive).
+- **Live 3FS & Discipline Wiring (`turn-step-dispatcher.mjs`, `turn-context-builder.mjs`, `freehand-protocol.mjs`, `rpc-registry.mjs`)**:
+  - Injected `buildRolePlaybookBlock` into worker dispatches and added `chunkBudgetMode: 'enforce'` split-blocking (`chunk.budget_blocked`).
+  - Wired `/grill` interview & auto-grill grounding plus `[Discipline v16: ...]` indicator into `turn-context-builder.mjs`.
+  - Enriched `supervisor.snapshot` and `supervisor.saveRoleBindings` with read-only live `metaBacklog` and `craqContext` loaded from thread `scratch/` alongside normalized v16 policy knobs.
+
+### Changed (Backend Consolidation & Precision Instrument UI Redesign)
+- **Backend Consolidation**: Consolidated duplicate atomic `0600` file-write helpers across `scheduler.mjs`, `github-intake.mjs`, `model-arena-sandbox.mjs` (via hardened `event-log-store.mjs:writeFileAtomicPrivate`), `harness-profile.mjs` (via `skill-hub-materializer.mjs`), and `eval-regression.mjs` (via `fugunano-learner.mjs:writeFileAtomic0600`).
+- **Precision Instrument Studio Design System (`extensions/shared-ui/`, `editor/src/styles/`, `panel/src/styles.css`)**: Replaced warm-cream/terracotta styling with cool mineral paper light / carbon-slate dark tokens, Signal Cobalt/Teal accents, geometric UI sans with `tabular-nums`, and crisp `prefers-reduced-motion`-safe motion; trimmed total CSS from **5,779 → 2,822 LOC (-51.2%)** with `chat.css` `1294 → 399`, `composer.css` `1147 → 335`, and +40 new utility classes.
+- **Modular Frontend Refactor & v15/v16 UX (`editor/src/`, `panel/src/`, `ui-shared/`)**:
+  - Decomposed `ComposerDock.tsx` (`958 → 353`), `MemorySheet.tsx` (`791 → 424`), `MemoryProposalCard.tsx` (`791 → 497`), and `panel/src/App.tsx` (`776 → 261`).
+  - Added live **Goal / Meta Backlog** strip & Ponytail pill in `TopBar.tsx`, `/grill` + `/ponytail` quick chips in `ComposerToolbar.tsx`, **3FS L0/L1/L2 Shared Context Inspector** (`committed`/`dirty`/`superseded` badges + TTL file leases) in `RailBlackboardTab.tsx`, **v16 Discipline Controls** & `SenseNova-Decision-4B @ :8095` readout in `RailOpsTab.tsx` / `RailDisciplineCard.tsx`, and distinct `已复用已有产物` / `慢尾转后台` / `已从 Orca 回捞` lifecycle badges.
+
 ## [15.0.0] — 2026-12-25
 
 ### Added (3FS-Inspired Continuous Orchestrator — `SPEC-v150-3fs-continuous-orchestrator.md`)

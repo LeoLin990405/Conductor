@@ -21,6 +21,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { readThreadEvents } from './chat-store.mjs'
+import { writeFileAtomicPrivate } from './event-log-store.mjs'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Part 1: Cron / Daily / Blurt Auto-Scheduler
@@ -553,12 +554,9 @@ function safeThreadDir(threadId, threadsBaseDir) {
   return path.join(threadsBaseDir, safeId)
 }
 
-function writeJsonAtomicPrivate(filePath, data) {
+function writeSchedulerJson(filePath, data) {
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
-    const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
-    fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-    fs.renameSync(tmp, filePath)
+    writeFileAtomicPrivate(filePath, `${JSON.stringify(data, null, 2)}\n`, { dirMode: 0o700 })
     return true
   } catch {
     return false
@@ -927,7 +925,7 @@ export function recoverOrphanedJobsFromEvents(threads = [], { threadsBaseDir, re
           }
         })
       }
-      writeJsonAtomicPrivate(path.join(safeThreadDir(th.id, threadsBaseDir), 'scheduler-cursor.json'), {
+      writeSchedulerJson(path.join(safeThreadDir(th.id, threadsBaseDir), 'scheduler-cursor.json'), {
         threadId: th.id,
         updatedAt: Date.now(),
         lastSeq: Number(evSnap.total || events.length),
@@ -998,7 +996,7 @@ export function createEventDrivenScheduler({
         })
       }
     }
-    writeJsonAtomicPrivate(path.join(safeThreadDir(threadId, threadsBaseDir), 'scheduler-cursor.json'), {
+    writeSchedulerJson(path.join(safeThreadDir(threadId, threadsBaseDir), 'scheduler-cursor.json'), {
       threadId,
       updatedAt: Date.now(),
       activeJobs: liveIds

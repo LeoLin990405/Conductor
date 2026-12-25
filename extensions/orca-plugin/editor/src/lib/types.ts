@@ -62,6 +62,10 @@ export interface DelegationPill {
   async?: boolean
   isolatedBranch?: string | null
   mergeConflictBranch?: string | null
+  livenessLabel?: string | null
+  reused?: boolean
+  movedToBackground?: boolean
+  reconciledFromOrca?: boolean
 }
 
 export interface AttentionPayload {
@@ -309,6 +313,9 @@ export interface ThreadJob {
   idleMs?: number
   activityState?: string
   livenessLabel?: string | null
+  reused?: boolean
+  movedToBackground?: boolean
+  reconciledFromOrca?: boolean
   procCount?: number
   progressTail?: string
   changedFileCount?: number
@@ -423,6 +430,100 @@ export interface PromptRefineResponse {
   error?: string
 }
 
+export interface MetaBacklogOracle {
+  id: string
+  cmd?: string
+  description?: string
+  status?: 'pending' | 'pass' | 'fail' | string
+  lastCheckedAt?: number | null
+}
+
+export interface MetaBacklogChunk {
+  id: string
+  title?: string
+  role?: string
+  mode?: string
+  brief?: string
+  targetFiles?: string[]
+  dependsOn?: string[]
+  status?: 'pending' | 'leased' | 'verify' | 'committed' | 'done' | 'failed' | 'blocked' | string
+  lease?: { jobId?: string; agentId?: string; leasedAt?: number; expiresAt?: number } | null
+  retries?: number
+  maxRetries?: number
+  commitSha?: string | null
+  outputFile?: string | null
+  lastError?: string | null
+}
+
+export interface MetaBacklogSnapshot {
+  schemaVersion?: number
+  goalId?: string
+  objective?: string
+  status?: 'active' | 'completed' | 'paused' | 'failed' | string
+  metaEpoch?: number
+  mainHead?: string | null
+  createdAt?: number
+  updatedAt?: number
+  iteration?: number
+  maxIterations?: number
+  maxWallClockMs?: number
+  quotaFloorPct?: number
+  oracles?: MetaBacklogOracle[]
+  chunks?: MetaBacklogChunk[]
+}
+
+export interface CraqLease {
+  chunkId?: string
+  jobId?: string
+  agentId?: string
+  acquiredAt?: number
+  expiresAt?: number
+}
+
+export interface CraqFact {
+  id: string
+  chunkId?: string
+  state?: 'dirty' | 'committed' | 'superseded' | string
+  kind?: 'contract' | 'root_cause' | 'commit' | 'constraint' | 'finding' | string
+  module?: string
+  files?: string[]
+  summary?: string
+  commitSha?: string | null
+  proposedBy?: string
+  proposedAt?: number
+  verifiedBy?: string
+  committedAt?: number
+  epoch?: number
+}
+
+export interface CraqContextSnapshot {
+  schemaVersion?: number
+  contextEpoch?: number
+  mainHead?: string | null
+  updatedAt?: number
+  leases?: Record<string, CraqLease>
+  facts?: CraqFact[]
+}
+
+export interface SupervisorPolicy {
+  ponytailLevel?: 'lite' | 'full' | 'ultra'
+  tddStrictForCode?: boolean
+  chunkBudgetMode?: 'advisory' | 'enforce'
+  fastLaneReserve?: number
+  confirmBeforeDispatch?: string
+  maxConsecutiveAutoWakeups?: number
+  quotaHardStopPct?: number
+  decisionBackend?: string
+  decisionEndpoint?: string
+  decisionModel?: string
+  decisionHarness?: Record<string, string>
+  roleBindings?: Record<string, string>
+  roleProfiles?: Record<string, any>
+  autoPaused?: boolean
+  learningMode?: string
+  [key: string]: any
+}
+
 export interface SupervisorSnapshot {
   asyncWorkers?: boolean
   autoContinueOnWakeup?: boolean
@@ -468,7 +569,9 @@ export interface SupervisorSnapshot {
   infraCooldowns?: Record<string, { count: number; remainingSec: number; reason?: string; lastTs?: number }>
   worktrees?: any[]
   projects?: any[]
-  policy?: any
+  policy?: SupervisorPolicy
+  metaBacklog?: MetaBacklogSnapshot | null
+  craqContext?: CraqContextSnapshot | null
   agentModels?: Record<string, Array<string | ModelOption>>
   cliCapabilities?: Record<string, any>
   contextPresets?: Record<string, { id: string; label: string }>

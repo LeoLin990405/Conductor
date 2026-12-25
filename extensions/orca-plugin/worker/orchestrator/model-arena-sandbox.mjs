@@ -33,6 +33,7 @@ import {
   validateArenaModelId,
   validateLocalBridgeUrl
 } from '../decision/index.mjs'
+import { writeFileAtomicPrivate } from './event-log-store.mjs'
 import { ORCA_DEFAULT_PATH } from './roster-quota.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -78,29 +79,7 @@ function assertNotSymlink(targetPath) {
 }
 
 function writeAtomic0600(filePath, content) {
-  assertNotSymlink(filePath)
-  const dir = path.dirname(filePath)
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const dirStat = fs.lstatSync(dir)
-  if (dirStat.isSymbolicLink()) {
-    throw new Error('refusing to write inside symlinked directory')
-  }
-  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
-  try {
-    fs.writeFileSync(tmp, content, { flag: 'wx', mode: 0o600 })
-    if (process.platform !== 'win32') {
-      fs.chmodSync(tmp, 0o600)
-    }
-    assertNotSymlink(filePath)
-    fs.renameSync(tmp, filePath)
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
-    } catch {
-      // ignore cleanup error
-    }
-    throw err
-  }
+  writeFileAtomicPrivate(filePath, content, { dirMode: 0o700, rejectSymlink: true })
 }
 
 function isPidAlive(pid) {

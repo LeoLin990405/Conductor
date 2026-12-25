@@ -22,7 +22,8 @@ import { scoreWithLocalBandit } from './systemone-engine.mjs'
 import {
   DEFAULT_PLAYBOOK_PATH,
   loadRoutingPlaybook,
-  recordRoutingExperience
+  recordRoutingExperience,
+  writeFileAtomic0600
 } from './fugunano-learner.mjs'
 import { runDeterministicTrajectoryChecks } from './det-rules.mjs'
 import { DEFAULT_GOLDEN_DATASET_PATH, loadEvalDataset } from './edd-evaluator.mjs'
@@ -101,11 +102,8 @@ function readJsonlRecords(filePath) {
 }
 
 function writeJsonlAtomic(filePath, records) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.tmp`
   const body = records.map((r) => JSON.stringify(r)).join('\n') + (records.length > 0 ? '\n' : '')
-  fs.writeFileSync(tmp, body, 'utf8')
-  fs.renameSync(tmp, filePath)
+  writeFileAtomic0600(filePath, body)
 }
 
 /**

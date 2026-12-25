@@ -11,6 +11,8 @@
  */
 
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -60,9 +62,59 @@ import {
   resolveVendorSlashDispatch,
   selectBestVendorForSlash
 } from '../runtime/index.mjs'
+import { CRAQ_CONTEXT_FILENAME, loadCraqContextStore } from './craq-context-store.mjs'
 import { withInterruptResolverSource } from './interrupt-advisor.mjs'
+import { loadMetaBacklog } from './meta-backlog-store.mjs'
+import { sanitizeChunkBudgetMode, sanitizePolicyPonytailLevel } from './roster-quota.mjs'
 import { createWarmstartJobController } from './warmstart-runner.mjs'
 import { sanitizeErrorText, syncSkillHubPacks } from './workspace-sync.mjs'
+
+function resolveSnapshotScratchDir(snap, ctx) {
+  const memPath = snap?.activeMemory?.path
+  if (typeof memPath === 'string' && memPath.trim()) {
+    return path.join(path.dirname(memPath.trim()), 'scratch')
+  }
+  const evPath = snap?.activeEventStore?.path
+  if (typeof evPath === 'string' && evPath.trim()) {
+    return path.join(path.dirname(evPath.trim()), 'scratch')
+  }
+  const tid = snap?.activeThread?.id
+  if (!tid) return ''
+  const safeId = String(tid).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+  const baseDir =
+    typeof ctx?.threadsBaseDir === 'string' && ctx.threadsBaseDir.trim()
+      ? ctx.threadsBaseDir.trim()
+      : path.join(os.homedir(), '.conductor', 'threads')
+  return path.join(baseDir, safeId, 'scratch')
+}
+
+function enrichSnapshotWith3fsAndDiscipline(snap, ctx) {
+  if (!snap || typeof snap !== 'object') return snap
+  const rawPolicy = snap.policy && typeof snap.policy === 'object' ? snap.policy : {}
+  const policy = {
+    ...rawPolicy,
+    ponytailLevel: sanitizePolicyPonytailLevel(rawPolicy.ponytailLevel, 'full'),
+    tddStrictForCode: typeof rawPolicy.tddStrictForCode === 'boolean' ? rawPolicy.tddStrictForCode : true,
+    chunkBudgetMode: sanitizeChunkBudgetMode(rawPolicy.chunkBudgetMode, 'advisory')
+  }
+  const scratchDir = resolveSnapshotScratchDir(snap, ctx)
+  let metaBacklog = null
+  let craqContext = null
+  if (scratchDir) {
+    try {
+      metaBacklog = loadMetaBacklog(scratchDir)
+    } catch {
+      metaBacklog = null
+    }
+    try {
+      const craqPath = path.join(scratchDir, CRAQ_CONTEXT_FILENAME)
+      if (fs.existsSync(craqPath)) craqContext = loadCraqContextStore(scratchDir)
+    } catch {
+      craqContext = null
+    }
+  }
+  return { ...snap, policy, metaBacklog, craqContext }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_EDD_DATASET_PATH = path.resolve(__dirname, '..', 'eval-datasets', 'v83-golden-harness.jsonl')
@@ -133,10 +185,11 @@ function registerSupervisorCoreHandlers(ctx) {
         await refreshOrcaContext().catch(() => {})
         await superAgent.refreshEnvironment(true).catch(() => {})
       }
-      return supervisorChat.getSnapshot(input?.threadId || null, {
+      const snap = supervisorChat.getSnapshot(input?.threadId || null, {
         preferredWorkspaceId: input?.workspaceId || state.orcaContext?.focusedWorkspace?.workspaceId || null,
         preferredWorktreePath: input?.worktreePath || state.orcaContext?.focusedWorkspace?.path || null
       })
+      return enrichSnapshotWith3fsAndDiscipline(snap, ctx)
     })
   )
 
@@ -556,6 +609,18 @@ function registerSupervisorCoreHandlers(ctx) {
             ...(input?.maxConsecutiveAutoWakeups !== undefined
               ? { maxConsecutiveAutoWakeups: input.maxConsecutiveAutoWakeups }
               : {}),
+            ...(input?.ponytailLevel !== undefined
+              ? { ponytailLevel: sanitizePolicyPonytailLevel(input.ponytailLevel, 'full') }
+              : {}),
+            ...(typeof input?.tddStrictForCode === 'boolean'
+              ? { tddStrictForCode: input.tddStrictForCode }
+              : {}),
+            ...(input?.chunkBudgetMode !== undefined
+              ? { chunkBudgetMode: sanitizeChunkBudgetMode(input.chunkBudgetMode, 'advisory') }
+              : {}),
+            ...(input?.fastLaneReserve !== undefined && Number.isFinite(Number(input.fastLaneReserve)) && Number(input.fastLaneReserve) >= 0
+              ? { fastLaneReserve: Math.floor(Number(input.fastLaneReserve)) }
+              : {}),
             ...(input?.decisionHarness && typeof input.decisionHarness === 'object'
               ? { decisionHarness: input.decisionHarness }
               : {}),
@@ -564,7 +629,7 @@ function registerSupervisorCoreHandlers(ctx) {
               : {})
           }
       await superAgent.updateRoutingPolicy(patch)
-      const snap = supervisorChat.getSnapshot(input?.threadId || null)
+      const snap = enrichSnapshotWith3fsAndDiscipline(supervisorChat.getSnapshot(input?.threadId || null), ctx)
       safePanelPost('supervisor:update', snap)
       return { ok: true, snapshot: snap }
     })

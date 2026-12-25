@@ -93,6 +93,10 @@ export function sanitizeRoleProfiles(raw) {
 
 const VALID_CONFIRM_MODES = new Set(['off', 'smart', 'writes', 'always'])
 const VALID_LEARNING_MODES = new Set(['shadow', 'prefill', 'auto_trusted'])
+export const VALID_PONYTAIL_LEVELS = Object.freeze(['lite', 'full', 'ultra'])
+export const VALID_CHUNK_BUDGET_MODES = Object.freeze(['advisory', 'enforce'])
+const PONYTAIL_LEVEL_SET = new Set(VALID_PONYTAIL_LEVELS)
+const CHUNK_BUDGET_MODE_SET = new Set(VALID_CHUNK_BUDGET_MODES)
 
 export function sanitizeConfirmBeforeDispatch(raw, fallback = 'writes') {
   const s = String(raw || '').trim().toLowerCase()
@@ -102,6 +106,16 @@ export function sanitizeConfirmBeforeDispatch(raw, fallback = 'writes') {
 export function sanitizeLearningMode(raw, fallback = 'prefill') {
   const s = String(raw || '').trim().toLowerCase()
   return VALID_LEARNING_MODES.has(s) ? s : fallback
+}
+
+export function sanitizePolicyPonytailLevel(raw, fallback = 'full') {
+  const s = String(raw || '').trim().toLowerCase()
+  return PONYTAIL_LEVEL_SET.has(s) ? s : fallback
+}
+
+export function sanitizeChunkBudgetMode(raw, fallback = 'advisory') {
+  const s = String(raw || '').trim().toLowerCase()
+  return CHUNK_BUDGET_MODE_SET.has(s) ? s : fallback
 }
 
 /**
@@ -297,6 +311,9 @@ export const DEFAULT_ROUTING_POLICY = {
   confirmBeforeDispatch: 'off',
   confirmBeforeDispatchExplicit: false,
   learningMode: 'prefill',
+  ponytailLevel: 'full',
+  tddStrictForCode: true,
+  chunkBudgetMode: 'advisory',
   decisionBackend: DEFAULT_DECISION_BACKEND,
   decisionEndpoint: '',
   decisionModel: DEFAULT_DECISION_MODEL,
@@ -363,6 +380,12 @@ export function loadRoutingPolicy(policyPath = ROUTING_POLICY_PATH, { autoMigrat
         confirmBeforeDispatch: shouldMigrateLegacySmart ? 'off' : rawConfirm,
         confirmBeforeDispatchExplicit: shouldMigrateLegacySmart ? false : Boolean(raw?.confirmBeforeDispatchExplicit),
         learningMode: sanitizeLearningMode(raw?.learningMode, DEFAULT_ROUTING_POLICY.learningMode),
+        ponytailLevel: sanitizePolicyPonytailLevel(raw?.ponytailLevel, DEFAULT_ROUTING_POLICY.ponytailLevel),
+        tddStrictForCode:
+          typeof raw?.tddStrictForCode === 'boolean'
+            ? raw.tddStrictForCode
+            : DEFAULT_ROUTING_POLICY.tddStrictForCode,
+        chunkBudgetMode: sanitizeChunkBudgetMode(raw?.chunkBudgetMode, DEFAULT_ROUTING_POLICY.chunkBudgetMode),
         decisionBackend: sanitizeDecisionBackend(raw?.decisionBackend, DEFAULT_ROUTING_POLICY.decisionBackend),
         decisionEndpoint: sanitizeDecisionEndpoint(raw?.decisionEndpoint),
         decisionModel: sanitizeDecisionModel(raw?.decisionModel, DEFAULT_ROUTING_POLICY.decisionModel),
@@ -475,6 +498,18 @@ export function saveRoutingPolicy(patch, policyPath = ROUTING_POLICY_PATH) {
       patch?.learningMode !== undefined
         ? sanitizeLearningMode(patch.learningMode, current.learningMode)
         : current.learningMode,
+    ponytailLevel:
+      patch?.ponytailLevel !== undefined
+        ? sanitizePolicyPonytailLevel(patch.ponytailLevel, current.ponytailLevel)
+        : current.ponytailLevel,
+    tddStrictForCode:
+      typeof patch?.tddStrictForCode === 'boolean'
+        ? patch.tddStrictForCode
+        : current.tddStrictForCode,
+    chunkBudgetMode:
+      patch?.chunkBudgetMode !== undefined
+        ? sanitizeChunkBudgetMode(patch.chunkBudgetMode, current.chunkBudgetMode)
+        : current.chunkBudgetMode,
     decisionBackend:
       patch?.decisionBackend !== undefined
         ? sanitizeDecisionBackend(patch.decisionBackend, current.decisionBackend)

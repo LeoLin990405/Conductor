@@ -49,6 +49,45 @@ const MERGE_PHASE_RE =
   /(?:\bgit\s+(?:merge|push|rebase\s+origin|cherry-pick)\b|\bgh\s+pr\s+merge\b|\b(?:merge\s+(?:to|into)\s+(?:main|master)|merge\s+and\s+push|push\s+to\s+(?:origin|remote|main))\b|合入主干|合并分支|合并并推送|推送远端|直接\s*(?:merge|push))/i
 const FULL_TEST_PROSE_RE =
   /(?:全量测试|全部测试|全套测试|完整测试集|全量回归|\bfull\s+test\s+suite\b|\bentire\s+test\s+suite\b|\brun\s+all\s+tests\b|\ball\s+tests\b|\bnpm\s+(?:run\s+)?test\s+all\b|\bfull\s+regression\b)/i
+const RUNNABLE_CHECK_RE =
+  /(?:\b(?:e2e|end[\s-]*to[\s-]*end|vertical|tracer[\s-]*bullet|smoke\s+test|integration\s+test|node\s+--test|pytest|vitest|jest|cargo\s+test|go\s+test|npm\s+(?:run\s+)?test|curl)\b|端到端|纵向|冒烟测试|集成测试|可运行验证)/i
+const HORIZONTAL_LAYER_PATTERNS = Object.freeze([
+  {
+    layer: 'database/schema',
+    prose:
+      /(?:\b(?:all|entire|every|whole|full|complete)\b.{0,24}\b(?:db|database|schemas?|tables?|migrations?|models?)\b|(?:全部|所有|完整|整套).{0,12}(?:数据库|表结构|迁移|模型))/i,
+    dir: /(?:^|\/)(?:db|database|schema|schemas|migrations?|models?)(?:\/|$)/i
+  },
+  {
+    layer: 'api/routes',
+    prose:
+      /(?:\b(?:all|entire|every|whole|full|complete)\b.{0,24}\b(?:rest\s+)?(?:apis?|routes?|endpoints?|controllers?|handlers?)\b|(?:全部|所有|完整|整套).{0,12}(?:接口|路由|控制器))/i,
+    dir: /(?:^|\/)(?:api|routes?|endpoints?|controllers?)(?:\/|$)/i
+  },
+  {
+    layer: 'ui/screens',
+    prose:
+      /(?:\b(?:all|entire|every|whole|full|complete)\b.{0,24}\b(?:ui|screens?|pages?|views?|components?|frontend)\b|(?:全部|所有|完整|整套).{0,12}(?:页面|界面|组件|前端))/i,
+    dir: /(?:^|\/)(?:ui|screens?|pages?|views?|components?|frontend)(?:\/|$)/i
+  }
+])
+const TEST_FILE_HINT_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|test_[^/]+\.py$/i
+
+function detectHorizontalLayerSlice({ combinedText, files, phaseSet }) {
+  if (!phaseSet.has('implement')) return null
+  if (RUNNABLE_CHECK_RE.test(combinedText)) return null
+  if (files.some((f) => TEST_FILE_HINT_RE.test(f))) return null
+
+  for (const spec of HORIZONTAL_LAYER_PATTERNS) {
+    if (spec.prose.test(combinedText)) return spec.layer
+  }
+  if (files.length >= 3) {
+    for (const spec of HORIZONTAL_LAYER_PATTERNS) {
+      if (files.every((f) => spec.dir.test(f))) return spec.layer
+    }
+  }
+  return null
+}
 
 function normalizeCandidatePath(raw) {
   const cleaned = String(raw || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/').replace(/\/+$/, '')
@@ -265,6 +304,16 @@ export function evaluateChunkBudget({
     }
   }
 
+  // Rule (d): Matt Pocock vertical tracer-bullet slicing — warn on horizontal layer-only mega-slices
+  const horizontalLayer = detectHorizontalLayerSlice({ combinedText, files: extractedFiles, phaseSet })
+  if (horizontalLayer) {
+    violations.push({
+      code: 'horizontal_layer_slice',
+      message: `Horizontal layer-only slice (${horizontalLayer}) has no runnable end-to-end check; slice vertically as tracer bullets.`
+    })
+    escalate('warn')
+  }
+
   let suggestedChunks = []
   if (violations.length > 0) {
     const fileSplitSource = explicitFiles.length > MAX_CHUNK_TARGET_FILES ? explicitFiles : extractedFiles
@@ -279,6 +328,23 @@ export function evaluateChunkBudget({
       suggestedChunks = needsPhaseSplit
         ? [...suggestedChunks.filter((c) => c.phase !== 'implement'), ...shards]
         : shards
+    }
+    if (horizontalLayer && suggestedChunks.length === 0) {
+      const cleanLabel = String(label || 'feature').trim().slice(0, 32)
+      suggestedChunks = [
+        {
+          phase: 'implement',
+          role: cleanRole || 'implement',
+          mode: cleanMode || 'build',
+          titleHint: `Tracer bullet 1 (${cleanLabel}): thinnest DB+API+UI path with one runnable E2E/integration check`
+        },
+        {
+          phase: 'implement',
+          role: cleanRole || 'implement',
+          mode: cleanMode || 'build',
+          titleHint: `Tracer bullet 2 (${cleanLabel}): expand next vertical user flow + targeted regression test`
+        }
+      ]
     }
   }
 

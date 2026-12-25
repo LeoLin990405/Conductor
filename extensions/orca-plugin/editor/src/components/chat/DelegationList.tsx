@@ -16,6 +16,15 @@ function LiveClock({ startedAt, fallbackMs }: { startedAt?: number | null; fallb
   return <span className="mono tnum">{formatElapsed(ms)}</span>
 }
 
+function resolveLifecycleBadge(pill: DelegationPill): { label: string; tone: string } | null {
+  const lbl = String(pill.livenessLabel || '').trim()
+  if (pill.reused || /已复用/.test(lbl)) return { label: '已复用已有产物', tone: 'tone-ok' }
+  if (pill.movedToBackground || /慢尾|转后台/.test(lbl)) return { label: '慢尾转后台', tone: 'tone-warn' }
+  if (pill.reconciledFromOrca || /回捞|reconciled/i.test(lbl)) return { label: '已从 Orca 回捞', tone: 'tone-info' }
+  if (lbl) return { label: lbl, tone: '' }
+  return null
+}
+
 function TaskChip({
   pill,
   patch,
@@ -38,6 +47,7 @@ function TaskChip({
   const isDone = status === 'done'
   const isFailed = status === 'failed'
   const filesCount = pill.changedFileCount || pill.changedFiles?.length || 0
+  const lifecycle = resolveLifecycleBadge(pill)
 
   return (
     <button
@@ -70,6 +80,11 @@ function TaskChip({
           {pill.reviewVerdict && (
             <span className={`fd-verdict-tag is-${pill.reviewVerdict.toLowerCase()}`}>
               {pill.reviewVerdict === 'APPROVE' ? '通过' : pill.reviewVerdict === 'REJECT' ? '驳回' : '建议修改'}
+            </span>
+          )}
+          {lifecycle && (
+            <span className={`fd-chip-meta ${lifecycle.tone}`} title={`调度状态：${lifecycle.label}`}>
+              {lifecycle.label}
             </span>
           )}
           {filesCount > 0 && <span className="fd-chip-meta tnum">{filesCount} 文件</span>}

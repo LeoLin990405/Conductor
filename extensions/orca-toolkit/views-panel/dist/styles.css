@@ -1,57 +1,65 @@
 /* ============================================================================
-   Claude.app Editorial Alignment — Shared Design System Tokens (v9.6)
-   Warm Alabaster & Warm Charcoal · Terracotta Accent · macOS Native Clarity
-   Shared across all 4 Orca Workstation plugins (conductor, workspace-views,
-   agent-toolkit, codexbar-status).
+   Precision Instrument Studio — Shared Design System Tokens (v16.0)
+   Cool Mineral Paper & Deep Carbon-Slate · Signal Cobalt · Emerald/Amber/Crimson
+   Shared across all Orca Workstation plugins.
    ============================================================================ */
 
 :root {
   color-scheme: light;
 
-  /* Warm Alabaster Surfaces */
-  --bg-canvas: #FAF9F5;
+  /* Cool Mineral Paper Surfaces */
+  --bg-canvas: #F4F6F9;
   --bg-surface: #FFFFFF;
-  --bg-recessed: #F0EEE6;
-  --bg-rail: #F5F4EE;
+  --bg-recessed: #EAEEF4;
+  --bg-rail: #EEF1F6;
   --bg-elevated: #FFFFFF;
-  --bg-code: #F5F4EE;
-  --bg-hover: rgba(20, 20, 19, 0.048);
-  --bg-active: rgba(20, 20, 19, 0.085);
+  --bg-code: #F0F3F8;
+  --bg-hover: rgba(15, 23, 42, 0.048);
+  --bg-active: rgba(15, 23, 42, 0.088);
 
-  /* Warm Charcoal Ink */
-  --ink-1: #141413;
-  --ink-2: #5E5D59;
-  --ink-3: #87867F;
+  /* Deep Slate Ink */
+  --ink-1: #0F172A;
+  --ink-2: #475569;
+  --ink-3: #64748B;
 
-  /* 1px Warm Structural Hairlines */
-  --line-1: rgba(31, 30, 29, 0.09);
-  --line-2: rgba(31, 30, 29, 0.16);
-  --line-focus: rgba(217, 119, 87, 0.54);
+  /* 1px Architectural Hairlines */
+  --line-1: rgba(15, 23, 42, 0.08);
+  --line-2: rgba(15, 23, 42, 0.15);
+  --line-focus: rgba(11, 95, 255, 0.56);
 
-  /* Single Signature Brand Accent — Claude Terracotta */
-  --accent: #C6613F;
-  --accent-solid: #D97757;
-  --accent-solid-hover: #C96442;
+  /* Signature Brand Accent — Signal Cobalt */
+  --accent: #0B5FFF;
+  --accent-solid: #0B5FFF;
+  --accent-solid-hover: #084CD1;
   --accent-on: #FFFFFF;
-  --accent-soft: rgba(217, 119, 87, 0.11);
-  --accent-border: rgba(217, 119, 87, 0.28);
-  --accent-ring: rgba(217, 119, 87, 0.16);
+  --accent-soft: rgba(11, 95, 255, 0.09);
+  --accent-border: rgba(11, 95, 255, 0.24);
+  --accent-ring: rgba(11, 95, 255, 0.16);
 
-  /* Harmonized Semantic Status Signals (Strictly for state, never decoration) */
-  --ok: #2B6E47;
-  --ok-soft: rgba(43, 110, 71, 0.09);
-  --ok-border: rgba(43, 110, 71, 0.24);
+  /* Semantic Telemetry Signals (Strictly for state & layer status) */
+  --ok: #0E8A57;
+  --ok-soft: rgba(14, 138, 87, 0.09);
+  --ok-border: rgba(14, 138, 87, 0.24);
 
-  --warn: #A95D14;
-  --warn-soft: rgba(169, 93, 20, 0.10);
-  --warn-border: rgba(169, 93, 20, 0.26);
+  --warn: #B86A08;
+  --warn-soft: rgba(184, 106, 8, 0.09);
+  --warn-border: rgba(184, 106, 8, 0.26);
 
-  --danger: #B9382C;
-  --danger-solid: #B9382C;
-  --danger-solid-hover: #A02E23;
+  --danger: #C9372C;
+  --danger-solid: #C9372C;
+  --danger-solid-hover: #AD2D23;
   --danger-on: #FFFFFF;
-  --danger-soft: rgba(185, 56, 44, 0.09);
-  --danger-border: rgba(185, 56, 44, 0.26);
+  --danger-soft: rgba(201, 55, 44, 0.09);
+  --danger-border: rgba(201, 55, 44, 0.26);
+
+  --signal-info: #0891B2;
+  --signal-info-soft: rgba(8, 145, 178, 0.09);
+  --signal-info-border: rgba(8, 145, 178, 0.26);
+
+  /* 3FS / CRAQ Layer Aliases */
+  --signal-committed: var(--ok);
+  --signal-dirty: var(--warn);
+  --signal-cold: var(--ink-3);
 
   /* Chrome Geometry (Unified Across All 4 Plugins) */
   --bar-h: 38px;
@@ -59,28 +67,27 @@
   --control-h: 26px;
   --control-h-sm: 22px;
 
-  /* Radii */
-  --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
+  /* Precision Radii */
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 9px;
+  --radius-lg: 11px;
 
-  /* Warm Elevation (Restrained — hairlines carry structure, shadows carry only floating layers) */
-  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
-  --shadow-card: 0 2px 10px rgba(20, 20, 19, 0.045), 0 1px 2px rgba(20, 20, 19, 0.03);
-  --shadow-pop: 0 12px 32px -4px rgba(20, 20, 19, 0.14), 0 2px 8px rgba(20, 20, 19, 0.06);
-  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  --overlay-scrim: rgba(20, 20, 19, 0.28);
+  /* Restrained Instrument Elevation */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 2px 8px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-pop: 0 12px 28px -4px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  --overlay-scrim: rgba(15, 23, 42, 0.30);
 
   /* Typography */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
-  --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", "STSong", serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
 
-  /* Motion Physics (Emil Kowalski × Apple Fluid Interfaces) */
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  --dur-press: 100ms;
+  /* Motion Physics (Crisp Instrument Timing — Zero Bounce) */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-press: 120ms;
   --dur-fast: 140ms;
   --dur-panel: 180ms;
 }
@@ -89,102 +96,110 @@
 html.dark {
   color-scheme: dark;
 
-  --bg-canvas: #262624;
-  --bg-surface: #30302E;
-  --bg-recessed: #1F1F1D;
-  --bg-rail: #1F1F1D;
-  --bg-elevated: #343431;
-  --bg-code: #1B1B19;
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --bg-active: rgba(255, 255, 255, 0.10);
+  --bg-canvas: #0E1217;
+  --bg-surface: #151B23;
+  --bg-recessed: #0B0F14;
+  --bg-rail: #0B0F14;
+  --bg-elevated: #1A222C;
+  --bg-code: #0A0E13;
+  --bg-hover: rgba(230, 237, 243, 0.06);
+  --bg-active: rgba(230, 237, 243, 0.10);
 
-  --ink-1: #ECEBE6;
-  --ink-2: #B4B3AC;
-  --ink-3: #85847D;
+  --ink-1: #E6EDF3;
+  --ink-2: #9FB0C3;
+  --ink-3: #6E8096;
 
-  --line-1: rgba(255, 255, 255, 0.085);
-  --line-2: rgba(255, 255, 255, 0.15);
-  --line-focus: rgba(217, 119, 87, 0.62);
+  --line-1: rgba(230, 237, 243, 0.08);
+  --line-2: rgba(230, 237, 243, 0.15);
+  --line-focus: rgba(76, 141, 255, 0.62);
 
-  --accent: #E2886A;
-  --accent-solid: #D97757;
-  --accent-solid-hover: #E2886A;
+  --accent: #4C8DFF;
+  --accent-solid: #3B82F6;
+  --accent-solid-hover: #609BFF;
   --accent-on: #FFFFFF;
-  --accent-soft: rgba(217, 119, 87, 0.16);
-  --accent-border: rgba(217, 119, 87, 0.36);
-  --accent-ring: rgba(217, 119, 87, 0.24);
+  --accent-soft: rgba(76, 141, 255, 0.14);
+  --accent-border: rgba(76, 141, 255, 0.34);
+  --accent-ring: rgba(76, 141, 255, 0.22);
 
-  --ok: #52C488;
-  --ok-soft: rgba(82, 196, 136, 0.14);
-  --ok-border: rgba(82, 196, 136, 0.30);
+  --ok: #3DD68C;
+  --ok-soft: rgba(61, 214, 140, 0.13);
+  --ok-border: rgba(61, 214, 140, 0.28);
 
-  --warn: #F0B44C;
-  --warn-soft: rgba(240, 180, 76, 0.14);
-  --warn-border: rgba(240, 180, 76, 0.32);
+  --warn: #F5B942;
+  --warn-soft: rgba(245, 185, 66, 0.13);
+  --warn-border: rgba(245, 185, 66, 0.30);
 
-  --danger: #F0796D;
-  --danger-solid: #C84337;
-  --danger-solid-hover: #D65044;
+  --danger: #F87171;
+  --danger-solid: #D94646;
+  --danger-solid-hover: #E55A5A;
   --danger-on: #FFFFFF;
-  --danger-soft: rgba(240, 121, 109, 0.14);
-  --danger-border: rgba(240, 121, 109, 0.34);
+  --danger-soft: rgba(248, 113, 113, 0.13);
+  --danger-border: rgba(248, 113, 113, 0.32);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
-  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
-  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --overlay-scrim: rgba(0, 0, 0, 0.54);
+  --signal-info: #22D3EE;
+  --signal-info-soft: rgba(34, 211, 238, 0.13);
+  --signal-info-border: rgba(34, 211, 238, 0.30);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.38);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.42);
+  --shadow-pop: 0 16px 36px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(230, 237, 243, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(230, 237, 243, 0.05);
+  --overlay-scrim: rgba(4, 7, 11, 0.62);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not(.light) {
     color-scheme: dark;
 
-    --bg-canvas: #262624;
-    --bg-surface: #30302E;
-    --bg-recessed: #1F1F1D;
-    --bg-rail: #1F1F1D;
-    --bg-elevated: #343431;
-    --bg-code: #1B1B19;
-    --bg-hover: rgba(255, 255, 255, 0.06);
-    --bg-active: rgba(255, 255, 255, 0.10);
+    --bg-canvas: #0E1217;
+    --bg-surface: #151B23;
+    --bg-recessed: #0B0F14;
+    --bg-rail: #0B0F14;
+    --bg-elevated: #1A222C;
+    --bg-code: #0A0E13;
+    --bg-hover: rgba(230, 237, 243, 0.06);
+    --bg-active: rgba(230, 237, 243, 0.10);
 
-    --ink-1: #ECEBE6;
-    --ink-2: #B4B3AC;
-    --ink-3: #85847D;
+    --ink-1: #E6EDF3;
+    --ink-2: #9FB0C3;
+    --ink-3: #6E8096;
 
-    --line-1: rgba(255, 255, 255, 0.085);
-    --line-2: rgba(255, 255, 255, 0.15);
-    --line-focus: rgba(217, 119, 87, 0.62);
+    --line-1: rgba(230, 237, 243, 0.08);
+    --line-2: rgba(230, 237, 243, 0.15);
+    --line-focus: rgba(76, 141, 255, 0.62);
 
-    --accent: #E2886A;
-    --accent-solid: #D97757;
-    --accent-solid-hover: #E2886A;
+    --accent: #4C8DFF;
+    --accent-solid: #3B82F6;
+    --accent-solid-hover: #609BFF;
     --accent-on: #FFFFFF;
-    --accent-soft: rgba(217, 119, 87, 0.16);
-    --accent-border: rgba(217, 119, 87, 0.36);
-    --accent-ring: rgba(217, 119, 87, 0.24);
+    --accent-soft: rgba(76, 141, 255, 0.14);
+    --accent-border: rgba(76, 141, 255, 0.34);
+    --accent-ring: rgba(76, 141, 255, 0.22);
 
-    --ok: #52C488;
-    --ok-soft: rgba(82, 196, 136, 0.14);
-    --ok-border: rgba(82, 196, 136, 0.30);
+    --ok: #3DD68C;
+    --ok-soft: rgba(61, 214, 140, 0.13);
+    --ok-border: rgba(61, 214, 140, 0.28);
 
-    --warn: #F0B44C;
-    --warn-soft: rgba(240, 180, 76, 0.14);
-    --warn-border: rgba(240, 180, 76, 0.32);
+    --warn: #F5B942;
+    --warn-soft: rgba(245, 185, 66, 0.13);
+    --warn-border: rgba(245, 185, 66, 0.30);
 
-    --danger: #F0796D;
-    --danger-solid: #C84337;
-    --danger-solid-hover: #D65044;
+    --danger: #F87171;
+    --danger-solid: #D94646;
+    --danger-solid-hover: #E55A5A;
     --danger-on: #FFFFFF;
-    --danger-soft: rgba(240, 121, 109, 0.14);
-    --danger-border: rgba(240, 121, 109, 0.34);
+    --danger-soft: rgba(248, 113, 113, 0.13);
+    --danger-border: rgba(248, 113, 113, 0.32);
 
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
-    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
-    --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
-    --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --overlay-scrim: rgba(0, 0, 0, 0.54);
+    --signal-info: #22D3EE;
+    --signal-info-soft: rgba(34, 211, 238, 0.13);
+    --signal-info-border: rgba(34, 211, 238, 0.30);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.38);
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.42);
+    --shadow-pop: 0 16px 36px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(230, 237, 243, 0.06);
+    --shadow-specular: inset 0 1px 0 rgba(230, 237, 243, 0.05);
+    --overlay-scrim: rgba(4, 7, 11, 0.62);
   }
 }
 
@@ -225,6 +240,13 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
+button:focus-visible,
+[role="button"]:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
 .mono {
   font-family: var(--font-mono);
 }
@@ -233,7 +255,7 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-/* Scrollbars (Quiet translucent thumbs) */
+/* Quiet Hairline Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -249,7 +271,7 @@ button {
   background: var(--ink-3);
 }
 
-/* Reduced Motion Respect */
+/* Strict Reduced Motion Respect (Keep gentle opacity cues only) */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -263,31 +285,19 @@ button {
 
 
 /* ============================================================================
-   Claude.app Editorial Alignment — Shared Motion, Floating Surfaces & Primitives (v9.6)
-   Trigger-origin popovers · Tactile press feedback · Status dots · Vendor pills
+   Precision Instrument Studio — Shared Motion & Primitives (v16.0)
+   Trigger-origin popovers · Crisp press feedback · Status dots · Vendor pills
    ============================================================================ */
 
-/* ---------- Motion Keyframes (Never scale(0), always ease-out) ---------- */
+/* ---------- Motion Keyframes (Transform/Opacity only, never scale(0)) ---------- */
 @keyframes qi-pop-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 @keyframes qi-sheet-in {
-  from {
-    opacity: 0;
-    transform: translateX(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 
 @keyframes qi-scrim-in {
@@ -296,25 +306,13 @@ button {
 }
 
 @keyframes qi-toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @keyframes fd-pulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.42;
-    transform: scale(0.84);
-  }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.38; }
 }
 
 @keyframes fd-spin {
@@ -322,10 +320,10 @@ button {
 }
 
 .fd-spin {
-  animation: fd-spin 0.85s linear infinite;
+  animation: fd-spin 0.8s linear infinite;
 }
 
-/* ---------- Live Status Dots ---------- */
+/* ---------- Live Status Dots (Opacity pulse only — no idle bounce/scale) ---------- */
 .fd-live-dot,
 .qi-dot {
   width: 6px;
@@ -343,11 +341,13 @@ button {
 .qi-dot.tone-warn { background: var(--warn); }
 .fd-live-dot.tone-danger,
 .qi-dot.tone-danger { background: var(--danger); }
+.fd-live-dot.tone-info,
+.qi-dot.tone-info { background: var(--signal-info); }
 .fd-live-dot.tone-neutral,
 .qi-dot.tone-neutral { background: var(--ink-3); opacity: 0.55; }
 .fd-live-dot.is-pulse,
 .qi-dot.is-pulse {
-  animation: fd-pulse 1.5s var(--ease-in-out) infinite;
+  animation: fd-pulse 1.6s var(--ease-in-out) infinite;
 }
 
 /* ---------- Shared Vendor Icon & Agent Badges ---------- */
@@ -393,7 +393,7 @@ button {
   box-shadow: var(--shadow-pop);
   max-width: 280px;
   transform-origin: var(--radix-tooltip-content-transform-origin);
-  animation: qi-pop-in 120ms var(--ease-out);
+  animation: qi-pop-in var(--dur-press) var(--ease-out);
   pointer-events: none;
 }
 
@@ -409,7 +409,7 @@ button {
   animation: qi-pop-in var(--dur-fast) var(--ease-out);
 }
 
-/* ---------- Reusable Grouped List Primitive (.qi-group) ---------- */
+/* ---------- Grouped Hairline List Primitive ---------- */
 .qi-group {
   display: flex;
   flex-direction: column;
@@ -423,7 +423,7 @@ button {
   border-top: 1px solid var(--line-1);
 }
 
-/* ---------- Unified Chrome Topbar / Tab Strip Primitives (.qi-*) ---------- */
+/* ---------- Unified Chrome Topbar / Tab Strip Primitives ---------- */
 .qi-topbar {
   height: var(--bar-h);
   padding: 0 10px;
@@ -454,7 +454,15 @@ button {
 }
 
 .qi-btn-press:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-spin,
+  .fd-live-dot.is-pulse,
+  .qi-dot.is-pulse {
+    animation: none;
+  }
 }
 
 

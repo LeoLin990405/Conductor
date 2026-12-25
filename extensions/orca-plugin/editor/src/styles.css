@@ -1,4 +1,4 @@
-/* Conductor Super-Agent Workbench Stylesheet Barrel (v12.0.0) */
+/* Conductor Precision Instrument Workbench Stylesheet Barrel (v16.0.0) */
 @import "./styles/tokens.css";
 @import "./styles/layout.css";
 @import "./styles/chat.css";
@@ -6,9 +6,9 @@
 @import "./styles/rail.css";
 @import "./styles/sheets.css";
 
-/* Warm Claude.app token anchor (mirrors ./styles/tokens.css for static compliance) */
-:root { --bg-canvas: #FAF9F5; --accent-solid: #D97757; }
-:root[data-theme="dark"] { --bg-canvas: #262624; --accent-solid: #D97757; }
+/* Token anchor (mirrors ./styles/tokens.css for standalone static checks) */
+:root { --bg-canvas: #F4F6F9; --accent-solid: #0B5FFF; }
+:root[data-theme="dark"] { --bg-canvas: #0E1217; --accent-solid: #3B82F6; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]):not(.light) { --bg-canvas: #262624; --accent-solid: #D97757; }
+  :root:not([data-theme="light"]):not(.light) { --bg-canvas: #0E1217; --accent-solid: #3B82F6; }
 }

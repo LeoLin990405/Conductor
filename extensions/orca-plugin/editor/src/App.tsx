@@ -336,6 +336,7 @@ export default function App() {
                   onToggleAutoContinue={(next) => actions.handleSetPrefs({ autoContinueOnWakeup: next })}
                   onChangeMaxAutoWakeups={(nextLimit) => actions.handleSavePolicy({ maxConsecutiveAutoWakeups: nextLimit })}
                   onChangeDecisionHarness={(patch) => actions.handleSavePolicy({ decisionHarness: patch })}
+                  onSavePolicy={(patch) => actions.handleSavePolicy(patch)}
                   refinerResponse={actions.refinerResponse}
                   refiningPrompt={actions.refiningPrompt}
                   autoRefineShort={actions.autoRefineShort}

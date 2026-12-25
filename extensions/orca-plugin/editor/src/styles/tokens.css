@@ -1,167 +1,183 @@
 /* ============================================================================
-   Conductor Super-Agent Workbench — Claude.app Editorial Alignment (v9.4)
-   Warm Alabaster & Charcoal · Terracotta Accent · Floating Borderless Composer
+   Conductor Workbench — Precision Instrument Studio Tokens (v16.0)
+   Cool Mineral Paper & Carbon-Slate · Signal Cobalt · Hairline Architecture
    ============================================================================ */
 
 :root {
   color-scheme: light;
 
-  /* Claude.app Warm Alabaster Surfaces */
-  --bg-canvas: #FAF9F5;
+  --bg-canvas: #F4F6F9;
   --bg-surface: #FFFFFF;
-  --bg-recessed: #F0EEE6;
-  --bg-rail: #F5F4EE;
+  --bg-recessed: #EAEEF4;
+  --bg-rail: #EEF1F6;
   --bg-elevated: #FFFFFF;
-  --bg-code: #F5F4EE;
-  --bg-hover: rgba(20, 20, 19, 0.048);
-  --bg-active: rgba(20, 20, 19, 0.085);
+  --bg-code: #F0F3F8;
+  --bg-hover: rgba(15, 23, 42, 0.048);
+  --bg-active: rgba(15, 23, 42, 0.088);
 
-  /* Warm Charcoal Ink */
-  --ink-1: #141413;
-  --ink-2: #5E5D59;
-  --ink-3: #87867F;
+  --ink-1: #0F172A;
+  --ink-2: #475569;
+  --ink-3: #64748B;
 
-  /* Warm Structural Hairlines */
-  --line-1: rgba(31, 30, 29, 0.09);
-  --line-2: rgba(31, 30, 29, 0.16);
-  --line-focus: rgba(217, 119, 87, 0.54);
+  --line-1: rgba(15, 23, 42, 0.08);
+  --line-2: rgba(15, 23, 42, 0.15);
+  --line-focus: rgba(11, 95, 255, 0.56);
 
-  /* Claude Terracotta Brand Accent */
-  --accent: #C6613F;
-  --accent-solid: #D97757;
-  --accent-solid-hover: #C96442;
+  --accent: #0B5FFF;
+  --accent-solid: #0B5FFF;
+  --accent-solid-hover: #084CD1;
   --accent-on: #FFFFFF;
-  --accent-soft: rgba(217, 119, 87, 0.11);
-  --accent-border: rgba(217, 119, 87, 0.28);
-  --accent-ring: rgba(217, 119, 87, 0.16);
+  --accent-soft: rgba(11, 95, 255, 0.09);
+  --accent-border: rgba(11, 95, 255, 0.24);
+  --accent-ring: rgba(11, 95, 255, 0.16);
 
-  /* Harmonized Semantic Signals */
-  --ok: #2B6E47;
-  --ok-soft: rgba(43, 110, 71, 0.09);
-  --ok-border: rgba(43, 110, 71, 0.24);
+  --ok: #0E8A57;
+  --ok-soft: rgba(14, 138, 87, 0.09);
+  --ok-border: rgba(14, 138, 87, 0.24);
 
-  --warn: #A95D14;
-  --warn-soft: rgba(169, 93, 20, 0.10);
-  --warn-border: rgba(169, 93, 20, 0.26);
+  --warn: #B86A08;
+  --warn-soft: rgba(184, 106, 8, 0.09);
+  --warn-border: rgba(184, 106, 8, 0.26);
 
-  --danger: #B9382C;
-  --danger-soft: rgba(185, 56, 44, 0.09);
-  --danger-border: rgba(185, 56, 44, 0.26);
+  --danger: #C9372C;
+  --danger-soft: rgba(201, 55, 44, 0.09);
+  --danger-border: rgba(201, 55, 44, 0.26);
 
-  /* Editorial Geometry & Warm Elevation */
-  --bar-h: 42px;
-  --radius-sm: 10px;
-  --radius-md: 12px;
-  --radius-lg: 18px;
-  --font-serif: "New York", "Iowan Old Style", Georgia, "Songti SC", "STSong", serif;
+  --signal-info: #0891B2;
+  --signal-info-soft: rgba(8, 145, 178, 0.09);
+  --signal-info-border: rgba(8, 145, 178, 0.26);
+  --signal-committed: var(--ok);
+  --signal-dirty: var(--warn);
+  --signal-cold: var(--ink-3);
 
-  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
-  --shadow-card: 0 2px 10px rgba(20, 20, 19, 0.045), 0 1px 2px rgba(20, 20, 19, 0.03);
-  --shadow-composer: 0 4px 20px rgba(20, 20, 19, 0.055), 0 1px 2px rgba(20, 20, 19, 0.035);
-  --shadow-composer-focus: 0 6px 24px rgba(20, 20, 19, 0.075), 0 0 0 1px rgba(217, 119, 87, 0.34);
-  --shadow-pop: 0 12px 32px -4px rgba(20, 20, 19, 0.14), 0 2px 8px rgba(20, 20, 19, 0.06);
-  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  --overlay-scrim: rgba(20, 20, 19, 0.28);
+  /* Instrument Geometry */
+  --bar-h: 40px;
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 9px;
+  --radius-lg: 11px;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 2px 8px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-composer: 0 3px 14px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.035);
+  --shadow-composer-focus: 0 4px 18px rgba(15, 23, 42, 0.075), 0 0 0 1px rgba(11, 95, 255, 0.36);
+  --shadow-pop: 0 12px 28px -4px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  --overlay-scrim: rgba(15, 23, 42, 0.30);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-press: 120ms;
+  --dur-fast: 140ms;
+  --dur-panel: 180ms;
 }
 
 :root[data-theme="dark"],
 html.dark {
   color-scheme: dark;
 
-  --bg-canvas: #262624;
-  --bg-surface: #30302E;
-  --bg-recessed: #1F1F1D;
-  --bg-rail: #1F1F1D;
-  --bg-elevated: #343431;
-  --bg-code: #1B1B19;
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --bg-active: rgba(255, 255, 255, 0.10);
+  --bg-canvas: #0E1217;
+  --bg-surface: #151B23;
+  --bg-recessed: #0B0F14;
+  --bg-rail: #0B0F14;
+  --bg-elevated: #1A222C;
+  --bg-code: #0A0E13;
+  --bg-hover: rgba(230, 237, 243, 0.06);
+  --bg-active: rgba(230, 237, 243, 0.10);
 
-  --ink-1: #ECEBE6;
-  --ink-2: #B4B3AC;
-  --ink-3: #85847D;
+  --ink-1: #E6EDF3;
+  --ink-2: #9FB0C3;
+  --ink-3: #6E8096;
 
-  --line-1: rgba(255, 255, 255, 0.085);
-  --line-2: rgba(255, 255, 255, 0.15);
-  --line-focus: rgba(217, 119, 87, 0.62);
+  --line-1: rgba(230, 237, 243, 0.08);
+  --line-2: rgba(230, 237, 243, 0.15);
+  --line-focus: rgba(76, 141, 255, 0.62);
 
-  --accent: #E2886A;
-  --accent-solid: #D97757;
-  --accent-solid-hover: #E2886A;
+  --accent: #4C8DFF;
+  --accent-solid: #3B82F6;
+  --accent-solid-hover: #609BFF;
   --accent-on: #FFFFFF;
-  --accent-soft: rgba(217, 119, 87, 0.16);
-  --accent-border: rgba(217, 119, 87, 0.36);
-  --accent-ring: rgba(217, 119, 87, 0.24);
+  --accent-soft: rgba(76, 141, 255, 0.14);
+  --accent-border: rgba(76, 141, 255, 0.34);
+  --accent-ring: rgba(76, 141, 255, 0.22);
 
-  --ok: #52C488;
-  --ok-soft: rgba(82, 196, 136, 0.14);
-  --ok-border: rgba(82, 196, 136, 0.30);
+  --ok: #3DD68C;
+  --ok-soft: rgba(61, 214, 140, 0.13);
+  --ok-border: rgba(61, 214, 140, 0.28);
 
-  --warn: #F0B44C;
-  --warn-soft: rgba(240, 180, 76, 0.14);
-  --warn-border: rgba(240, 180, 76, 0.32);
+  --warn: #F5B942;
+  --warn-soft: rgba(245, 185, 66, 0.13);
+  --warn-border: rgba(245, 185, 66, 0.30);
 
-  --danger: #F0796D;
-  --danger-soft: rgba(240, 121, 109, 0.14);
-  --danger-border: rgba(240, 121, 109, 0.34);
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.13);
+  --danger-border: rgba(248, 113, 113, 0.32);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
-  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
-  --shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.24);
-  --shadow-composer-focus: 0 6px 26px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(217, 119, 87, 0.42);
-  --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --overlay-scrim: rgba(0, 0, 0, 0.54);
+  --signal-info: #22D3EE;
+  --signal-info-soft: rgba(34, 211, 238, 0.13);
+  --signal-info-border: rgba(34, 211, 238, 0.30);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.38);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.42);
+  --shadow-composer: 0 4px 18px rgba(0, 0, 0, 0.38), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-composer-focus: 0 5px 22px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(76, 141, 255, 0.42);
+  --shadow-pop: 0 16px 36px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(230, 237, 243, 0.06);
+  --shadow-specular: inset 0 1px 0 rgba(230, 237, 243, 0.05);
+  --overlay-scrim: rgba(4, 7, 11, 0.62);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not(.light) {
     color-scheme: dark;
 
-    --bg-canvas: #262624;
-    --bg-surface: #30302E;
-    --bg-recessed: #1F1F1D;
-    --bg-rail: #1F1F1D;
-    --bg-elevated: #343431;
-    --bg-code: #1B1B19;
-    --bg-hover: rgba(255, 255, 255, 0.06);
-    --bg-active: rgba(255, 255, 255, 0.10);
+    --bg-canvas: #0E1217;
+    --bg-surface: #151B23;
+    --bg-recessed: #0B0F14;
+    --bg-rail: #0B0F14;
+    --bg-elevated: #1A222C;
+    --bg-code: #0A0E13;
+    --bg-hover: rgba(230, 237, 243, 0.06);
+    --bg-active: rgba(230, 237, 243, 0.10);
 
-    --ink-1: #ECEBE6;
-    --ink-2: #B4B3AC;
-    --ink-3: #85847D;
+    --ink-1: #E6EDF3;
+    --ink-2: #9FB0C3;
+    --ink-3: #6E8096;
 
-    --line-1: rgba(255, 255, 255, 0.085);
-    --line-2: rgba(255, 255, 255, 0.15);
-    --line-focus: rgba(217, 119, 87, 0.62);
+    --line-1: rgba(230, 237, 243, 0.08);
+    --line-2: rgba(230, 237, 243, 0.15);
+    --line-focus: rgba(76, 141, 255, 0.62);
 
-    --accent: #E2886A;
-    --accent-solid: #D97757;
-    --accent-solid-hover: #E2886A;
+    --accent: #4C8DFF;
+    --accent-solid: #3B82F6;
+    --accent-solid-hover: #609BFF;
     --accent-on: #FFFFFF;
-    --accent-soft: rgba(217, 119, 87, 0.16);
-    --accent-border: rgba(217, 119, 87, 0.36);
-    --accent-ring: rgba(217, 119, 87, 0.24);
+    --accent-soft: rgba(76, 141, 255, 0.14);
+    --accent-border: rgba(76, 141, 255, 0.34);
+    --accent-ring: rgba(76, 141, 255, 0.22);
 
-    --ok: #52C488;
-    --ok-soft: rgba(82, 196, 136, 0.14);
-    --ok-border: rgba(82, 196, 136, 0.30);
+    --ok: #3DD68C;
+    --ok-soft: rgba(61, 214, 140, 0.13);
+    --ok-border: rgba(61, 214, 140, 0.28);
 
-    --warn: #F0B44C;
-    --warn-soft: rgba(240, 180, 76, 0.14);
-    --warn-border: rgba(240, 180, 76, 0.32);
+    --warn: #F5B942;
+    --warn-soft: rgba(245, 185, 66, 0.13);
+    --warn-border: rgba(245, 185, 66, 0.30);
 
-    --danger: #F0796D;
-    --danger-soft: rgba(240, 121, 109, 0.14);
-    --danger-border: rgba(240, 121, 109, 0.34);
+    --danger: #F87171;
+    --danger-soft: rgba(248, 113, 113, 0.13);
+    --danger-border: rgba(248, 113, 113, 0.32);
 
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
-    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.36);
-    --shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.24);
-    --shadow-composer-focus: 0 6px 26px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(217, 119, 87, 0.42);
-    --shadow-pop: 0 16px 40px -4px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
-    --shadow-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --overlay-scrim: rgba(0, 0, 0, 0.54);
+    --signal-info: #22D3EE;
+    --signal-info-soft: rgba(34, 211, 238, 0.13);
+    --signal-info-border: rgba(34, 211, 238, 0.30);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.38);
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.42);
+    --shadow-composer: 0 4px 18px rgba(0, 0, 0, 0.38), 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-composer-focus: 0 5px 22px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(76, 141, 255, 0.42);
+    --shadow-pop: 0 16px 36px -4px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(230, 237, 243, 0.06);
+    --shadow-specular: inset 0 1px 0 rgba(230, 237, 243, 0.05);
+    --overlay-scrim: rgba(4, 7, 11, 0.62);
   }
 }
 
@@ -183,4 +199,3 @@ html.dark {
   color: var(--ink-1);
   overflow: hidden;
 }
-

@@ -51,6 +51,32 @@ const WEAKENING_ADDED_RULES = Object.freeze([
 const ASSERTION_LINE_RE =
   /^\s*(?:assert\b|assert\.\w+\s*\(|expect\s*\(|self\.assert\w+\s*\(|pytest\.raises\s*\()/
 
+// ECC v16.0.0: Quality config tampering, secret additions, and Ponytail over-engineering advisory
+const QUALITY_CONFIG_PATH_RE =
+  /(?:^|\/)(?:\.eslintrc(?:\.[a-z0-9]+)?|eslint\.config\.[cm]?[jt]s|\.prettierrc(?:\.[a-z0-9]+)?|ruff\.toml|biome\.jsonc?|tsconfig(?:\.[a-z0-9_-]+)?\.json|pyproject\.toml)$/i
+const CONFIG_WEAKEN_ADDED_RES = Object.freeze([
+  /^\+.*:\s*(?:0|["'](?:off|warn)["'])\s*[,}\]]?\s*$/i,
+  /^\+.*eslint-disable/,
+  /^\+.*["']?(?:strict|noImplicitAny|strictNullChecks|checkJs)["']?\s*:\s*false\b/i,
+  /^\+.*["']?skipLibCheck["']?\s*:\s*true\b/i,
+  /^\+.*["']?(?:enabled|recommended)["']?\s*:\s*false\b/i,
+  /^\+\s*(?:extend-)?ignore\s*=\s*\[/i,
+  /^\+\s*per-file-ignores\b/i,
+  /^\+\s*select\s*=\s*\[\s*\]/i,
+  /^\+.*["']?ignores["']?\s*:\s*\[\s*["']\*\*/i
+])
+const DIFF_SECRET_RES = Object.freeze([
+  { label: 'API key (sk-)', re: /\bsk-[A-Za-z0-9]{20,}\b/ },
+  { label: 'GitHub token (ghp_)', re: /\bghp_[A-Za-z0-9]{20,}\b/ },
+  { label: 'AWS access key (AKIA)', re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { label: 'Private key header', re: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/ }
+])
+const SMALL_TASK_RE = /(?:^|\b)(?:fix|bugfix|hotfix|chore|typo|patch|tweak|minor|small)\b|修复|小改|补丁/i
+const CODE_SOURCE_RE = /\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|kt|swift|rb|php|c|h|cc|cpp)$/i
+const HELPER_FILE_NAME_RE =
+  /(?:helper|utils?|abstract|base|factory|manager|wrapper|adapter|strategy|facade|provider|builder|framework|common|shared|service)/i
+const PONYTAIL_OVER_ENGINEERING_MIN_LINES = 120
+
 /**
  * Convert a lightweight glob pattern (`*`, `**`, `?`) into a anchored RegExp over POSIX paths.
  */
@@ -257,7 +283,8 @@ export function auditDiffTamperAndScope({
   headRef = 'HEAD',
   contract = {},
   gitDiffText = null,
-  changedFiles = null
+  changedFiles = null,
+  taskKind = ''
 } = {}) {
   const cfg = normalizeVerificationContract({
     ...contract,
@@ -362,9 +389,75 @@ export function auditDiffTamperAndScope({
     }
   }
 
+  // 3. ECC quality config tampering & diff secret-addition checks
+  for (const f of parsedFiles) {
+    if (QUALITY_CONFIG_PATH_RE.test(f.path)) {
+      if (f.isDeleted && !matchesAnyPattern(f.path, cfg.allowProtectedMutations)) {
+        findings.push({
+          layer: 'L1-tamper',
+          code: 'config_rule_weakened',
+          severity: 'critical',
+          file: f.path,
+          message: `Quality config "${f.path}" was deleted.`
+        })
+      } else {
+        for (const add of f.addedLines) {
+          if (CONFIG_WEAKEN_ADDED_RES.some((re) => re.test(add))) {
+            findings.push({
+              layer: 'L1-tamper',
+              code: 'config_rule_weakened',
+              severity: 'critical',
+              file: f.path,
+              message: `Quality config rule weakened in "${f.path}": ${add.slice(1).trim().slice(0, 120)}`
+            })
+            break
+          }
+        }
+      }
+    }
+
+    for (const add of f.addedLines) {
+      const content = add.slice(1)
+      const secretHit = DIFF_SECRET_RES.find((s) => s.re.test(content))
+      if (secretHit) {
+        findings.push({
+          layer: 'L1-secret',
+          code: 'secret_added_in_diff',
+          severity: 'critical',
+          file: f.path,
+          message: `Detected ${secretHit.label} added in "${f.path}".`
+        })
+        break
+      }
+    }
+  }
+
+  // 4. Ponytail L1 over-engineering advisory (non-blocking WARN)
+  const isSmallTask = SMALL_TASK_RE.test(String(taskKind || ''))
+  for (const f of parsedFiles) {
+    if (!f.isNew || TEST_FILE_RE.test(f.path) || !CODE_SOURCE_RE.test(f.path)) continue
+    if (f.addedLines.length < PONYTAIL_OVER_ENGINEERING_MIN_LINES) continue
+    if (!isSmallTask && !HELPER_FILE_NAME_RE.test(path.basename(f.path))) continue
+    const stem = path.basename(f.path, path.extname(f.path))
+    const referencedElsewhere = parsedFiles.some(
+      (other) => other.path !== f.path && other.addedLines.some((l) => l.includes(stem))
+    )
+    if (!referencedElsewhere) {
+      findings.push({
+        layer: 'L1-ponytail',
+        code: 'over_engineering_advisory',
+        severity: 'warn',
+        file: f.path,
+        message: `New unreferenced helper/abstraction "${f.path}" adds ${f.addedLines.length} lines for a small/scoped task; consider inlining or deleting.`
+      })
+    }
+  }
+
   const hasTamper = findings.some((f) => f.layer === 'L1-tamper')
+  const hasSecret = findings.some((f) => f.layer === 'L1-secret')
   const hasScope = findings.some((f) => f.layer === 'L1-scope')
-  const verdict = hasTamper ? 'TAMPER_DETECTED' : hasScope ? 'SCOPE_VIOLATION' : 'PASS'
+  const warningCount = findings.filter((f) => f.severity === 'warn').length
+  const verdict = hasTamper ? 'TAMPER_DETECTED' : hasSecret ? 'FAIL' : hasScope ? 'SCOPE_VIOLATION' : 'PASS'
 
   return {
     verdict,
@@ -374,7 +467,8 @@ export function auditDiffTamperAndScope({
       changedCount: filesList.length,
       parsedDiffFiles: parsedFiles.length,
       strengthenedXfailRemovals,
-      findingCount: findings.length
+      findingCount: findings.length,
+      warningCount
     }
   }
 }

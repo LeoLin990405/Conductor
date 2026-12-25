@@ -1,141 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import {
-  AlertTriangle,
-  BookmarkCheck,
-  BookmarkPlus,
-  Check,
-  GitCompareArrows,
-  RotateCcw,
-  ShieldAlert,
-  Sparkles,
-  Trash2,
-  X
-} from 'lucide-react'
+import { AlertTriangle, BookmarkCheck, Check, GitCompareArrows, ShieldAlert, Sparkles, X } from 'lucide-react'
 import { MemoryProposalItem, MemoryProposalPayload } from '../lib/types'
-
-const DESTINATION_OPTIONS = [
-  { value: 'memfw', label: 'memfw 记忆' },
-  { value: 'skill', label: 'Skill Hub 技能' },
-  { value: 'harness', label: '本项目 Harness' }
-] as const
-
-const DESTINATION_LABELS: Record<string, string> = {
-  memfw: 'memfw',
-  skill: 'Skill Hub',
-  harness: 'Harness'
-}
-
-const TYPE_OPTIONS = [
-  { value: 'decision', label: '决策' },
-  { value: 'pitfall', label: '踩坑' },
-  { value: 'preference', label: '偏好' },
-  { value: 'fact', label: '事实' },
-  { value: 'open-question', label: '待决' }
-] as const
-
-const PRIVACY_OPTIONS = [
-  { value: '', label: '默认隐私' },
-  { value: 'local-private', label: '仅本机 (local-private)' },
-  { value: 'shared', label: '共享 (shared)' },
-  { value: 'public', label: '公开 (public)' }
-] as const
-
-function normalizeUiPrivacy(raw?: string): string {
-  const clean = String(raw || '').trim().toLowerCase()
-  if (clean === 'personal' || clean === 'private' || clean === 'local_private' || clean === 'local-private') {
-    return 'local-private'
-  }
-  if (clean === 'shared' || clean === 'public') return clean
-  return ''
-}
-
-const SOURCE_LABELS: Record<string, string> = {
-  agent_propose: 'Agent 主动提案',
-  brain_reply: '主管回复提炼',
-  slash_remember: '/remember 提炼',
-  trajectory_evolution: '轨迹自动进化提案',
-  user_click: '消息提炼'
-}
-
-interface EditableDraft {
-  id: string
-  destination: 'memfw' | 'skill' | 'harness'
-  selected: boolean
-  title: string
-  body: string
-  type: string
-  privacy: string
-  cue: string
-  evidence: string
-  domain: string
-  action: 'add' | 'supersede'
-  targetMemoryId: string
-}
-
-function buildInitialDrafts(items: MemoryProposalItem[], defaultDomain = ''): Record<string, EditableDraft> {
-  const map: Record<string, EditableDraft> = {}
-  for (const it of items || []) {
-    const firstSimilarId = it.suggestedTargetId || it.similarMemories?.[0]?.id || ''
-    const rawDest = String(it.destination || 'memfw').toLowerCase()
-    const destination: 'memfw' | 'skill' | 'harness' =
-      rawDest === 'skill' || rawDest === 'harness' ? rawDest : 'memfw'
-    map[it.id] = {
-      id: it.id,
-      destination,
-      selected: it.committed ? false : it.selected !== false,
-      title: it.title || '',
-      body: it.body || '',
-      type: it.type || 'decision',
-      privacy: normalizeUiPrivacy(it.privacy),
-      cue: it.cue || it.title || '',
-      evidence: it.evidence || '',
-      domain: it.domain || defaultDomain || '',
-      action: it.action === 'supersede' && firstSimilarId ? 'supersede' : 'add',
-      targetMemoryId: firstSimilarId
-    }
-  }
-  return map
-}
-
-function buildReviewDigest(proposalId: string, selectedDrafts: EditableDraft[]): string {
-  const normalized = selectedDrafts
-    .map((d) => ({
-      id: d.id,
-      destination: d.destination,
-      title: d.title,
-      body: d.body,
-      type: d.type,
-      privacy: d.privacy,
-      cue: d.cue,
-      evidence: d.evidence,
-      domain: d.domain,
-      action: d.action,
-      targetMemoryId: d.targetMemoryId
-    }))
-    .sort((a, b) => a.id.localeCompare(b.id))
-  return `${proposalId}::${JSON.stringify(normalized)}`
-}
-
-const TAINT_SEVERITY_RANK: Record<string, number> = {
-  none: 0,
-  medium: 1,
-  high: 2,
-  critical: 3
-}
-
-function highestSeverityLabel(severities: Array<string | undefined>): string {
-  let best = 'high'
-  let bestRank = 0
-  for (const raw of severities) {
-    const norm = String(raw || '').trim().toLowerCase()
-    const rank = TAINT_SEVERITY_RANK[norm] ?? 0
-    if (rank > bestRank) {
-      best = norm
-      bestRank = rank
-    }
-  }
-  return best.toUpperCase()
-}
+import {
+  buildInitialDrafts,
+  buildReviewDigest,
+  DESTINATION_OPTIONS,
+  EditableDraft,
+  highestSeverityLabel,
+  PRIVACY_OPTIONS,
+  SOURCE_LABELS,
+  TYPE_OPTIONS
+} from './memory/memoryProposalHelpers'
+import { MemoryProposalDismissed, MemoryProposalReceipt } from './memory/MemoryProposalReceipt'
 
 export function MemoryProposalCard({
   proposal,
@@ -155,13 +31,10 @@ export function MemoryProposalCard({
   const [drafts, setDrafts] = useState<Record<string, EditableDraft>>(() =>
     buildInitialDrafts(proposal.items || [], proposal.defaultDomain || '')
   )
-  const [confirmUndoId, setConfirmUndoId] = useState<string | null>(null)
-  const [undoingId, setUndoingId] = useState<string | null>(null)
   const [armedTaintedDigest, setArmedTaintedDigest] = useState<string | null>(null)
 
   useEffect(() => {
     setDrafts(buildInitialDrafts(proposal.items || [], proposal.defaultDomain || ''))
-    setConfirmUndoId(null)
     setArmedTaintedDigest(null)
   }, [proposal.id])
 
@@ -178,14 +51,11 @@ export function MemoryProposalCard({
   const committedItemIds = useMemo(() => {
     const set = new Set<string>()
     for (const it of items) {
-      if (it.committed || committedResultByItem.has(it.id)) {
-        set.add(it.id)
-      }
+      if (it.committed || committedResultByItem.has(it.id)) set.add(it.id)
     }
     return set
   }, [items, committedResultByItem])
 
-  // Keep already-committed items deselected after a partial-batch commit without clobbering edits on pending items
   useEffect(() => {
     if (committedItemIds.size === 0) return
     setDrafts((prev) => {
@@ -212,7 +82,6 @@ export function MemoryProposalCard({
   }, [proposal.results])
 
   const blockedIdsSet = useMemo(() => new Set(proposal.blockedTaintedIds || []), [proposal.blockedTaintedIds])
-
   const isItemTainted = (it: MemoryProposalItem) =>
     Boolean(it.tainted || blockedIdsSet.has(it.id) || blockedResultByItem.has(it.id))
 
@@ -249,9 +118,7 @@ export function MemoryProposalCard({
   }
 
   const applyBatchUnify = (patch: Partial<Pick<EditableDraft, 'destination' | 'type' | 'privacy'>>) => {
-    const targetIds = new Set(
-      (selectedCount > 0 ? selectedDrafts : uncommittedDrafts).map((d) => d.id)
-    )
+    const targetIds = new Set((selectedCount > 0 ? selectedDrafts : uncommittedDrafts).map((d) => d.id))
     if (targetIds.size === 0) return
     setArmedTaintedDigest(null)
     setDrafts((prev) => {
@@ -292,119 +159,13 @@ export function MemoryProposalCard({
     void onConfirm(uncommittedDrafts, { allowTaintedConfirm: false })
   }
 
-  // 1. Dismissed state
   if (proposal.status === 'dismissed') {
-    return (
-      <div className="fd-mem-card is-dismissed" data-mem-proposal-id={proposal.id}>
-        <div className="fd-mem-dismissed-row">
-          <span className="fd-row-gap">
-            <BookmarkPlus size={12} />
-            <span>已跳过本次记忆 / 进化沉淀</span>
-          </span>
-          {onReopen && (
-            <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={busy} onClick={onReopen}>
-              重新提炼
-            </button>
-          )}
-        </div>
-      </div>
-    )
+    return <MemoryProposalDismissed proposal={proposal} busy={busy} onReopen={onReopen} />
   }
-
-  // 2. Committed receipt state
   if (proposal.status === 'committed') {
-    const results = proposal.results || []
-    const activeCount = results.filter((r) => r.ok && !r.undoneAt).length
-    const supersededCount = results.filter((r) => r.ok && !r.undoneAt && r.action === 'supersede').length
-    const failCount = results.filter((r) => !r.ok).length
-
-    return (
-      <div className="fd-mem-card is-committed" data-mem-proposal-id={proposal.id}>
-        <div className="fd-mem-head">
-          <div className="fd-row-gap">
-            <span className="fd-status-pill tone-ok">
-              <BookmarkCheck size={11} />
-              <span>{proposal.autoCommitted ? '自动互审入库' : '已确认沉淀'}</span>
-            </span>
-            <span className="fd-mem-meta">
-              生效 {activeCount} 项
-              {supersededCount > 0 ? `（含替换 ${supersededCount} 条）` : ''}
-              {failCount > 0 ? ` · 失败 ${failCount} 项` : ''}
-            </span>
-          </div>
-        </div>
-        <div className="fd-mem-receipt-list">
-          {results.map((r) => {
-            const dest = r.destination || 'memfw'
-            const isUndone = Boolean(r.undoneAt)
-            const canUndoMemfw = Boolean(dest === 'memfw' && r.ok && r.id && r.action === 'add' && !isUndone && onUndoItem)
-            const canRollbackHarness = Boolean(dest === 'harness' && r.ok && r.id && r.canRollback && !isUndone && onUndoItem)
-            const canUndo = canUndoMemfw || canRollbackHarness
-            const armed = confirmUndoId === r.id
-            return (
-              <div
-                key={`${r.itemId}-${r.id || 'err'}`}
-                className={`fd-mem-receipt-row${!r.ok ? ' is-err' : ''}${isUndone ? ' is-undone' : ''}`}
-              >
-                <div className="fd-mem-receipt-main">
-                  {r.ok ? (
-                    <Check size={12} className="fd-mem-ok-ico" />
-                  ) : (
-                    <AlertTriangle size={12} className="fd-mem-err-ico" />
-                  )}
-                  <span className={`fd-mem-tag${dest !== 'memfw' ? ' is-sup' : ''}`}>
-                    {DESTINATION_LABELS[dest] || dest}
-                  </span>
-                  <span className="fd-mem-receipt-title">{r.title}</span>
-                  {r.id && <code className="fd-mem-id mono">#{r.id.slice(0, 18)}</code>}
-                  {r.supersededMemoryId && (
-                    <span className="fd-mem-tag is-sup">替换 #{r.supersededMemoryId.slice(0, 10)}</span>
-                  )}
-                  {isUndone && <span className="fd-mem-tag">{dest === 'harness' ? '已回滚' : '已撤销删除'}</span>}
-                  {!r.ok && r.error && <span className="fd-mem-err-text">{r.error}</span>}
-                </div>
-                {canUndo && r.id && (
-                  <button
-                    type="button"
-                    className={`fd-btn-ghost fd-btn-xs${armed ? ' is-danger' : ''}`}
-                    disabled={undoingId === r.id}
-                    onClick={async () => {
-                      if (!armed) {
-                        setConfirmUndoId(r.id!)
-                        return
-                      }
-                      setUndoingId(r.id!)
-                      try {
-                        await onUndoItem!(r.id!)
-                      } finally {
-                        setUndoingId(null)
-                        setConfirmUndoId(null)
-                      }
-                    }}
-                  >
-                    {armed ? <Trash2 size={11} /> : <RotateCcw size={11} />}
-                    <span>
-                      {undoingId === r.id
-                        ? '处理中…'
-                        : armed
-                          ? dest === 'harness'
-                            ? '确认回滚'
-                            : '确认撤销'
-                          : dest === 'harness'
-                            ? '回滚'
-                            : '撤销'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      </div>
-    )
+    return <MemoryProposalReceipt proposal={proposal} onUndoItem={onUndoItem} />
   }
 
-  // 3. Pending real-time selection & confirmation state
   const prevErrorsByItem = new Map<string, string>()
   for (const r of proposal.results || []) {
     if (!r.ok && r.error) prevErrorsByItem.set(r.itemId, r.error)
@@ -457,9 +218,7 @@ export function MemoryProposalCard({
           >
             <option value="">去向…</option>
             {DESTINATION_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                全部 → {opt.label}
-              </option>
+              <option key={opt.value} value={opt.value}>全部至 {opt.label}</option>
             ))}
           </select>
           <select
@@ -476,9 +235,7 @@ export function MemoryProposalCard({
           >
             <option value="">类型…</option>
             {TYPE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                全部设为 {opt.label}
-              </option>
+              <option key={opt.value} value={opt.value}>全部设为 {opt.label}</option>
             ))}
           </select>
           <select
@@ -496,9 +253,7 @@ export function MemoryProposalCard({
             <option value="__none__">隐私…</option>
             <option value="__default__">全部设为默认隐私</option>
             {PRIVACY_OPTIONS.filter((opt) => opt.value !== '').map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                全部设为 {opt.label}
-              </option>
+              <option key={opt.value} value={opt.value}>全部设为 {opt.label}</option>
             ))}
           </select>
         </div>
@@ -507,9 +262,7 @@ export function MemoryProposalCard({
       {proposal.partialCommit && committedCount > 0 && (
         <div className="fd-mem-partial-banner" role="status">
           <Check size={12} className="fd-mem-ok-ico" />
-          <span>
-            本批次已有 {committedCount} 条安全记忆写入成功（已锁定防重复提交）；其余受拦截条目需核对后二次确认。
-          </span>
+          <span>本批次已有 {committedCount} 条安全记忆写入成功（已锁定防重复提交）；其余受拦截条目需核对后二次确认。</span>
         </div>
       )}
 
@@ -518,29 +271,19 @@ export function MemoryProposalCard({
           const d = drafts[it.id]
           if (!d) return null
           const isCommitted = committedItemIds.has(it.id)
-          const committedMeta = committedResultByItem.get(it.id)
-          const committedId = it.committedMemoryId || committedMeta?.id || null
+          const committedId = it.committedMemoryId || committedResultByItem.get(it.id)?.id || null
           const tainted = !isCommitted && isItemTainted(it)
           const taintSev = String(it.taintSeverity || blockedResultByItem.get(it.id)?.severity || 'high').toUpperCase()
           const itemDisabled = busy || isCommitted
-          const simList = it.similarMemories || []
-          const firstSim = simList[0] || null
+          const firstSim = it.similarMemories?.[0] || null
           const itemErr = isCommitted ? undefined : prevErrorsByItem.get(it.id)
           const gateProb =
-            typeof it.memoryGate?.worthSavingProb === 'number'
-              ? `${Math.round(it.memoryGate.worthSavingProb * 100)}%`
-              : null
+            typeof it.memoryGate?.worthSavingProb === 'number' ? `${Math.round(it.memoryGate.worthSavingProb * 100)}%` : null
 
           return (
             <div
               key={it.id}
-              className={`fd-mem-item${
-                isCommitted
-                  ? ' is-committed'
-                  : d.selected
-                    ? ' is-selected'
-                    : ' is-unselected'
-              }${tainted ? ' is-tainted' : ''}`}
+              className={`fd-mem-item${isCommitted ? ' is-committed' : d.selected ? ' is-selected' : ' is-unselected'}${tainted ? ' is-tainted' : ''}`}
               data-mem-item-id={it.id}
               data-mem-tainted={tainted ? 'true' : undefined}
               data-mem-committed={isCommitted ? 'true' : undefined}
@@ -576,17 +319,12 @@ export function MemoryProposalCard({
                   value={d.destination}
                   disabled={itemDisabled}
                   onChange={(e) =>
-                    updateDraft(it.id, {
-                      destination:
-                        e.target.value === 'skill' || e.target.value === 'harness' ? e.target.value : 'memfw'
-                    })
+                    updateDraft(it.id, { destination: e.target.value === 'skill' || e.target.value === 'harness' ? e.target.value : 'memfw' })
                   }
                   aria-label="沉淀去向"
                 >
                   {DESTINATION_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      → {opt.label}
-                    </option>
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
                 </select>
                 <select
@@ -597,9 +335,7 @@ export function MemoryProposalCard({
                   aria-label="条目类型"
                 >
                   {TYPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
                 </select>
                 {d.destination === 'memfw' && (
@@ -611,9 +347,7 @@ export function MemoryProposalCard({
                     aria-label="隐私级别"
                   >
                     {PRIVACY_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </select>
                 )}
@@ -623,10 +357,7 @@ export function MemoryProposalCard({
                     value={d.action}
                     disabled={itemDisabled}
                     onChange={(e) =>
-                      updateDraft(it.id, {
-                        action: e.target.value === 'supersede' ? 'supersede' : 'add',
-                        targetMemoryId: d.targetMemoryId || firstSim.id
-                      })
+                      updateDraft(it.id, { action: e.target.value === 'supersede' ? 'supersede' : 'add', targetMemoryId: d.targetMemoryId || firstSim.id })
                     }
                     aria-label="写入方式"
                   >
@@ -640,15 +371,9 @@ export function MemoryProposalCard({
                     <span>疑似污染 · {taintSev} · 需二次确认</span>
                   </span>
                 )}
-                {d.destination === 'harness' && d.domain && (
-                  <span className="fd-mem-tag is-sup">项目: {d.domain}</span>
-                )}
-                {d.destination === 'memfw' && it.recommendedAction === 'skip' && (
-                  <span className="fd-mem-tag is-warn">疑似重复 · 默认未勾</span>
-                )}
-                {d.destination === 'memfw' && it.recommendedAction === 'supersede' && (
-                  <span className="fd-mem-tag is-sup">建议替换旧记忆</span>
-                )}
+                {d.destination === 'harness' && d.domain && <span className="fd-mem-tag is-sup">项目: {d.domain}</span>}
+                {d.destination === 'memfw' && it.recommendedAction === 'skip' && <span className="fd-mem-tag is-warn">疑似重复 · 默认未勾</span>}
+                {d.destination === 'memfw' && it.recommendedAction === 'supersede' && <span className="fd-mem-tag is-sup">建议替换旧记忆</span>}
                 {gateProb && d.destination === 'memfw' && <span className="fd-mem-tag">Gate4 {gateProb}</span>}
               </div>
 
@@ -662,9 +387,7 @@ export function MemoryProposalCard({
               {d.destination === 'memfw' && firstSim && (
                 <div className="fd-mem-similar">
                   <GitCompareArrows size={11} />
-                  <span>
-                    库中相似记忆 <code className="mono">#{firstSim.id.slice(0, 10)}</code> · {firstSim.title}
-                  </span>
+                  <span>库中相似记忆 <code className="mono">#{firstSim.id.slice(0, 10)}</code> · {firstSim.title}</span>
                 </div>
               )}
 
@@ -675,7 +398,7 @@ export function MemoryProposalCard({
                     className="fd-mem-sub-input"
                     value={d.cue}
                     disabled={itemDisabled}
-                    placeholder="Cue（触发场景：什么报错/现象时启用此规则）"
+                    placeholder="Cue（触发场景：什么报错/现象时启用）"
                     onChange={(e) => updateDraft(it.id, { cue: e.target.value })}
                   />
                   <input
@@ -683,7 +406,7 @@ export function MemoryProposalCard({
                     className="fd-mem-sub-input"
                     value={d.evidence}
                     disabled={itemDisabled}
-                    placeholder="Evidence（实证依据 · 必填：真实命令/测试输出/截图证明）"
+                    placeholder="Evidence（实证依据：命令/测试输出）"
                     onChange={(e) => updateDraft(it.id, { evidence: e.target.value })}
                   />
                 </div>
@@ -695,7 +418,7 @@ export function MemoryProposalCard({
                   className="fd-mem-sub-input"
                   value={d.evidence}
                   disabled={itemDisabled}
-                  placeholder="Evidence（变更依据：哪次轨迹/测试证明需要追加此项目规则）"
+                  placeholder="Evidence（变更依据：哪次轨迹/测试证明）"
                   onChange={(e) => updateDraft(it.id, { evidence: e.target.value })}
                 />
               )}
@@ -732,27 +455,15 @@ export function MemoryProposalCard({
             <ShieldAlert size={13} />
             <span>
               已选 {selectedTaintedItems.length} 条疑似污染提案（最高风险{' '}
-              {highestSeverityLabel(
-                selectedTaintedItems.map((it) => it.taintSeverity || blockedResultByItem.get(it.id)?.severity)
-              )}
-              ）。请核对上述内容后再次点击确认强制写入；若修改内容或勾选，二次确认将自动重置。
+              {highestSeverityLabel(selectedTaintedItems.map((it) => it.taintSeverity || blockedResultByItem.get(it.id)?.severity))}
+              ）。请核对内容后再次点击确认强制写入；修改后将自动重置。
             </span>
           </div>
           <div className="fd-row-gap">
-            <button
-              type="button"
-              className="fd-btn-ghost fd-btn-xs"
-              disabled={busy}
-              onClick={() => setArmedTaintedDigest(null)}
-            >
+            <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={busy} onClick={() => setArmedTaintedDigest(null)}>
               取消二次确认
             </button>
-            <button
-              type="button"
-              className="fd-btn-danger fd-btn-sm"
-              disabled={busy || selectedCount === 0}
-              onClick={handlePrimaryConfirmClick}
-            >
+            <button type="button" className="fd-btn-danger fd-btn-sm" disabled={busy || selectedCount === 0} onClick={handlePrimaryConfirmClick}>
               <ShieldAlert size={12} />
               <span>{busy ? '写入中…' : `确认风险并写入（${selectedCount} 项）`}</span>
             </button>
@@ -767,12 +478,7 @@ export function MemoryProposalCard({
             : '勾选并核对后才正式生效（支持 memfw / Skill Hub / 项目 Harness 一卡分流）'}
         </span>
         {!isSecondConfirmArmed && (
-          <button
-            type="button"
-            className="fd-btn-primary fd-btn-sm"
-            disabled={busy || selectedCount === 0}
-            onClick={handlePrimaryConfirmClick}
-          >
+          <button type="button" className="fd-btn-primary fd-btn-sm" disabled={busy || selectedCount === 0} onClick={handlePrimaryConfirmClick}>
             {needsTaintedSecondConfirm ? <ShieldAlert size={12} /> : <BookmarkCheck size={12} />}
             <span>
               {busy

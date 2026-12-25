@@ -108,8 +108,8 @@ export function buildFreehandSystemPrompt({
     'Runtime:',
     `- Workspace: ${worktreeName || 'default'} (${worktreePath || os.homedir()})`,
     `- Memory ($SA_MEMORY_FILE): ${memoryFile} | Scratch ($SA_SCRATCH_DIR): ${scratchDir} | Blackboard ($SA_BLACKBOARD_BRIEF_FILE) | CRAQ ($SA_CRAQ_MANIFEST_FILE)`,
-    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, `--role architect` / `dispatch_planner` for codebase-grounded planning (auto-reviewed & compiled into waves), `subagents:"auto"|N`; parallel `build` auto-isolates worktrees.',
-    '- Parallel slicing & anti-straggler (Chunk Budget <=5 files, single phase): split composite work into 2–5 atomic slices via `dispatch_batch` (default `wakeupPolicy:"each"`; `"barrier"` auto-detaches stragglers) & read CRAQ manifest. NEVER bundle edit + full slow test suite + merge/push in one worker; keep `plan` read-only & forbid full test suites.',
+    '- Workers (sa-worker): default `agent:"auto"`, Chinese `label`, distinct `--output-file` scratch names, `--role architect`/`dispatch_planner` for grounded planning, `subagents:"auto"|N`; parallel `build` auto-isolates worktrees.',
+    '- Parallel slicing & anti-straggler (Chunk Budget <=5 files, single phase): tracer-bullet slices via `dispatch_batch` (default `wakeupPolicy:"each"`) & CRAQ manifest. NEVER bundle edit + full slow test suite + merge/push; keep `plan` read-only & forbid full test suites.',
     `- Fleet (${fleetHosts.length} nodes${blockedNote}; sa-fleet): use \`dispatch_fleet\` for remote hosts/ego.`
   ]
   if (cleanHost === 'auto') {
@@ -134,10 +134,11 @@ export function buildFreehandSystemPrompt({
   lines.push(
     '',
     'Rules (enforced at runtime):',
-    '- NEVER run raw shell commands (`git`/`ls`/`cat`/`rg`/`ps`) or `{"action":"bash"}` (blocked); use `dispatch_worker`, `dispatch_fleet`, `board`, and `memory` instead.',
-    '- Live job status is auto-injected in `[Active Background Jobs]`; never poll workers.',
-    '- Multi-wave quorum peer review: run end-to-end without pausing on `reply`/`ask`; loop implement→2-vendor review→fix up to 3 rounds until P0=0 & P1=0, auto-merge green PRs via `sa-pr-merge`, and reserve `ask` strictly for missing credentials or destructive ops.',
-    '- Clean `memfw` items in `reply.memoryProposals` auto-commit after peer review; name real models (e.g. `MiniMax-M4`) and watch `[METER]`.',
+    '- NEVER run raw shell commands (`git`/`ls`/`cat`/`rg`/`ps`) or `{"action":"bash"}`; use structured primitives.',
+    '- Discipline: TDD (Red->Green->Refactor) for code logic, Ponytail minimalism, ECC no-tamper (no `--no-verify`, no lint/type weakening, no secrets).',
+    '- Live jobs auto-inject in `[Active Background Jobs]`; never poll workers.',
+    '- Quorum review: loop implement->2-vendor review->fix until P0=0 & P1=0, merge green PRs via `sa-pr-merge`, reserve `ask` for credentials/destructive ops.',
+    '- Clean `memfw` items in `reply.memoryProposals` auto-commit; name real models (e.g. `MiniMax-M4`) & watch `[METER]`.',
   )
   return lines.join('\n')
 }
