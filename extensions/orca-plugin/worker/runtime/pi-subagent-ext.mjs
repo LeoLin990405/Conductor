@@ -493,6 +493,8 @@ export function createConcurrencySemaphore(limit) {
 export default function conductorPiSubagentExtension(pi) {
   const cfg = resolveSubagentConfig(process.env)
   if (!cfg.enabled) return
+  if (globalThis.__conductorPiSubagentRegistered && pi?.__isRealPi !== false) return
+  if (pi?.__isRealPi !== false) globalThis.__conductorPiSubagentRegistered = true
   const semaphore = createConcurrencySemaphore(cfg.maxConcurrency)
 
   pi.on('tool_result', (event) => {

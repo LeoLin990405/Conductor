@@ -367,12 +367,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'claude',
     aliases: ['claude', 'anthropic', 'claude-code'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'native-chat',
     supportsSubagents: true,
     maxParallelSubagents: 4,
     nativeSlashCommands: ['/review', '/plan', '/compact', '/security', '/status'],
     promptEmulatedSlashCommands: ['/test', '/explain', '/diff', '/fix'],
     unsupportedSlashCommands: [],
-    notes: 'Supports native slash commands and native --permission-mode plan / --autocompact flags in headless -p stream-json mode.'
+    notes: 'Supports Orca native Chat harness + headless -p stream-json with native slash commands and full parallel subagents.'
   }),
   codex: freezeProfile({
     id: 'codex',
@@ -381,12 +383,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'codex',
     aliases: ['codex', 'openai'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'native-chat',
     supportsSubagents: true,
     maxParallelSubagents: 4,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `codex exec --json` uses prompt-emulated slash directives with native read-only sandbox (-s read-only) and model_auto_compact_token_limit.'
+    notes: 'Supports Orca native Chat harness + headless `codex exec --json` with native read-only sandbox and parallel subagents.'
   }),
   'glm-53': freezeProfile({
     id: 'glm-53',
@@ -395,12 +399,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'zcode',
     aliases: ['glm-53', 'zcode', 'glm', 'zhipu', 'zai'],
     supportsHeadless: true,
+    orcaNativeHarness: false,
+    orcaNativeTransport: 'terminal-only',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `zcode -p --mode yolo` supports native background subagents and enforces plan read-only via --disallowed-tools Edit Write.'
+    notes: 'No Orca native Chat/ACP harness yet; runs via direct headless `zcode -p --mode yolo --output-format stream-json` with native subagents.'
   }),
   'minimax-m3': freezeProfile({
     id: 'minimax-m3',
@@ -409,12 +415,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'mcode',
     aliases: ['minimax-m3', 'minimax', 'minimax-code', 'mcode'],
     supportsHeadless: true,
+    orcaNativeHarness: false,
+    orcaNativeTransport: 'terminal-only',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `mcode exec --output-format stream-json` supports native subagent delegation with --permission off|full.'
+    notes: 'No Orca native Chat/ACP harness yet; runs via direct headless `mcode exec --output-format stream-json` with native subagents.'
   }),
   'doubao-21': freezeProfile({
     id: 'doubao-21',
@@ -423,12 +431,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'omp',
     aliases: ['doubao-21', 'doubao', 'omp', 'bytedance'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'acp',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `omp -p --no-session --mode json` ships built-in parallel `task` + `wait` subagent tools.'
+    notes: 'Supports Orca native ACP harness (`omp acp`) + direct headless `omp -p --mode json` with built-in parallel `task` + `wait` subagent tools.'
   }),
   'qwen-code': freezeProfile({
     id: 'qwen-code',
@@ -437,12 +447,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'qwen',
     aliases: ['qwen-code', 'qwen', 'alibaba', 'alibaba-token-plan'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'acp',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `qwen -p --yolo` supports native subagents bounded via --max-subagent-depth 1.'
+    notes: 'Supports Orca native ACP harness (`qwen --acp`) + direct headless `qwen -p --yolo --max-subagent-depth 1`.'
   }),
   'step-5': freezeProfile({
     id: 'step-5',
@@ -451,12 +463,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'pi',
     aliases: ['step-5', 'step', 'pi', 'stepfun'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'jsonl-rpc',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `pi -p --no-session --mode json` loads Conductor managed `-e pi-subagent-ext.mjs` for bounded L2 subagents and enforces plan read-only via --exclude-tools edit,write.'
+    notes: 'Supports Orca native `jsonl-rpc` Chat harness (via synced ~/.pi/agent/extensions/conductor-subagent.mjs) + direct headless `pi -e pi-subagent-ext.mjs`.'
   }),
   dsh: freezeProfile({
     id: 'dsh',
@@ -465,12 +479,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'dsh',
     aliases: ['dsh', 'deepseek'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'native-chat',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `dsh headless --json` supports structured JSONL streaming, --permission-mode read-only, and prompt-emulated slash directives.'
+    notes: 'Supports Orca native Chat harness (`--surface chat`) + direct headless `dsh headless --json`.'
   }),
   'local-qwen': freezeProfile({
     id: 'local-qwen',
@@ -479,12 +495,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'opencode',
     aliases: ['local-qwen', 'local', 'opencode'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'native-harness',
     supportsSubagents: true,
     maxParallelSubagents: 2,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: LOCAL_EMULATED_COMMANDS,
     unsupportedSlashCommands: ['/compact'],
-    notes: 'Local unmetered model via `opencode run --auto --archived`; supports conservatively bounded OpenCode subagents with no persistent session /compact.'
+    notes: 'Supports Orca native OpenCode harness + direct `opencode run --auto --archived` with conservatively bounded subagents.'
   }),
   cursor: freezeProfile({
     id: 'cursor',
@@ -493,6 +511,8 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'cursor',
     aliases: ['cursor'],
     supportsHeadless: false,
+    orcaNativeHarness: false,
+    orcaNativeTransport: 'acp-interactive',
     supportsSubagents: false,
     maxParallelSubagents: 0,
     nativeSlashCommands: [],
@@ -507,12 +527,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'grok',
     aliases: ['grok', 'xai'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'stdio-agent',
     supportsSubagents: true,
     maxParallelSubagents: 2,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `grok -p --always-approve --output-format stream-json` supports native subagents and enforces plan mode via `--disallowed-tools write,search_replace --no-plan`.'
+    notes: 'Supports Orca native stdio harness (`grok agent stdio`) + direct headless `grok -p --output-format stream-json`.'
   }),
   'kimi-k31': freezeProfile({
     id: 'kimi-k31',
@@ -521,12 +543,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'kimi',
     aliases: ['kimi-k31', 'kimi', 'moonshot'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'acp',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `kimi -p` supports native Agent/AgentSwarm subagents; forbids combining -p with --plan/--yolo so read-only constraints are enforced via prompt directive.'
+    notes: 'Supports Orca native ACP harness (`kimi acp`) + direct headless `kimi -p` with Agent/AgentSwarm subagents.'
   }),
   'mimo-code': freezeProfile({
     id: 'mimo-code',
@@ -535,12 +559,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'mimo',
     aliases: ['mimo-code', 'mimo', 'xiaomi'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'acp',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `mimo run --yolo --dir <cwd>` supports native OpenCode explore/general subagents.'
+    notes: 'Supports Orca native ACP harness (`mimo acp`) + direct headless `mimo run --yolo --dir <cwd>` with explore/general subagents.'
   }),
   antigravity: freezeProfile({
     id: 'antigravity',
@@ -549,12 +575,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'agy',
     aliases: ['antigravity', 'agy', 'google'],
     supportsHeadless: true,
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'acp',
     supportsSubagents: true,
     maxParallelSubagents: 4,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Headless `agy --mode plan|auto -p=<prompt>` uses prompt-emulated slash directives with full subagent capability.'
+    notes: 'Supports Orca native ACP harness (`agy acp`) + direct headless `agy --mode plan|auto -p=<prompt>` with full subagent capability.'
   }),
   'manus-research': freezeProfile({
     id: 'manus-research',
@@ -563,6 +591,8 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: null,
     aliases: ['manus-research', 'manus'],
     supportsHeadless: false,
+    orcaNativeHarness: false,
+    orcaNativeTransport: 'none',
     supportsSubagents: false,
     maxParallelSubagents: 0,
     nativeSlashCommands: [],

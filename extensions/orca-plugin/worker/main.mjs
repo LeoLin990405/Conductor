@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { addSkillPack } from './knowledge/index.mjs'
+import { ensurePiNativeSubagentExtension } from './runtime/index.mjs'
 import {
   DEFAULT_CONTROL_SOCKET_PATH,
   buildControlSocketHandlers,
@@ -494,6 +495,14 @@ export function createWorkerRuntime(orca, options = {}) {
     registerCommands()
     registerEvents()
     registerHooks()
+
+    // Keep StepFun (`pi`) managed subagent extension synced into ~/.pi/agent/extensions/
+    // so Orca native `jsonl-rpc` Chat sessions expose the bounded `subagent` tool too.
+    try {
+      ensurePiNativeSubagentExtension()
+    } catch {
+      // non-fatal best-effort
+    }
 
     await syncSettings()
     await refreshOrcaContext()

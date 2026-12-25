@@ -46,6 +46,7 @@ import {
   CONTEXT_PRESETS,
   PI_SUBAGENT_EXT_PATH,
   computeSubagentBudget,
+  ensurePiNativeSubagentExtension,
   expandSlashCommandPrompt,
   getSubagentToolHint,
   isAgentExcluded,
@@ -57,6 +58,7 @@ import {
   resolveClaudeMcpArgs,
   resolveClaudeMcpIsolationMode,
   resolveEffectiveModelLabel,
+  resolveOrcaNativeHarnessEligibility,
   resolveProfile,
   resolveWorkerExecutionProfile,
   runHeadlessWorker,
@@ -138,6 +140,7 @@ function parseArgs(argv) {
     context: null,
     subagents: 'auto',
     parallelCount: null,
+    backend: process.env.SA_EXECUTION_BACKEND || 'auto',
     allowGlobalMcp: false,
     mcpConfigPath: null,
     mcpProfiles: [],
@@ -192,6 +195,14 @@ function parseArgs(argv) {
     }
     else if (a === '--parallel-count') opts.parallelCount = normalizeParallelCountFlag(argv[++i])
     else if (a.startsWith('--parallel-count=')) opts.parallelCount = normalizeParallelCountFlag(a.slice('--parallel-count='.length))
+    else if (a === '--backend' || a.startsWith('--backend=')) {
+      const rawBackend = String(a === '--backend' ? argv[++i] : a.slice('--backend='.length)).trim().toLowerCase()
+      if (!['auto', 'orca', 'direct'].includes(rawBackend)) {
+        console.error(`[sa-worker] error: invalid --backend "${rawBackend}" (allowed: auto, orca, direct)`)
+        process.exit(2)
+      }
+      opts.backend = rawBackend
+    }
     else if (a === '--skills' || a.startsWith('--skills=') || a === '--skill' || a.startsWith('--skill=')) {
       hasSkillsFlag = true
       const isEq = a.includes('=')
@@ -936,14 +947,20 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     })
     const effModel = resolveEffectiveModelLabel(chosen, profile)
     const dryRunModel = resolveLaunchedModelForAgent(chosen, profile, effModel)
+    const dryRunElig = resolveOrcaNativeHarnessEligibility({
+      agent: chosen,
+      mcpConfigPath: opts.mcpConfigPath,
+      executionBackend: opts.backend
+    })
     const dryRunToolHint = subagentBudget.maxSubagents > 0 ? getSubagentToolHint(chosen.orcaAgent) : ''
     const dryRunPrompt = dryRunToolHint ? `${prompt}\n\n${dryRunToolHint}` : prompt
     const modelTag = dryRunModel ? `, model=${dryRunModel}${effModel.isDefault && dryRunModel === effModel.model ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
     const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
+    const harnessTag = `, harness=${dryRunElig.eligible ? `orca-native(${dryRunElig.transport})` : 'direct-cli'}`
     const mcpTag = `, mcp=${mcpIsolation}`
     emitWorkerMeta(
-      `[sa-worker] agent=${chosen.id} (${chosen.label}, vendor=${chosen.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}${mcpTag}, idle=${idleSec}s, max=${maxSec}s)`
+      `[sa-worker] agent=${chosen.id} (${chosen.label}, vendor=${chosen.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}${harnessTag}${mcpTag}, idle=${idleSec}s, max=${maxSec}s)`
     )
     process.stdout.write(
       `${JSON.stringify({
@@ -953,6 +970,9 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         role: opts.role,
         mode: profile.mode,
         effort: profile.effort,
+        executionBackend: opts.backend,
+        orcaNativeHarness: dryRunElig.eligible,
+        orcaNativeTransport: dryRunElig.transport,
         mcpIsolation,
         mcpGrantEnforced: hasExplicitMcpGrant
           ? agentSupportsMcpConfigGrant(chosen)
@@ -1009,9 +1029,18 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
     const modelTag = launchedModel ? `, model=${launchedModel}${effModel.isDefault && launchedModel === effModel.model ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
     const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
+    const runElig = resolveOrcaNativeHarnessEligibility({
+      agent,
+      mcpConfigPath: opts.mcpConfigPath,
+      executionBackend: opts.backend
+    })
+    const harnessTag = `, harness=${runElig.eligible ? `orca-native(${runElig.transport})` : 'direct-cli'}`
     const mcpTag = mcpIsolation !== 'strict' ? `, mcp=${mcpIsolation}` : ''
+    if (agent?.orcaAgent === 'pi' && subagentBudget.maxSubagents > 0) {
+      ensurePiNativeSubagentExtension()
+    }
     emitWorkerMeta(
-      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}${mcpTag}, idle=${idleSec}s, max=${maxSec}s)`
+      `[sa-worker] agent=${agent.id} (${agent.label}, vendor=${agent.vendor}, mode=${profile.mode}, effort=${profile.effort}${modelTag}${providerTag}${profile.context && profile.context !== 'auto' ? `, context=${profile.context}` : ''}${subagentTag}${harnessTag}${mcpTag}, idle=${idleSec}s, max=${maxSec}s)`
     )
     let result
     if (agent.kind === 'direct-bridge' && agent.bridgeUrl) {
@@ -1038,6 +1067,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         allowGlobalMcp: opts.allowGlobalMcp,
         mcpConfigPath: opts.mcpConfigPath,
         maxSubagents: subagentBudget.maxSubagents,
+        executionBackend: opts.backend,
         timeoutMs,
         slidingTimeout: true,
         maxTimeoutMs: Math.min(7200_000, Math.max(timeoutMs * 2, 4800_000)),
@@ -1077,6 +1107,8 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       `[sa-worker:provenance] ${JSON.stringify({
         agentId: agent.id,
         vendor: agent.vendor,
+        harness: result?.harness || 'direct-cli',
+        ...(result?.orcaSessionId ? { orcaSessionId: result.orcaSessionId } : {}),
         requestedModel: opts.model || null,
         configuredModel: launchedModel || null,
         actualModel: runtime?.model || null,

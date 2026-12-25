@@ -30,6 +30,7 @@ import {
   parseStructuredCliEvent,
   stripAnsi
 } from './cli-event-parsers.mjs'
+import { runOrcaNativeHarnessWorker } from './orca-native-harness.mjs'
 
 export {
   CLI_CAPABILITIES,
@@ -393,7 +394,7 @@ export function probeChildProcessTreeCpu(rootPid) {
  * Execute a silent background worker CLI process with live streaming progress,
  * clean timeout & abort handling, and clean final output extraction.
  */
-export function runHeadlessWorker({
+export async function runHeadlessWorker({
   agent,
   prompt,
   cwd,
@@ -404,6 +405,8 @@ export function runHeadlessWorker({
   allowGlobalMcp = false,
   mcpConfigPath = null,
   maxSubagents = null,
+  executionBackend = process.env.SA_EXECUTION_BACKEND || 'auto',
+  orcaNativeRunner = null,
   timeoutMs = 30 * 60 * 1000,
   slidingTimeout = false,
   maxTimeoutMs = 0,
@@ -420,6 +423,42 @@ export function runHeadlessWorker({
   onProgress = null,
   spawnImpl = spawn
 } = {}) {
+  const effectiveBackend = String(executionBackend || 'auto').trim().toLowerCase()
+  const shouldTryOrcaNative =
+    effectiveBackend !== 'direct' &&
+    (typeof orcaNativeRunner === 'function' || spawnImpl === spawn)
+
+  if (shouldTryOrcaNative) {
+    const nativeFn = typeof orcaNativeRunner === 'function' ? orcaNativeRunner : runOrcaNativeHarnessWorker
+    const nativeRes = await nativeFn({
+      agent,
+      prompt,
+      cwd,
+      mode,
+      effort,
+      model,
+      maxSubagents,
+      timeoutMs,
+      executionBackend: effectiveBackend,
+      mcpConfigPath,
+      signal,
+      onProgress
+    })
+    if (nativeRes && !nativeRes.fallbackToDirect) {
+      return nativeRes
+    }
+    if (effectiveBackend === 'orca') {
+      return {
+        ok: false,
+        exitCode: -1,
+        output: '',
+        error: `Orca 原生 Harness 不可用: ${nativeRes?.fallbackReason || 'unavailable'}`,
+        elapsedMs: 0,
+        harness: 'orca-native-chat'
+      }
+    }
+  }
+
   const tmpOutFile =
     agent?.orcaAgent === 'codex' || agent?.orcaAgent === 'minimax-code'
       ? path.join(os.tmpdir(), `sa-${agent.orcaAgent}-out-${process.pid}-${crypto.randomBytes(4).toString('hex')}.txt`)

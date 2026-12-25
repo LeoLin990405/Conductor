@@ -1,0 +1,557 @@
+/**
+ * Orca 1.4.322+ Native Agent Harness Adapter (`worker/runtime/orca-native-harness.mjs`)
+ *
+ * Bridges Conductor workers to Orca Desktop's native Structured Chat / ACP / JSONL-RPC
+ * agent harnesses (`orca agent launch --surface chat` -> `agent send` -> `agent wait` -> `agent read`)
+ * for all agents natively supported by Orca, while seamlessly falling back to Conductor's
+ * direct headless CLI runner for:
+ *   - Terminal-only agents in Orca (`zcode` / `glm-53`, `minimax-code` / `minimax-m3`)
+ *   - Unregistered ephemeral git worktrees (e.g. `.conductor-worktrees/*`)
+ *   - Per-worker strict MCP config grants (`--mcp-config`)
+ *   - Disabled agents in Orca Settings, chat surface refusal, or offline daemon
+ *
+ * Also manages `~/.pi/agent/extensions/conductor-subagent.mjs` (idempotent, symlink-safe)
+ * so StepFun (`pi`) supports bounded L2 subagent delegation even inside Orca's native
+ * `jsonl-rpc` Chat Harness without requiring `-e`.
+ *
+ * Pure Node.js 20+ ESM, zero runtime npm dependencies (`runtime -> []` DAG).
+ */
+
+import { execFile } from 'node:child_process'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+import {
+  PI_SUBAGENT_EXT_PATH,
+  resolveClaudeModelArg,
+  resolveProfile
+} from './cli-command-builders.mjs'
+
+const execFileAsync = promisify(execFile)
+
+const DEFAULT_ORCA_PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || '/usr/bin:/bin'}`
+const DEFAULT_WAIT_SLICE_SEC = 45
+const MAX_WAIT_SLICE_SEC = 120
+// `pi` auto-discovery in `~/.pi/agent/extensions/` loads `.ts`/`.js` files (ignores `.mjs`).
+const PI_GLOBAL_EXT_FILENAME = 'conductor-subagent.js'
+const LEGACY_PI_GLOBAL_EXT_FILENAME = 'conductor-subagent.mjs'
+
+function safeRealpath(p) {
+  const clean = path.resolve(String(p || ''))
+  try {
+    return fs.realpathSync(clean)
+  } catch {
+    return clean
+  }
+}
+
+function sha256Text(text) {
+  return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex')
+}
+
+/**
+ * Idempotently sync Conductor's bounded `pi-subagent-ext.mjs` into `~/.pi/agent/extensions/`
+ * so StepFun (`pi`) sessions launched through Orca's native `jsonl-rpc` Chat Harness
+ * automatically expose the `subagent` tool (with depth=1 anti-nesting & concurrency cap).
+ *
+ * Never modifies existing `orca-*.ts` extensions and refuses symlinks on the target file.
+ */
+export function ensurePiNativeSubagentExtension({
+  extensionsDir = path.join(os.homedir(), '.pi', 'agent', 'extensions'),
+  sourcePath = PI_SUBAGENT_EXT_PATH
+} = {}) {
+  try {
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      return { ok: false, synced: false, reason: 'source_missing' }
+    }
+    const sourceContent = fs.readFileSync(sourcePath, 'utf8')
+    const targetDir = path.resolve(extensionsDir)
+    const targetPath = path.join(targetDir, PI_GLOBAL_EXT_FILENAME)
+
+    fs.mkdirSync(targetDir, { recursive: true, mode: 0o755 })
+    if (fs.existsSync(targetPath)) {
+      const lst = fs.lstatSync(targetPath)
+      if (lst.isSymbolicLink()) {
+        return { ok: false, synced: false, reason: 'refused_symlink', targetPath }
+      }
+      const existing = fs.readFileSync(targetPath, 'utf8')
+      if (sha256Text(existing) === sha256Text(sourceContent)) {
+        return { ok: true, synced: false, upToDate: true, targetPath }
+      }
+    }
+
+    const tmp = `${targetPath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`
+    fs.writeFileSync(tmp, sourceContent, { encoding: 'utf8', mode: 0o644 })
+    fs.renameSync(tmp, targetPath)
+    // Remove legacy `.mjs` filename if present so ~/.pi/agent/extensions/ stays clean
+    const legacyPath = path.join(targetDir, LEGACY_PI_GLOBAL_EXT_FILENAME)
+    try {
+      if (fs.existsSync(legacyPath) && !fs.lstatSync(legacyPath).isSymbolicLink()) {
+        fs.unlinkSync(legacyPath)
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+    return { ok: true, synced: true, upToDate: false, targetPath }
+  } catch (err) {
+    return { ok: false, synced: false, reason: String(err?.message || err) }
+  }
+}
+
+/**
+ * Run an `orca ... --json` CLI command and parse its structured JSON payload.
+ * Never throws on non-zero exit if Orca printed valid JSON; returns `{ ok, exitCode, data, stderr }`.
+ */
+export async function runOrcaCliJson(args, { timeoutMs = 15_000, execFileImpl = null, env = process.env } = {}) {
+  const runner =
+    typeof execFileImpl === 'function'
+      ? execFileImpl
+      : (bin, argv, opts) => execFileAsync(bin, argv, opts)
+
+  const fullArgs = args.includes('--json') ? [...args] : [...args, '--json']
+  const opts = {
+    timeout: timeoutMs,
+    maxBuffer: 8 * 1024 * 1024,
+    env: { ...env, PATH: DEFAULT_ORCA_PATH, NO_COLOR: '1', FORCE_COLOR: '0' }
+  }
+
+  const parseJsonText = (raw) => {
+    const s = String(raw || '').trim()
+    if (!s) return null
+    try {
+      return JSON.parse(s)
+    } catch {
+      const firstBrace = s.indexOf('{')
+      const lastBrace = s.lastIndexOf('}')
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        try {
+          return JSON.parse(s.slice(firstBrace, lastBrace + 1))
+        } catch {
+          return null
+        }
+      }
+      return null
+    }
+  }
+
+  try {
+    const res = await runner('orca', fullArgs, opts)
+    const stdout = typeof res === 'string' ? res : res?.stdout || ''
+    const stderr = typeof res === 'string' ? '' : res?.stderr || ''
+    const data = parseJsonText(stdout)
+    return {
+      ok: Boolean(data ? data.ok !== false : true),
+      exitCode: 0,
+      data,
+      stdout,
+      stderr
+    }
+  } catch (err) {
+    const stdout = String(err?.stdout || '')
+    const stderr = String(err?.stderr || err?.message || '')
+    const data = parseJsonText(stdout)
+    const exitCode = Number.isFinite(Number(err?.code)) ? Number(err.code) : 1
+    return {
+      ok: false,
+      exitCode,
+      data,
+      stdout,
+      stderr,
+      error: data?.error?.message || data?.error?.code || stderr.trim() || String(err?.message || err)
+    }
+  }
+}
+
+/**
+ * Resolve a registered Orca worktree selector (`id:<repoId>::<path>` or `path:<absPath>`)
+ * matching `cwd` exactly (after realpath normalization). Returns `null` when `cwd` is an
+ * unregistered ephemeral directory (such as `.conductor-worktrees/*`) so the caller falls
+ * back cleanly to the direct CLI runner without failing.
+ */
+export async function resolveOrcaWorktreeSelectorForCwd(
+  cwd,
+  { worktrees = null, execFileImpl = null, timeoutMs = 4000 } = {}
+) {
+  if (!cwd || !String(cwd).trim()) return null
+  const targetReal = safeRealpath(cwd).replace(/\/+$/, '')
+
+  let list = Array.isArray(worktrees) ? worktrees : null
+  if (!list) {
+    const res = await runOrcaCliJson(['worktree', 'list'], { timeoutMs, execFileImpl })
+    if (!res.ok || !res.data) return null
+    list = Array.isArray(res.data?.result?.worktrees)
+      ? res.data.result.worktrees
+      : Array.isArray(res.data?.result)
+        ? res.data.result
+        : []
+  }
+
+  for (const wt of list) {
+    if (!wt || typeof wt !== 'object' || !wt.path) continue
+    const wtReal = safeRealpath(wt.path).replace(/\/+$/, '')
+    if (wtReal === targetReal) {
+      return wt.id ? `id:${wt.id}` : `path:${wt.path}`
+    }
+  }
+  return null
+}
+
+/**
+ * Determine whether a worker invocation is eligible for Orca's native Chat/ACP/RPC harness
+ * versus Conductor's direct headless CLI runner.
+ */
+export function resolveOrcaNativeHarnessEligibility({
+  agent = null,
+  mcpConfigPath = null,
+  executionBackend = 'auto'
+} = {}) {
+  const modePref = String(executionBackend || 'auto').trim().toLowerCase()
+  if (modePref === 'direct') {
+    return { eligible: false, reason: 'backend_direct_forced', transport: 'direct-cli' }
+  }
+  const profile =
+    resolveProfile(agent?.id) ||
+    resolveProfile(agent?.orcaAgent) ||
+    resolveProfile(agent?.vendor)
+  if (!profile) {
+    return { eligible: false, reason: 'unknown_agent_profile', transport: 'direct-cli' }
+  }
+  if (!profile.orcaNativeHarness) {
+    return {
+      eligible: false,
+      reason: `no_orca_native_harness:${profile.orcaNativeTransport || 'terminal-only'}`,
+      transport: profile.orcaNativeTransport || 'terminal-only'
+    }
+  }
+  if (mcpConfigPath) {
+    return {
+      eligible: false,
+      reason: 'strict_mcp_config_requires_direct_cli',
+      transport: 'direct-cli'
+    }
+  }
+  return {
+    eligible: true,
+    reason: 'orca_native_harness_ready',
+    orcaAgent: profile.orcaAgent || agent?.orcaAgent || agent?.id,
+    transport: profile.orcaNativeTransport || 'native-chat'
+  }
+}
+
+/**
+ * Normalize model + effort arguments for `orca agent launch --surface chat`.
+ * Respects Orca 1.4.322 CLI contract: `--effort` requires `--model`.
+ */
+export function buildOrcaLaunchArgs({
+  orcaAgent,
+  worktreeSelector,
+  model = null,
+  effort = null,
+  claudeConfigPath = undefined
+} = {}) {
+  const args = ['agent', 'launch', '--agent', String(orcaAgent), '--surface', 'chat', '--worktree', String(worktreeSelector)]
+  let resolvedModel = model ? String(model).trim() : ''
+  if (resolvedModel && orcaAgent === 'claude') {
+    resolvedModel = resolveClaudeModelArg(
+      resolvedModel,
+      claudeConfigPath !== undefined ? { configPath: claudeConfigPath } : undefined
+    )
+  } else if (resolvedModel && orcaAgent === 'pi' && !resolvedModel.includes('/') && /^step-/i.test(resolvedModel)) {
+    resolvedModel = `stepfun/${resolvedModel}`
+  } else if (resolvedModel && orcaAgent === 'omp' && !resolvedModel.includes('/') && /^doubao-/i.test(resolvedModel)) {
+    resolvedModel = `doubao/${resolvedModel}`
+  }
+
+  if (resolvedModel) {
+    args.push('--model', resolvedModel)
+    const cleanEffort = String(effort || '').trim().toLowerCase()
+    if (cleanEffort) {
+      const orcaEffort = cleanEffort === 'ultra' ? 'max' : cleanEffort
+      args.push('--effort', orcaEffort)
+    }
+  }
+  args.push('--json')
+  return { args, resolvedModel: resolvedModel || null }
+}
+
+/**
+ * Extract the canonical `orca_session_id:<uuid>` handle from `orca agent launch --json`.
+ */
+export function extractLaunchedChatSession(launchData) {
+  const r = launchData?.result || launchData || {}
+  const outcome = r?.outcome && typeof r.outcome === 'object' ? r.outcome : {}
+  const kind = String(outcome.kind || r.kind || '').trim().toLowerCase()
+  const rawId =
+    outcome.orcaSessionId ||
+    r.orcaSessionId ||
+    outcome.sessionId ||
+    r.sessionId ||
+    ''
+  const cleanId = String(rawId || '').trim()
+  if (!cleanId) return { ok: false, kind: kind || 'unknown', sessionId: null }
+  const sessionId = cleanId.startsWith('orca_session_id:') ? cleanId : `orca_session_id:${cleanId}`
+  if (kind && kind !== 'chat') {
+    return { ok: false, kind, sessionId, detail: String(r?.receipt?.detail || outcome.detail || '') }
+  }
+  return { ok: true, kind: kind || 'chat', sessionId }
+}
+
+/**
+ * Extract the latest assistant message and a short progress line from `orca agent read --json`.
+ */
+export function parseOrcaAgentReadEntries(readData) {
+  const r = readData?.result || readData || {}
+  const entries = Array.isArray(r.entries) ? r.entries : []
+  const state = String(r.state || '').trim().toLowerCase()
+  let lastAssistantText = ''
+  let lastProgressLine = ''
+
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i]
+    if (!e || typeof e !== 'object') continue
+    if (!lastAssistantText && e.kind === 'message' && e.role === 'assistant' && typeof e.text === 'string' && e.text.trim()) {
+      lastAssistantText = e.text.trim()
+    }
+    if (!lastProgressLine) {
+      if (e.kind === 'tool' && e.name) {
+        lastProgressLine = `调用工具 ${e.name}${e.state ? ` (${e.state})` : ''}`
+      } else if (e.kind === 'message' && e.role === 'assistant' && typeof e.text === 'string' && e.text.trim()) {
+        const ln = e.text.trim().split(/\r?\n/).filter(Boolean).at(-1) || ''
+        if (ln) lastProgressLine = ln.slice(0, 120)
+      }
+    }
+    if (lastAssistantText && lastProgressLine) break
+  }
+
+  return { state, lastAssistantText, lastProgressLine, entryCount: entries.length }
+}
+
+/**
+ * Execute one worker task over Orca Desktop's native Structured Chat / ACP / JSONL-RPC
+ * harness (`orca agent launch --surface chat` -> `send` -> `wait` -> `read`).
+ *
+ * Returns `{ fallbackToDirect: true, fallbackReason }` whenever the native path is
+ * unavailable before a turn begins (unregistered worktree, disabled agent, chat refused,
+ * daemon unreachable), allowing the caller to transparently fall back to direct CLI.
+ */
+export async function runOrcaNativeHarnessWorker({
+  agent,
+  prompt,
+  cwd,
+  mode = null,
+  effort = null,
+  model = null,
+  maxSubagents = 0,
+  timeoutMs = 30 * 60 * 1000,
+  executionBackend = 'auto',
+  mcpConfigPath = null,
+  signal = null,
+  onProgress = null,
+  worktrees = null,
+  execFileImpl = null,
+  piExtensionsDir = undefined,
+  piSourcePath = PI_SUBAGENT_EXT_PATH
+} = {}) {
+  const startedAt = Date.now()
+  const elig = resolveOrcaNativeHarnessEligibility({ agent, mcpConfigPath, executionBackend })
+  if (!elig.eligible) {
+    return { fallbackToDirect: true, fallbackReason: elig.reason }
+  }
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      exitCode: -1,
+      output: '',
+      error: '任务已取消 (aborted)',
+      elapsedMs: 0,
+      harness: 'orca-native-chat'
+    }
+  }
+
+  const worktreeSelector = await resolveOrcaWorktreeSelectorForCwd(cwd, { worktrees, execFileImpl })
+  if (!worktreeSelector) {
+    return { fallbackToDirect: true, fallbackReason: 'worktree_not_registered_in_orca' }
+  }
+
+  // For StepFun (`pi`), ensure Conductor's managed subagent extension is synced into `~/.pi/agent/extensions/`
+  // so native Orca `jsonl-rpc` Chat sessions also have the `subagent` tool available.
+  if (elig.orcaAgent === 'pi' && Number(maxSubagents) > 0) {
+    ensurePiNativeSubagentExtension({
+      ...(piExtensionsDir ? { extensionsDir: piExtensionsDir } : {}),
+      sourcePath: piSourcePath
+    })
+  }
+
+  const { args: launchArgs, resolvedModel } = buildOrcaLaunchArgs({
+    orcaAgent: elig.orcaAgent,
+    worktreeSelector,
+    model,
+    effort
+  })
+
+  const launchRes = await runOrcaCliJson(launchArgs, { timeoutMs: 25_000, execFileImpl })
+  if (!launchRes.ok || !launchRes.data) {
+    return {
+      fallbackToDirect: true,
+      fallbackReason: `orca_launch_failed:${String(launchRes.error || 'unknown').slice(0, 140)}`
+    }
+  }
+
+  const session = extractLaunchedChatSession(launchRes.data)
+  if (!session.ok || !session.sessionId) {
+    return {
+      fallbackToDirect: true,
+      fallbackReason: `orca_launch_non_chat:${session.kind || 'unknown'}${session.detail ? `:${session.detail.slice(0, 100)}` : ''}`
+    }
+  }
+
+  onProgress?.({
+    tail: `已接入 Orca 原生 ${elig.transport} 会话 (${elig.orcaAgent})`,
+    elapsedMs: Date.now() - startedAt
+  })
+
+  const cleanMode = String(mode || '').trim().toLowerCase()
+  const effectivePrompt =
+    cleanMode === 'plan' && !String(prompt || '').includes('只读规划模式')
+      ? `[只读规划模式，严禁修改任何仓库文件；如派生子代理请仅使用只读角色（如 scout / reviewer / planner）]\n\n${String(prompt || '').trim()}`
+      : String(prompt || '').trim()
+
+  const sendRes = await runOrcaCliJson(['agent', 'send', session.sessionId, effectivePrompt], {
+    timeoutMs: 25_000,
+    execFileImpl
+  })
+  const requestId = String(
+    sendRes.data?.result?.requestId ||
+      sendRes.data?.result?.request?.id ||
+      sendRes.data?.requestId ||
+      ''
+  ).trim()
+
+  if (!sendRes.ok || !requestId) {
+    return {
+      fallbackToDirect: true,
+      fallbackReason: `orca_send_failed:${String(sendRes.error || 'missing_request_id').slice(0, 140)}`
+    }
+  }
+
+  // Wait loop in bounded slices so we can stream progress from `orca agent read` and respect AbortSignal
+  const deadlineAt = timeoutMs > 0 ? startedAt + timeoutMs : 0
+  let lastReportedProgress = ''
+  let waitOutcome = null
+
+  while (true) {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        exitCode: -1,
+        output: '',
+        error: '任务已取消 (aborted)',
+        elapsedMs: Date.now() - startedAt,
+        harness: 'orca-native-chat',
+        orcaSessionId: session.sessionId
+      }
+    }
+
+    const remainingMs = deadlineAt > 0 ? deadlineAt - Date.now() : DEFAULT_WAIT_SLICE_SEC * 1000
+    if (deadlineAt > 0 && remainingMs <= 0) {
+      return {
+        ok: false,
+        exitCode: -1,
+        output: '',
+        error: `Orca 原生会话超时 (${Math.round(timeoutMs / 1000)}s)`,
+        elapsedMs: Date.now() - startedAt,
+        harness: 'orca-native-chat',
+        orcaSessionId: session.sessionId
+      }
+    }
+
+    const sliceSec = Math.max(5, Math.min(MAX_WAIT_SLICE_SEC, Math.ceil(remainingMs / 1000), DEFAULT_WAIT_SLICE_SEC))
+    const waitRes = await runOrcaCliJson(['agent', 'wait', requestId, '--timeout', String(sliceSec)], {
+      timeoutMs: (sliceSec + 15) * 1000,
+      execFileImpl
+    })
+
+    const waitStatus = String(
+      waitRes.data?.result?.status ||
+        waitRes.data?.result?.outcome?.status ||
+        waitRes.data?.status ||
+        ''
+    ).trim().toLowerCase()
+
+    if (waitRes.exitCode === 0 && (waitStatus === 'done' || !waitStatus)) {
+      waitOutcome = waitRes.data?.result || waitRes.data || {}
+      break
+    }
+
+    if (waitRes.exitCode === 2 || waitStatus === 'timed_out') {
+      // Still running — read latest progress from Orca session transcript
+      const pollRead = await runOrcaCliJson(['agent', 'read', session.sessionId, '--limit', '8'], {
+        timeoutMs: 10_000,
+        execFileImpl
+      })
+      if (pollRead.ok && pollRead.data) {
+        const parsed = parseOrcaAgentReadEntries(pollRead.data)
+        if (parsed.lastProgressLine && parsed.lastProgressLine !== lastReportedProgress) {
+          lastReportedProgress = parsed.lastProgressLine
+          onProgress?.({ tail: parsed.lastProgressLine, elapsedMs: Date.now() - startedAt })
+        }
+        if (parsed.state === 'done' && parsed.lastAssistantText) {
+          waitOutcome = { status: 'done', fromRead: true }
+          break
+        }
+      }
+      continue
+    }
+
+    // Hard terminal wait failure (refused / fenced / unproven)
+    return {
+      ok: false,
+      exitCode: waitRes.exitCode || 1,
+      output: '',
+      error: `Orca 原生会话等待失败 (${waitStatus || waitRes.error || 'unknown'})`,
+      elapsedMs: Date.now() - startedAt,
+      harness: 'orca-native-chat',
+      orcaSessionId: session.sessionId
+    }
+  }
+
+  // Read final assistant reply from Orca session
+  const finalRead = await runOrcaCliJson(['agent', 'read', session.sessionId, '--limit', '20'], {
+    timeoutMs: 15_000,
+    execFileImpl
+  })
+  const parsedFinal = finalRead.ok && finalRead.data ? parseOrcaAgentReadEntries(finalRead.data) : null
+  const turnOutcome = String(waitOutcome?.outcome || waitOutcome?.turnOutcome || '').trim().toLowerCase()
+  const failedTurn = Boolean(turnOutcome && !['success', 'completed', 'done', 'ok'].includes(turnOutcome))
+
+  if (failedTurn || !parsedFinal?.lastAssistantText) {
+    return {
+      ok: false,
+      exitCode: 1,
+      output: parsedFinal?.lastAssistantText || '',
+      error: failedTurn
+        ? `Orca 原生会话回合未成功结束 (${turnOutcome})`
+        : 'Orca 原生会话未返回有效正文',
+      elapsedMs: Date.now() - startedAt,
+      harness: 'orca-native-chat',
+      orcaSessionId: session.sessionId
+    }
+  }
+
+  return {
+    ok: true,
+    exitCode: 0,
+    output: parsedFinal.lastAssistantText,
+    error: null,
+    elapsedMs: Date.now() - startedAt,
+    harness: 'orca-native-chat',
+    orcaSessionId: session.sessionId,
+    ...(resolvedModel
+      ? { runtimeModel: { model: resolvedModel, source: 'orca-native-chat' } }
+      : {})
+  }
+}

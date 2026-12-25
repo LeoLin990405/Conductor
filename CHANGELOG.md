@@ -2,6 +2,16 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [13.7.0] — 2026-12-25
+
+### Added
+- **Hybrid Orca 1.4.322+ Native Agent Harness Adapter (`worker/runtime/orca-native-harness.mjs`, `cli-runner.mjs`, `cli-command-builders.mjs`, `bin/sa-worker`, `worker/main.mjs`)**:
+  - Classified all 13 headless CLIs by verified Orca 1.4.322 native harness support (`orcaNativeHarness` + `orcaNativeTransport`):
+    - **11 Orca Native-Harness Agents (`orcaNativeHarness: true`)**: `claude`, `codex`, `step-5` (`pi` `jsonl-rpc`), `doubao-21` (`omp` ACP), `dsh` (native chat), `antigravity` (`agy` ACP), `qwen-code` (`qwen --acp`), `mimo-code` (`mimo acp`), `grok` (`grok agent stdio`), `kimi-k31` (`kimi acp`), `local-qwen` (`opencode`).
+    - **2 Direct-CLI Fallback Agents (`orcaNativeHarness: false`)**: `glm-53` (`zcode`) and `minimax-m3` (`mcode`), which remain terminal-only in Orca 1.4.322 and execute on Conductor's direct headless `stream-json` runner with full subagent fan-out enabled.
+  - Implemented `runOrcaNativeHarnessWorker` (`orca agent launch --surface chat` -> `agent send` -> sliced `agent wait` with live `agent read` progress -> final reply extraction) with automatic, zero-failure fallback to direct CLI when running inside unregistered ephemeral `.conductor-worktrees/*`, enforcing per-worker `--mcp-config` strict isolation, or encountering disabled/offline Orca agents (overrideable via `sa-worker --backend auto|orca|direct` / `SA_EXECUTION_BACKEND`).
+  - Added symlink-safe, idempotent `ensurePiNativeSubagentExtension()` syncing `~/.pi/agent/extensions/conductor-subagent.js` on Conductor worker boot and `pi` dispatch (with double-registration guard when `-e pi-subagent-ext.mjs` is also passed), unlocking bounded L2 `subagent` delegation inside **both** Orca's native `pi` `jsonl-rpc` Chat Harness and direct headless `pi` fallback.
+
 ## [13.6.0] — 2026-12-25
 
 ### Added
