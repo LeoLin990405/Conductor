@@ -24,11 +24,23 @@ import os from 'node:os'
 import path from 'node:path'
 
 import {
+  checkLanceDbHealth,
   compileBlackboardBrief,
   readSessionBlackboard,
   recallHydratedMemories,
+  redactSecretTokens,
+  searchLanceDb,
   upsertBlackboardEntry
 } from '../knowledge/index.mjs'
+import {
+  callHomelabMcpTool,
+  fetchHomelabSummary,
+  getBlockedFleetHosts,
+  isHomelabToolAllowed,
+  loadHomelabEnv,
+  probeFleetWithHomelabOs,
+  probeNasServices
+} from '../runtime/index.mjs'
 import {
   classifyBashStep,
   compileStructuredDispatchToBash,
@@ -63,6 +75,15 @@ export const DEFAULT_THREADS_DIR = path.join(os.homedir(), '.conductor', 'thread
 
 const MAX_MEMORY_READ_CHARS = 14000
 const MAX_MEMORY_WRITE_CHARS = 64000
+const MAX_HOMELAB_OUTPUT_CHARS = 4800
+
+function formatHomelabOutput(payload) {
+  const raw = typeof payload === 'string' ? payload : JSON.stringify(payload ?? null)
+  const redacted = redactSecretTokens(raw)
+  if (redacted.length <= MAX_HOMELAB_OUTPUT_CHARS) return redacted
+  const suffix = '\n...[truncated]'
+  return `${redacted.slice(0, MAX_HOMELAB_OUTPUT_CHARS - suffix.length)}${suffix}`
+}
 
 function atomicWritePrivateFile(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
@@ -262,7 +283,8 @@ export async function executeInProcessDispatcherOp(
     scratchDir = '',
     memoryFile = '',
     memfwVaultRoot = '',
-    searchMemfwFn = null
+    searchMemfwFn = null,
+    homelabDeps = null
   } = {}
 ) {
   if (!act || typeof act !== 'object') {
@@ -573,12 +595,205 @@ export async function executeInProcessDispatcherOp(
       }
     }
 
+    if (op === 'search_lancedb') {
+      const query = String(act.query || '').trim()
+      if (!query) {
+        return {
+          ok: false,
+          op: 'search_lancedb',
+          output: '',
+          summary: '检索 LanceDB 失败',
+          error: 'memory search_lancedb requires a non-empty query'
+        }
+      }
+      const limit = Math.max(1, Math.min(20, Math.floor(Number(act.limit) || 6)))
+      const rawDomain = String(act.domain || 'memory').trim().toLowerCase()
+      const domain = rawDomain === 'knowledge' || rawDomain === 'raw' ? rawDomain : rawDomain === 'all' ? null : 'memory'
+      try {
+        const client = homelabDeps?.createLanceDbClient ? homelabDeps.createLanceDbClient() : null
+        const searchFn =
+          typeof homelabDeps?.searchLanceDb === 'function'
+            ? homelabDeps.searchLanceDb
+            : client?.search
+              ? (p) => client.search(p)
+              : searchLanceDb
+        const res = await searchFn({
+          query,
+          mode: 'hybrid',
+          limit,
+          ...(domain ? { domain } : {}),
+          includeSource: true
+        })
+        if (!res?.ok) {
+          return {
+            ok: false,
+            op: 'search_lancedb',
+            output: '',
+            summary: '检索 LanceDB 降级',
+            error: redactSecretTokens(String(res?.error || res?.errorCode || 'LanceDB unavailable')).slice(0, 260)
+          }
+        }
+        const hits = Array.isArray(res.data?.results)
+          ? res.data.results
+          : Array.isArray(res.data?.hits)
+            ? res.data.hits
+            : Array.isArray(res.data)
+              ? res.data
+              : []
+        const lines = hits.slice(0, limit).map((h, i) => {
+          const id = redactSecretTokens(String(h.source_id || h.chunk_id || `#${i + 1}`))
+          const dom = h.domain ? `[${h.domain}] ` : ''
+          const text = redactSecretTokens(String(h.text || h.snippet || h.title || '')).replace(/\s+/g, ' ').trim().slice(0, 260)
+          return `- ${dom}\`${id}\`: ${text}`
+        })
+        return {
+          ok: true,
+          op: 'search_lancedb',
+          output: (lines.length > 0 ? lines.join('\n') : '(no matching LanceDB chunks)').slice(0, 4800),
+          summary: `检索 LanceDB ${domain || 'all'} (${hits.length} 条)`
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          op: 'search_lancedb',
+          output: '',
+          summary: '检索 LanceDB 异常',
+          error: redactSecretTokens(err instanceof Error ? err.message : String(err)).slice(0, 260)
+        }
+      }
+    }
+
     return {
       ok: false,
       op,
       output: '',
       summary: '不支持的 memory 操作',
       error: `Unsupported memory op "${op}" (expected read|append|replace|search_memfw)`
+    }
+  }
+
+  if (action === 'homelab') {
+    const hd = homelabDeps && typeof homelabDeps === 'object' ? homelabDeps : {}
+    const fetchSummary = hd.fetchHomelabSummary ?? fetchHomelabSummary
+    const probeFleet = hd.probeFleetWithHomelabOs ?? probeFleetWithHomelabOs
+    const callTool = hd.callHomelabMcpTool ?? callHomelabMcpTool
+    const checkAllowed = hd.isHomelabToolAllowed ?? isHomelabToolAllowed
+    const loadEnv = hd.loadHomelabEnv ?? loadHomelabEnv
+    const probeNas = hd.probeNasServices ?? probeNasServices
+    const checkLanceDb = hd.checkLanceDbHealth ?? checkLanceDbHealth
+    const blockedHostsFn = hd.getBlockedFleetHosts ?? getBlockedFleetHosts
+
+    try {
+      if (op === 'overview') {
+        const res = await fetchSummary()
+        return {
+          ok: Boolean(res?.ok),
+          op: 'overview',
+          output: formatHomelabOutput(res),
+          summary: `Homelab 概览 (${res?.source || 'unavailable'}, 告警 ${(res?.alerts || []).length})`,
+          ...(res?.error ? { error: redactSecretTokens(String(res.error)).slice(0, 220) } : {})
+        }
+      }
+
+      if (op === 'fleet') {
+        const res = await probeFleet()
+        const blocked = new Set([
+          ...(Array.isArray(blockedHostsFn()) ? blockedHostsFn() : []),
+          ...(Array.isArray(res?.blockedHosts) ? res.blockedHosts : [])
+        ].map((h) => String(h || '').trim().toLowerCase()).filter(Boolean))
+        const visibleHosts = (Array.isArray(res?.hosts) ? res.hosts : []).filter(
+          (h) => !blocked.has(String(h?.id || '').trim().toLowerCase())
+        )
+        const onlineCount = visibleHosts.filter((h) => h?.online === true).length
+        const compactHosts = visibleHosts.map((h) => ({
+          id: h.id,
+          online: h.online,
+          ...(h.load1 !== undefined && h.load1 !== null ? { load1: h.load1 } : {}),
+          ...(h.memUsedGb !== undefined && h.memUsedGb !== null ? { memUsedGb: h.memUsedGb, memTotalGb: h.memTotalGb } : {}),
+          ...(h.tempC !== undefined && h.tempC !== null ? { tempC: h.tempC } : {}),
+          ...(h.latencyMs !== undefined && h.latencyMs !== null ? { latencyMs: h.latencyMs } : {})
+        }))
+        return {
+          ok: Boolean(res?.ok),
+          op: 'fleet',
+          output: formatHomelabOutput({ source: res?.source || 'local-cli', online: onlineCount, total: visibleHosts.length, hosts: compactHosts }),
+          summary: `机队状态 ${onlineCount}/${visibleHosts.length} 在线 (${res?.source || 'local-cli'})`
+        }
+      }
+
+      if (op === 'alerts') {
+        const res = await callTool('homelab_fleet_alerts', {})
+        return {
+          ok: Boolean(res?.ok),
+          op: 'alerts',
+          output: formatHomelabOutput(res?.ok ? res.data : { errorCode: res?.errorCode, error: res?.error }),
+          summary: res?.ok ? '获取机队告警' : '获取机队告警失败',
+          ...(res?.error ? { error: redactSecretTokens(String(res.error)).slice(0, 220) } : {})
+        }
+      }
+
+      if (op === 'nas') {
+        const probes = loadEnv()?.nasProbes || []
+        const services = await probeNas(probes)
+        const okCount = (Array.isArray(services) ? services : []).filter((s) => s?.ok).length
+        return {
+          ok: okCount > 0 || (Array.isArray(services) && services.length === 0),
+          op: 'nas',
+          output: formatHomelabOutput(services),
+          summary: `NAS 服务探测 ${okCount}/${Array.isArray(services) ? services.length : 0} 正常`
+        }
+      }
+
+      if (op === 'lancedb') {
+        const res = await checkLanceDb()
+        return {
+          ok: Boolean(res?.ok),
+          op: 'lancedb',
+          output: formatHomelabOutput(res),
+          summary: res?.ok ? 'HA500 LanceDB 健康' : 'HA500 LanceDB 不可达',
+          ...(res?.error ? { error: redactSecretTokens(String(res.error)).slice(0, 220) } : {})
+        }
+      }
+
+      if (op === 'call') {
+        const tool = typeof act.tool === 'string' ? act.tool.trim() : ''
+        if (!checkAllowed(tool)) {
+          return {
+            ok: false,
+            op: 'call',
+            errorCode: 'TOOL_NOT_ALLOWLISTED',
+            output: '',
+            summary: `拒绝非只读 Homelab 工具: ${tool || '(empty)'}`,
+            error: `Tool "${tool}" is not in HOMELAB_READONLY_TOOLS`
+          }
+        }
+        const args = act.args && typeof act.args === 'object' && !Array.isArray(act.args) ? act.args : {}
+        const res = await callTool(tool, args)
+        return {
+          ok: Boolean(res?.ok),
+          op: 'call',
+          ...(res?.errorCode ? { errorCode: res.errorCode } : {}),
+          output: formatHomelabOutput(res?.ok ? res.data : { errorCode: res?.errorCode, error: res?.error }),
+          summary: res?.ok ? `Homelab 只读调用 ${tool}` : `Homelab 调用失败 ${tool}`,
+          ...(res?.error ? { error: redactSecretTokens(String(res.error)).slice(0, 220) } : {})
+        }
+      }
+
+      return {
+        ok: false,
+        op,
+        output: '',
+        summary: '不支持的 homelab 操作',
+        error: `Unsupported homelab op "${op}" (expected overview|fleet|alerts|nas|lancedb|call)`
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        op,
+        output: '',
+        summary: 'Homelab 查询异常',
+        error: redactSecretTokens(String(err?.message || err)).slice(0, 220)
+      }
     }
   }
 

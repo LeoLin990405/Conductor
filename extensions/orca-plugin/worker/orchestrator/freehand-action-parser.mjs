@@ -28,7 +28,8 @@ const VALID_WORKER_EFFORTS = new Set(['low', 'medium', 'high', 'max'])
 const VALID_WORKER_TIERS = new Set(['fast', 'balanced', 'deep'])
 const VALID_WAKEUP_POLICIES = new Set(['each', 'barrier'])
 const VALID_BOARD_OPS = new Set(['brief', 'list', 'put', 'list_artifacts', 'read_artifact'])
-const VALID_MEMORY_OPS = new Set(['read', 'append', 'replace', 'search_memfw'])
+const VALID_MEMORY_OPS = new Set(['read', 'append', 'replace', 'search_memfw', 'search_lancedb'])
+const VALID_HOMELAB_OPS = new Set(['overview', 'fleet', 'alerts', 'nas', 'lancedb', 'call'])
 
 function hasExplicitProp(obj, key) {
   return Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined)
@@ -414,13 +415,28 @@ function normalizeFreehandActionObject(obj) {
     if (!VALID_MEMORY_OPS.has(op)) return null
     const rawLimit = Number(obj.limit ?? 6)
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.min(20, Math.floor(rawLimit))) : 6
+    const rawDomain = String(obj.domain || '').trim().toLowerCase()
+    const domain = rawDomain === 'memory' || rawDomain === 'knowledge' || rawDomain === 'all' ? rawDomain : ''
     return {
       action: 'memory',
       op,
       content: typeof obj.content === 'string' ? obj.content : '',
       query: String(obj.query || '').trim(),
+      ...(domain ? { domain } : {}),
       limit
     }
+  }
+
+  if (rawAction === 'homelab') {
+    const op = String(obj.op || '').trim().toLowerCase()
+    if (!VALID_HOMELAB_OPS.has(op)) return null
+    if (op === 'call') {
+      const tool = typeof obj.tool === 'string' ? obj.tool.trim() : ''
+      if (!tool) return null
+      const args = obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args) ? obj.args : {}
+      return { action: 'homelab', op, tool, args }
+    }
+    return { action: 'homelab', op }
   }
 
   if (rawAction === 'bash' && typeof obj.command === 'string' && obj.command.trim()) {
@@ -1131,7 +1147,7 @@ export function extractPartialReplyStream(rawAccum) {
     return { phase: 'planning_bash', content: label }
   }
 
-  if (action === 'board' || action === 'memory') {
+  if (action === 'board' || action === 'memory' || action === 'homelab') {
     return { phase: 'thinking', content: '' }
   }
 
@@ -1211,7 +1227,7 @@ export function parseFreehandActions(rawText) {
   if (
     !txt.startsWith('{') &&
     !txt.startsWith('[') &&
-    !/"action"\s*:\s*"(?:dispatch_worker|dispatch_batch|dispatch_pipeline|dispatch_planner|dispatch_fleet|board|memory|bash|ask|reply)"/.test(txt) &&
+    !/"action"\s*:\s*"(?:dispatch_worker|dispatch_batch|dispatch_pipeline|dispatch_planner|dispatch_fleet|board|memory|homelab|bash|ask|reply)"/.test(txt) &&
     !looksLikeMalformedProtocolOutput(txt)
   ) {
     return attachParseDiagnostics([{ action: 'reply', content: txt }], [], [])

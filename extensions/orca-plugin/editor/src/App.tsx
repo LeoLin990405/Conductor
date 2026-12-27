@@ -15,7 +15,7 @@ import { supervisorApi } from './lib/supervisorApi'
 import { SupervisorSnapshot, ThreadJob } from './lib/types'
 
 export default function App() {
-  const [view, setView] = useState<WorkbenchView>('chat')
+  const [view, setView] = useState<WorkbenchView>('execution')
   const [execFilter, setExecFilter] = useState<'all' | 'person' | 'working' | 'idle'>('all')
   const [showRail, setShowRail] = useState<boolean>(() => (typeof window !== 'undefined' ? window.innerWidth >= 1080 : true))
   const [railTab, setRailTab] = useState<RailTab>('tasks')

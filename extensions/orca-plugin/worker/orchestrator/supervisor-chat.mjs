@@ -43,7 +43,7 @@ import {
 import {
   getFleetHosts,
   getLocalHostId,
-  probeFleetHosts,
+  probeFleetWithHomelabOs,
   runHeadlessWorker,
   validateFleetHostId
 } from '../runtime/index.mjs'
@@ -179,7 +179,7 @@ export function createSupervisorChatManager({
   fetchImpl = globalThis.fetch,
   headlessRunner = runHeadlessWorker,
   bashRunner = runFreehandBash,
-  fleetProber = probeFleetHosts,
+  fleetProber = probeFleetWithHomelabOs,
   maxFreehandSteps = DEFAULT_FREEHAND_MAX_STEPS,
   diffStatReader = readGitDiffStat,
   workspaceBriefReader = buildInstantWorkspaceBrief,

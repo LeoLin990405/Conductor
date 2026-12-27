@@ -526,6 +526,214 @@ export interface SupervisorPolicy {
   [key: string]: any
 }
 
+export interface HomelabNasService {
+  host?: string
+  name: string
+  url?: string
+  ok?: boolean | null
+  status?: number | null
+  latencyMs?: number | null
+  details?: Record<string, any> | null
+  error?: string | null
+}
+
+export interface VectorWorkflowSourceSnapshot {
+  id: string
+  domain?: string
+  indexed?: number
+  pending?: number
+  total?: number
+  chunksLastRun?: number
+  upsertedLastRun?: number
+}
+
+export interface VectorEmbedderSnapshot {
+  id?: string
+  label?: string
+  latencyMs?: number | null
+  model?: string
+  online?: boolean
+  role?: 'primary' | 'burst' | string
+  weight?: number
+  chunksLastRun?: number
+  tunnelActive?: boolean
+  tunnelUnit?: string
+}
+
+export interface VectorWorkflowSnapshot {
+  nodeId?: string
+  ok?: boolean
+  running?: boolean
+  status?: string
+  scope?: string
+  trigger?: string
+  timerActive?: boolean
+  durationMs?: number | null
+  startedAt?: string | null
+  finishedAt?: string | null
+  error?: string | null
+  embedder?: VectorEmbedderSnapshot | null
+  embedders?: VectorEmbedderSnapshot[]
+  sources?: VectorWorkflowSourceSnapshot[]
+}
+
+export interface KnowledgeStackSnapshot {
+  lancedb?: {
+    chunks?: number
+    sources?: number
+    links?: number
+    diskMb?: number
+    embedModel?: string
+    ollamaOk?: boolean
+    online?: boolean
+    version?: string
+  } | null
+  memfw?: {
+    authoritativeRows?: number
+    available?: boolean
+    conflictsOpen?: number
+    memories?: number
+    pendingCandidates?: number
+  } | null
+  qdrant?: {
+    collection?: string
+    collections?: number
+    online?: boolean
+    points?: number
+    status?: string
+  } | null
+  qmd?: {
+    activeDocs?: number
+    available?: boolean
+    builtAt?: string
+    builtOn?: string
+    coveragePct?: number
+    indexSizeMb?: number
+    missingVectors?: number
+    vectorDocs?: number
+  } | null
+  vectorWorkflow?: VectorWorkflowSnapshot | null
+  updatedAt?: number | null
+}
+
+export interface HomelabOverviewSnapshot {
+  ok?: boolean
+  source?: 'homelab-os' | 'local-cli' | 'fallback' | string
+  n100?: {
+    wanLatencyMs?: number | null
+    latencyMs?: number | null
+    wanDownMbps?: number | null
+    wanUpMbps?: number | null
+    downMbps?: number | null
+    upMbps?: number | null
+    throughputMbps?: number | null
+    [key: string]: any
+  } | null
+  wanLatencyMs?: number | null
+  wanMbps?: number | null
+  wanDownMbps?: number | null
+  wanUpMbps?: number | null
+  alertCount?: number | null
+  alertsCount?: number | null
+  alerts?: any[]
+  tsPeers?: number | null
+  tailscalePeers?: number | null
+  peersOnline?: number | null
+  knowledgeStack?: KnowledgeStackSnapshot | null
+  nasServices?: HomelabNasService[]
+  checkedAt?: number | null
+  error?: string | null
+  [key: string]: any
+}
+
+export interface FleetHostItem {
+  id: string
+  label: string
+  os?: string
+  role?: string
+  group?: string
+  tags?: string[]
+  isLocal?: boolean
+  supportsEgo?: boolean
+  online?: boolean | null
+  ms?: number | null
+  sshStatus?: string
+  load1?: number | null
+  memUsedGb?: number | null
+  memTotalGb?: number | null
+  tempC?: number | null
+  maxTempC?: number | null
+  uptimeSec?: number | null
+}
+
+export interface LanceDbHealthSnapshot {
+  ok?: boolean
+  url?: string
+  version?: string | null
+  lanceDbVersion?: string | null
+  embeddingModel?: string | null
+  model?: string | null
+  chunks?: number | null
+  chunkCount?: number | null
+  sources?: number | null
+  latencyMs?: number | null
+  error?: string | null
+  [key: string]: any
+}
+
+export interface MemoryLifecycleStatusResponse {
+  ok?: boolean
+  queue?: {
+    pending?: number
+    count?: number
+    total?: number
+    bytes?: number
+    path?: string
+    [key: string]: any
+  } | null
+  pendingCount?: number
+  queueCount?: number
+  decay?: {
+    keep?: any[] | number
+    demote?: any[] | number
+    archive?: any[] | number
+    exempt?: any[] | number
+    counts?: {
+      keep?: number
+      demote?: number
+      archive?: number
+      exempt?: number
+      [key: string]: any
+    }
+    [key: string]: any
+  } | null
+  lancedb?: LanceDbHealthSnapshot | null
+  lanceDb?: LanceDbHealthSnapshot | null
+  checkedAt?: number | null
+  error?: string | null
+  [key: string]: any
+}
+
+export interface MemoryLifecycleProcessResponse {
+  ok?: boolean
+  dryRun?: boolean
+  processed?: number
+  semanticUsed?: boolean
+  counts?: {
+    skip?: number
+    merge?: number
+    supersede?: number
+    add?: number
+    withheld?: number
+    failed?: number
+    [key: string]: any
+  } | null
+  decisions?: any[]
+  links?: any[]
+  error?: string | null
+  [key: string]: any
+}
+
 export interface SupervisorSnapshot {
   asyncWorkers?: boolean
   autoContinueOnWakeup?: boolean
@@ -552,17 +760,11 @@ export interface SupervisorSnapshot {
     checkedAt?: number | null
     localHostId?: string
     blockedHosts?: string[]
-    hosts?: Array<{
-      id: string
-      label: string
-      os?: string
-      role?: string
-      isLocal?: boolean
-      supportsEgo?: boolean
-      online?: boolean | null
-      ms?: number | null
-      sshStatus?: string
-    }>
+    source?: 'homelab-os' | 'local-cli' | 'fallback' | string
+    overview?: HomelabOverviewSnapshot | null
+    nasServices?: HomelabNasService[]
+    alertCount?: number | null
+    hosts?: FleetHostItem[]
   }
   focusedWorkspace?: any
   runningThreadIds?: string[]

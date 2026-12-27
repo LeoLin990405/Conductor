@@ -366,11 +366,13 @@ export function TopBar({
       </div>
 
       <div className="fd-topbar-right">
-        {backlog && (totalChunks > 0 || backlog.objective) && (
-          <div className="fd-backlog-strip" title={backlog.objective || backlog.goalId || 'Meta Backlog'}>
+        {view === 'chat' && backlog && backlog.status === 'active' && (totalChunks > 0 || backlog.objective) && (
+          <div
+            className="fd-backlog-strip"
+            title={`${backlog.objective || backlog.goalId || 'Meta Backlog'} · Epoch ${backlog.metaEpoch ?? 0}`}
+          >
             <div className="fd-backlog-meta tnum">
-              <span>{doneChunks}/{totalChunks}</span>
-              <span>E{backlog.metaEpoch ?? 0}</span>
+              <span>进度 {doneChunks}/{totalChunks}</span>
             </div>
             <div className="fd-backlog-meter" aria-label={`目标进度 ${doneChunks}/${totalChunks}`}>
               <div

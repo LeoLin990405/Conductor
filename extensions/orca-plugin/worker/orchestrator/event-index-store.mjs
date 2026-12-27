@@ -1,33 +1,52 @@
 /**
- * worker/orchestrator/event-index-store.mjs — Pure-Node Incremental Read-Only Cross-Thread Event Index (v12.4.0)
+ * worker/orchestrator/event-index-store.mjs — Pure-Node Incremental Read-Only Cross-Thread Event Index (v12.4 / v17.3)
  *
  * Truth Source:
- *   Per-thread `events.jsonl` files under `threadsBaseDir` (`~/.conductor/threads/<threadId>/events.jsonl`)
- *   are ALWAYS the single source of truth. `.event-index.json` is strictly a read-only derived projection
- *   cached atomically with `0600` permissions via `writeFileAtomicPrivate`.
+ *   Per-thread `events.jsonl` (or `events/manifest.json` + `seg-*.jsonl[.gz]`) under `threadsBaseDir`
+ *   (`~/.conductor/threads/<threadId>/...`) are ALWAYS the single source of truth. Both per-thread
+ *   `<threadDir>/events/index.json` sidecar cursors and the global `.event-index.json` projection are
+ *   strictly derived, read-only, private (`0o600`), atomically persisted caches.
  *
  * Design Invariants:
- *   - Pure Node.js 20/22+ ESM, zero runtime npm dependencies, zero experimental runtime APIs.
- *   - Incremental `(mtimeMs, size)` per-thread cache: unchanged threads incur zero re-parse; deleted threads
- *     are pruned automatically; missing or corrupt `.event-index.json` rebuilds cleanly without throwing or
- *     touching any `events.jsonl`.
- *   - Traversal safety: skips hidden/dot entries and symlinks for thread directories, `events.jsonl`, and cache file.
- *   - Secret hygiene: truncates & redacts secret-like patterns across all externally derived textual fields via `redactSecretTokens`.
- *   - Strict cache validation: every cached record is allowlist-checked (`ALLOWED_INDEXED_EVENT_FIELDS`) and type-checked;
- *     tampered or invalid cache entries force a clean rebuild from `events.jsonl`.
- *   - Bounded tail reads & non-blocking async refresh: reads at most `maxReadBytesPerThread` (default 1 MiB) from the tail
- *     of each `events.jsonl` while skipping lines exceeding `maxLineBytes` (default 64 KiB).
+ *   - Pure Node.js 20/22+ ESM, zero runtime npm dependencies, zero intra-domain cycles.
+ *   - Default path delegates per-thread refreshes to `event-sidecar-index.mjs` incremental forward
+ *     cursor reads (256 KiB chunks, zero 1 MiB blind spot on large threads like 2.3 MB+).
+ *   - Explicit `maxReadBytesPerThread` preserves bounded tail-read semantics via `readBoundedTailLines`.
+ *   - Incremental `(mtimeMs, size)` global cache: unchanged threads incur zero re-parse; deleted threads
+ *     are pruned automatically; corrupt/tampered `.event-index.json` entries force a clean rebuild.
+ *   - Traversal safety: skips hidden/dot entries and symlinks for thread dirs, logs, sidecars, and cache.
+ *   - Secret hygiene: redacts secret-like patterns across all indexed textual fields via `redactSecretTokens`.
  *   - Fail-open persistence: read-only `threadsBaseDir` still returns full query results without throwing.
+ *   - Async path performs zero synchronous filesystem I/O.
  */
 
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { redactSecretTokens } from '../knowledge/index.mjs'
 import { normalizeFsPath, writeFileAtomicPrivate } from './event-log-store.mjs'
+import {
+  ALLOWED_INDEXED_EVENT_FIELDS,
+  compactIndexedEventRecord,
+  getThreadSidecarIndexPath,
+  isValidCachedEventRecord,
+  loadThreadSidecarIndex,
+  lookupThreadSparseOffset,
+  refreshThreadSidecarIndex,
+  refreshThreadSidecarIndexAsync,
+  writeFileAtomicPrivateAsync
+} from './event-sidecar-index.mjs'
+
+export {
+  ALLOWED_INDEXED_EVENT_FIELDS,
+  getThreadSidecarIndexPath,
+  isValidCachedEventRecord,
+  loadThreadSidecarIndex,
+  lookupThreadSparseOffset,
+  refreshThreadSidecarIndex,
+  refreshThreadSidecarIndexAsync
+}
 
 export const EVENT_INDEX_VERSION = 2
 export const EVENT_INDEX_FILENAME = '.event-index.json'
@@ -36,25 +55,6 @@ export const DEFAULT_QUERY_LIMIT = 50
 export const MAX_QUERY_LIMIT = 200
 export const DEFAULT_MAX_READ_BYTES_PER_THREAD = 1_048_576
 export const DEFAULT_EVENT_INDEX_MAX_LINE_BYTES = 65_536
-
-export const ALLOWED_INDEXED_EVENT_FIELDS = Object.freeze([
-  'seq',
-  'ts',
-  'threadId',
-  'turnId',
-  'type',
-  'worktreePath',
-  'worktreeName',
-  'agentId',
-  'vendor',
-  'pillKey',
-  'title',
-  'status',
-  'errorPreview',
-  'elapsedMs'
-])
-
-const ALLOWED_INDEXED_EVENT_FIELD_SET = new Set(ALLOWED_INDEXED_EVENT_FIELDS)
 
 const DEFAULT_THREADS_BASE_DIR = path.join(os.homedir(), '.conductor', 'threads')
 
@@ -79,129 +79,10 @@ function clampInt(raw, { min, max, fallback }) {
   return floored
 }
 
-function sanitizeIndexedText(raw, maxLen = 240) {
-  const str = String(raw || '').trim()
-  if (!str) return ''
-  const bounded = str.length > 4096 ? str.slice(0, 4096) : str
-  const redacted = redactSecretTokens(bounded)
-  const compact = redacted.replace(/\s+/g, ' ').trim()
-  if (!compact) return ''
-  return compact.length > maxLen ? `${compact.slice(0, Math.max(1, maxLen - 1))}…` : compact
-}
-
 function isPlainRecord(val) {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return false
   const proto = Object.getPrototypeOf(val)
   return proto === Object.prototype || proto === null
-}
-
-function isNullableBoundedString(val, maxLen) {
-  return val === null || (typeof val === 'string' && val.length <= maxLen)
-}
-
-function isBoundedString(val, maxLen) {
-  return typeof val === 'string' && val.length <= maxLen
-}
-
-function isRedactedString(val) {
-  return val === null || val === '' || redactSecretTokens(val) === val
-}
-
-/**
- * Strictly validate a cached event record from `.event-index.json` against `ALLOWED_INDEXED_EVENT_FIELDS`,
- * expected field types/bounds, and secret redaction idempotence so tampered, legacy, or unredacted cache
- * entries trigger a clean rebuild from `events.jsonl`.
- */
-export function isValidCachedEventRecord(rec, expectedThreadId) {
-  if (!isPlainRecord(rec)) return false
-  const keys = Object.keys(rec)
-  if (keys.length === 0) return false
-  for (const k of keys) {
-    if (!ALLOWED_INDEXED_EVENT_FIELD_SET.has(k)) return false
-  }
-  if (typeof rec.seq !== 'number' || !Number.isFinite(rec.seq) || rec.seq < 0) return false
-  if (typeof rec.ts !== 'number' || !Number.isFinite(rec.ts) || rec.ts < 0) return false
-  if (typeof rec.threadId !== 'string' || rec.threadId !== expectedThreadId) return false
-  if (!isNullableBoundedString(rec.turnId, 128) || !isRedactedString(rec.turnId)) return false
-  if (
-    typeof rec.type !== 'string' ||
-    rec.type.trim().length === 0 ||
-    rec.type.length > 120 ||
-    !isRedactedString(rec.type)
-  ) {
-    return false
-  }
-  if (!isNullableBoundedString(rec.worktreePath, 1024) || !isRedactedString(rec.worktreePath)) return false
-  if (!isBoundedString(rec.worktreeName, 120) || !isRedactedString(rec.worktreeName)) return false
-  if (!isBoundedString(rec.agentId, 80) || !isRedactedString(rec.agentId)) return false
-  if (!isBoundedString(rec.vendor, 80) || !isRedactedString(rec.vendor)) return false
-  if (!isBoundedString(rec.pillKey, 120) || !isRedactedString(rec.pillKey)) return false
-  if (!isBoundedString(rec.title, 160) || !isRedactedString(rec.title)) return false
-  if (!isBoundedString(rec.status, 60) || !isRedactedString(rec.status)) return false
-  if (!isBoundedString(rec.errorPreview, 240) || !isRedactedString(rec.errorPreview)) return false
-  if (
-    rec.elapsedMs !== null &&
-    (typeof rec.elapsedMs !== 'number' || !Number.isFinite(rec.elapsedMs) || rec.elapsedMs < 0)
-  ) {
-    return false
-  }
-  return true
-}
-
-function compactEventRecord(raw, fallbackThreadId, fallbackSeq) {
-  if (!raw || typeof raw !== 'object' || !raw.type) return null
-  const p = raw.payload && typeof raw.payload === 'object' ? raw.payload : {}
-  const type = sanitizeIndexedText(raw.type, 120)
-  if (!type) return null
-
-  const seqNum = Number(raw.seq)
-  const seq = Number.isFinite(seqNum) && seqNum >= 0 ? Math.floor(seqNum) : Math.max(0, Math.floor(fallbackSeq || 0))
-  const tsNum = Number(raw.ts)
-  const ts = Number.isFinite(tsNum) && tsNum >= 0 ? tsNum : 0
-
-  const threadId = String(fallbackThreadId || raw.threadId || '').trim().slice(0, 128)
-  if (!threadId) return null
-  const turnId = raw.turnId ? sanitizeIndexedText(raw.turnId, 128) || null : null
-
-  const rawWtPath = normalizeWorktreeKey(raw.worktreePath || p.worktreePath || '')
-  const redactedWtPath = rawWtPath ? redactSecretTokens(rawWtPath) : ''
-  const worktreePath = redactedWtPath ? redactedWtPath.slice(0, 1024) : null
-  const rawWtName = String(raw.worktreeName || p.worktreeName || '').trim()
-  const worktreeName = sanitizeIndexedText(rawWtName || (worktreePath ? path.basename(worktreePath) : ''), 120)
-
-  const agentId = sanitizeIndexedText(p.agentId || p.fromAgentId || p.brainId || '', 80)
-  const vendor = sanitizeIndexedText(p.vendor || p.nextVendor || p.modelProvider || '', 80)
-  const pillKey = sanitizeIndexedText(p.pillKey || p.jobId || '', 120)
-
-  const title = sanitizeIndexedText(
-    p.title || p.skillName || p.question || p.userText || p.command || '',
-    160
-  )
-  const status = sanitizeIndexedText(p.status || p.verdict || p.reviewVerdict || '', 60)
-  const errorPreview = sanitizeIndexedText(
-    p.error || p.reason || p.emptyReason || p.failoverNote || '',
-    240
-  )
-
-  const elapsedNum = Number(p.elapsedMs)
-  const elapsedMs = Number.isFinite(elapsedNum) && elapsedNum >= 0 ? Math.round(elapsedNum) : null
-
-  return {
-    seq,
-    ts,
-    threadId,
-    turnId,
-    type,
-    worktreePath,
-    worktreeName,
-    agentId,
-    vendor,
-    pillKey,
-    title,
-    status,
-    errorPreview,
-    elapsedMs
-  }
 }
 
 function resolveTailBudgets({
@@ -345,7 +226,7 @@ function parseEventsFromLines(lines, dirName, maxEntriesPerThread) {
     lineIdx += 1
     try {
       const obj = JSON.parse(trimmed)
-      const compact = compactEventRecord(obj, dirName, lineIdx)
+      const compact = compactIndexedEventRecord(obj, dirName, lineIdx)
       if (compact) {
         totalParsed += 1
         if (ring.length < maxEntriesPerThread) {
@@ -369,16 +250,6 @@ function parseEventsFromLines(lines, dirName, maxEntriesPerThread) {
     totalEvents: totalParsed,
     events
   }
-}
-
-function parseThreadEventsJsonl(eventsPath, dirName, maxEntriesPerThread, { maxReadBytes, maxLineBytes } = {}) {
-  const { lines } = readBoundedTailLines(eventsPath, { maxReadBytes, maxLineBytes })
-  return parseEventsFromLines(lines, dirName, maxEntriesPerThread)
-}
-
-async function parseThreadEventsJsonlAsync(eventsPath, dirName, maxEntriesPerThread, { maxReadBytes, maxLineBytes } = {}) {
-  const { lines } = await readBoundedTailLinesAsync(eventsPath, { maxReadBytes, maxLineBytes })
-  return parseEventsFromLines(lines, dirName, maxEntriesPerThread)
 }
 
 function parseIndexCacheRaw(raw) {
@@ -447,23 +318,30 @@ export function getCrossThreadEventIndexPath(threadsBaseDir = DEFAULT_THREADS_BA
 function resolveRefreshParams({
   threadsBaseDir = DEFAULT_THREADS_BASE_DIR,
   maxEntriesPerThread = DEFAULT_MAX_ENTRIES_PER_THREAD,
-  maxReadBytesPerThread = DEFAULT_MAX_READ_BYTES_PER_THREAD,
-  maxLineBytes = DEFAULT_EVENT_INDEX_MAX_LINE_BYTES
+  maxReadBytesPerThread,
+  maxLineBytes = DEFAULT_EVENT_INDEX_MAX_LINE_BYTES,
+  persist = true
 } = {}) {
   const baseDir = resolveThreadsBaseDir(threadsBaseDir)
+  const useTailCap = maxReadBytesPerThread !== undefined && maxReadBytesPerThread !== null
   return {
     baseDir,
     indexPath: path.join(baseDir, EVENT_INDEX_FILENAME),
+    persist: persist !== false,
+    useTailCap,
     boundedMaxEntries: clampInt(maxEntriesPerThread, {
       min: 1,
       max: 5000,
       fallback: DEFAULT_MAX_ENTRIES_PER_THREAD
     }),
-    boundedMaxReadBytes: clampInt(maxReadBytesPerThread, {
-      min: 256,
-      max: 16 * 1024 * 1024,
-      fallback: DEFAULT_MAX_READ_BYTES_PER_THREAD
-    }),
+    boundedMaxReadBytes: clampInt(
+      useTailCap ? maxReadBytesPerThread : DEFAULT_MAX_READ_BYTES_PER_THREAD,
+      {
+        min: 256,
+        max: 16 * 1024 * 1024,
+        fallback: DEFAULT_MAX_READ_BYTES_PER_THREAD
+      }
+    ),
     boundedMaxLineBytes: clampInt(maxLineBytes, {
       min: 256,
       max: 1024 * 1024,
@@ -513,6 +391,72 @@ function buildEmptyRefreshResult(indexPath) {
   }
 }
 
+function probeSegmentedSignatureSync(threadDir) {
+  const manifestPath = path.join(threadDir, 'events', 'manifest.json')
+  try {
+    const eventsSt = fs.lstatSync(path.join(threadDir, 'events'))
+    if (!eventsSt.isDirectory() || eventsSt.isSymbolicLink()) return null
+    const mSt = fs.lstatSync(manifestPath)
+    if (!mSt.isFile() || mSt.isSymbolicLink()) return null
+    let mtimeMs = Number(mSt.mtimeMs)
+    let size = Number(mSt.size)
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+    if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.segments)) return null
+    if (manifest.segments.length > 0) {
+      const last = manifest.segments[manifest.segments.length - 1]
+      const fileName =
+        last?.compressed && !String(last.file || '').endsWith('.gz') ? `${last.file}.gz` : String(last?.file || '')
+      if (fileName && !fileName.includes('/') && !fileName.includes('\\') && !fileName.includes('..')) {
+        try {
+          const sSt = fs.lstatSync(path.join(threadDir, 'events', fileName))
+          if (sSt.isFile() && !sSt.isSymbolicLink()) {
+            mtimeMs = Math.max(mtimeMs, Number(sSt.mtimeMs))
+            size += Number(sSt.size)
+          }
+        } catch {
+          // ignore missing tail segment
+        }
+      }
+    }
+    return { sourceMode: 'segmented', eventsPath: manifestPath, mtimeMs, size }
+  } catch {
+    return null
+  }
+}
+
+async function probeSegmentedSignatureAsync(threadDir) {
+  const manifestPath = path.join(threadDir, 'events', 'manifest.json')
+  try {
+    const eventsSt = await fsp.lstat(path.join(threadDir, 'events'))
+    if (!eventsSt.isDirectory() || eventsSt.isSymbolicLink()) return null
+    const mSt = await fsp.lstat(manifestPath)
+    if (!mSt.isFile() || mSt.isSymbolicLink()) return null
+    let mtimeMs = Number(mSt.mtimeMs)
+    let size = Number(mSt.size)
+    const manifest = JSON.parse(await fsp.readFile(manifestPath, 'utf8'))
+    if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.segments)) return null
+    if (manifest.segments.length > 0) {
+      const last = manifest.segments[manifest.segments.length - 1]
+      const fileName =
+        last?.compressed && !String(last.file || '').endsWith('.gz') ? `${last.file}.gz` : String(last?.file || '')
+      if (fileName && !fileName.includes('/') && !fileName.includes('\\') && !fileName.includes('..')) {
+        try {
+          const sSt = await fsp.lstat(path.join(threadDir, 'events', fileName))
+          if (sSt.isFile() && !sSt.isSymbolicLink()) {
+            mtimeMs = Math.max(mtimeMs, Number(sSt.mtimeMs))
+            size += Number(sSt.size)
+          }
+        } catch {
+          // ignore missing tail segment
+        }
+      }
+    }
+    return { sourceMode: 'segmented', eventsPath: manifestPath, mtimeMs, size }
+  } catch {
+    return null
+  }
+}
+
 function listScannableThreadCandidates(baseDir) {
   let dirEntries = []
   try {
@@ -536,6 +480,12 @@ function listScannableThreadCandidates(baseDir) {
     }
     if (!dirLstat.isDirectory() || dirLstat.isSymbolicLink()) continue
 
+    const segSig = probeSegmentedSignatureSync(threadDir)
+    if (segSig) {
+      candidates.push({ name, threadDir, ...segSig })
+      continue
+    }
+
     const eventsPath = path.join(threadDir, 'events.jsonl')
     let evLstat = null
     try {
@@ -547,6 +497,8 @@ function listScannableThreadCandidates(baseDir) {
 
     candidates.push({
       name,
+      threadDir,
+      sourceMode: 'legacy',
       eventsPath,
       mtimeMs: Number(evLstat.mtimeMs),
       size: Number(evLstat.size)
@@ -578,6 +530,12 @@ async function listScannableThreadCandidatesAsync(baseDir) {
     }
     if (!dirLstat.isDirectory() || dirLstat.isSymbolicLink()) continue
 
+    const segSig = await probeSegmentedSignatureAsync(threadDir)
+    if (segSig) {
+      candidates.push({ name, threadDir, ...segSig })
+      continue
+    }
+
     const eventsPath = path.join(threadDir, 'events.jsonl')
     let evLstat = null
     try {
@@ -589,6 +547,8 @@ async function listScannableThreadCandidatesAsync(baseDir) {
 
     candidates.push({
       name,
+      threadDir,
+      sourceMode: 'legacy',
       eventsPath,
       mtimeMs: Number(evLstat.mtimeMs),
       size: Number(evLstat.size)
@@ -647,8 +607,9 @@ function buildThreadEntry(name, mtimeMs, size, parsed, { boundedMaxEntries, boun
 }
 
 function refreshThreadCandidate(candidate, cachedThreads, ctx) {
-  const { name, eventsPath, mtimeMs, size } = candidate
-  const prev = Object.prototype.hasOwnProperty.call(cachedThreads, name) ? cachedThreads[name] : null
+  const { name, threadDir, sourceMode, eventsPath, mtimeMs, size } = candidate
+  const hasPrev = Object.prototype.hasOwnProperty.call(cachedThreads, name)
+  const prev = hasPrev ? cachedThreads[name] : null
 
   if (
     isValidCachedThreadEntry(
@@ -664,10 +625,31 @@ function refreshThreadCandidate(candidate, cachedThreads, ctx) {
     return { entry: prev, rebuilt: false }
   }
 
-  const parsed = parseThreadEventsJsonl(eventsPath, name, ctx.boundedMaxEntries, {
-    maxReadBytes: ctx.boundedMaxReadBytes,
-    maxLineBytes: ctx.boundedMaxLineBytes
+  if (ctx.useTailCap && sourceMode === 'legacy') {
+    const { lines } = readBoundedTailLines(eventsPath, {
+      maxReadBytes: ctx.boundedMaxReadBytes,
+      maxLineBytes: ctx.boundedMaxLineBytes
+    })
+    const parsed = parseEventsFromLines(lines, name, ctx.boundedMaxEntries)
+    return {
+      rebuilt: true,
+      entry: buildThreadEntry(name, mtimeMs, size, parsed, ctx)
+    }
+  }
+
+  const tamperedSameStat =
+    hasPrev && prev !== null && Number(prev.size) === size && Number(prev.mtimeMs) === mtimeMs
+  const sidecarRes = refreshThreadSidecarIndex(threadDir, {
+    threadId: name,
+    maxEntriesPerThread: ctx.boundedMaxEntries,
+    maxLineBytes: ctx.boundedMaxLineBytes,
+    persist: ctx.persist,
+    forceRebuild: tamperedSameStat
   })
+  const sidecar = sidecarRes?.sidecar
+  const parsed = sidecar
+    ? { totalEvents: sidecar.totalEvents, events: sidecar.recentEvents }
+    : { totalEvents: 0, events: [] }
   return {
     rebuilt: true,
     entry: buildThreadEntry(name, mtimeMs, size, parsed, ctx)
@@ -675,8 +657,9 @@ function refreshThreadCandidate(candidate, cachedThreads, ctx) {
 }
 
 async function refreshThreadCandidateAsync(candidate, cachedThreads, ctx) {
-  const { name, eventsPath, mtimeMs, size } = candidate
-  const prev = Object.prototype.hasOwnProperty.call(cachedThreads, name) ? cachedThreads[name] : null
+  const { name, threadDir, sourceMode, eventsPath, mtimeMs, size } = candidate
+  const hasPrev = Object.prototype.hasOwnProperty.call(cachedThreads, name)
+  const prev = hasPrev ? cachedThreads[name] : null
 
   if (
     isValidCachedThreadEntry(
@@ -692,10 +675,31 @@ async function refreshThreadCandidateAsync(candidate, cachedThreads, ctx) {
     return { entry: prev, rebuilt: false }
   }
 
-  const parsed = await parseThreadEventsJsonlAsync(eventsPath, name, ctx.boundedMaxEntries, {
-    maxReadBytes: ctx.boundedMaxReadBytes,
-    maxLineBytes: ctx.boundedMaxLineBytes
+  if (ctx.useTailCap && sourceMode === 'legacy') {
+    const { lines } = await readBoundedTailLinesAsync(eventsPath, {
+      maxReadBytes: ctx.boundedMaxReadBytes,
+      maxLineBytes: ctx.boundedMaxLineBytes
+    })
+    const parsed = parseEventsFromLines(lines, name, ctx.boundedMaxEntries)
+    return {
+      rebuilt: true,
+      entry: buildThreadEntry(name, mtimeMs, size, parsed, ctx)
+    }
+  }
+
+  const tamperedSameStat =
+    hasPrev && prev !== null && Number(prev.size) === size && Number(prev.mtimeMs) === mtimeMs
+  const sidecarRes = await refreshThreadSidecarIndexAsync(threadDir, {
+    threadId: name,
+    maxEntriesPerThread: ctx.boundedMaxEntries,
+    maxLineBytes: ctx.boundedMaxLineBytes,
+    persist: ctx.persist,
+    forceRebuild: tamperedSameStat
   })
+  const sidecar = sidecarRes?.sidecar
+  const parsed = sidecar
+    ? { totalEvents: sidecar.totalEvents, events: sidecar.recentEvents }
+    : { totalEvents: 0, events: [] }
   return {
     rebuilt: true,
     entry: buildThreadEntry(name, mtimeMs, size, parsed, ctx)
@@ -719,46 +723,13 @@ function buildFinalizedIndexState({ cached, nextThreads, dirty }) {
   return { prunedThreads, isDirty, indexObj }
 }
 
-async function writeFileAtomicPrivateAsync(filePath, content) {
-  const dir = path.dirname(filePath)
-  await fsp.mkdir(dir, { recursive: true, mode: 0o700 })
-  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
-  let fh = null
-  try {
-    fh = await fsp.open(tmpPath, 'wx', 0o600)
-    await fh.writeFile(content, 'utf8')
-    try {
-      await fh.chmod(0o600)
-    } catch {
-      // ignore chmod failures on non-POSIX filesystems
-    }
-    await fh.close()
-    fh = null
-    await fsp.rename(tmpPath, filePath)
-  } catch (err) {
-    if (fh !== null) {
-      try {
-        await fh.close()
-      } catch {
-        // ignore
-      }
-    }
-    try {
-      await fsp.unlink(tmpPath)
-    } catch {
-      // ignore
-    }
-    throw err
-  }
-}
-
 function finalizeRefreshResult({ indexPath, cached, nextThreads, threadsScanned, threadsRebuilt, dirty, persist }) {
   const { prunedThreads, isDirty, indexObj } = buildFinalizedIndexState({ cached, nextThreads, dirty })
 
   let persisted = false
   if (persist !== false && isDirty) {
     try {
-      writeFileAtomicPrivate(indexPath, `${JSON.stringify(indexObj)}\n`, { dirMode: 0o700 })
+      writeFileAtomicPrivate(indexPath, `${JSON.stringify(indexObj)}\n`, { dirMode: 0o700, rejectSymlink: true })
       persisted = true
     } catch {
       // Fail-open when threadsBaseDir is read-only or restricted
@@ -809,12 +780,12 @@ function yieldToEventLoop() {
 }
 
 /**
- * Incrementally refresh the read-only cross-thread event index from per-thread `events.jsonl` files.
+ * Incrementally refresh the read-only cross-thread event index and per-thread sidecar cursors.
  */
 export function refreshCrossThreadEventIndex({
   threadsBaseDir = DEFAULT_THREADS_BASE_DIR,
   maxEntriesPerThread = DEFAULT_MAX_ENTRIES_PER_THREAD,
-  maxReadBytesPerThread = DEFAULT_MAX_READ_BYTES_PER_THREAD,
+  maxReadBytesPerThread,
   maxLineBytes = DEFAULT_EVENT_INDEX_MAX_LINE_BYTES,
   persist = true
 } = {}) {
@@ -822,7 +793,8 @@ export function refreshCrossThreadEventIndex({
     threadsBaseDir,
     maxEntriesPerThread,
     maxReadBytesPerThread,
-    maxLineBytes
+    maxLineBytes,
+    persist
   })
   if (!ctx.baseExists) return buildEmptyRefreshResult(ctx.indexPath)
 
@@ -848,31 +820,29 @@ export function refreshCrossThreadEventIndex({
     threadsScanned: candidates.length,
     threadsRebuilt,
     dirty,
-    persist
+    persist: ctx.persist
   })
 }
 
 /**
  * Truly non-blocking async refresh: yields before performing any filesystem I/O, uses `fs/promises`
- * throughout (cache load, candidate scan, bounded tail read, atomic persistence), and yields
- * cooperatively before every thread so neither single-thread nor multi-thread refreshes starve the
- * Orca plugin event loop.
+ * throughout, and yields cooperatively before every thread.
  */
 export async function refreshCrossThreadEventIndexAsync({
   threadsBaseDir = DEFAULT_THREADS_BASE_DIR,
   maxEntriesPerThread = DEFAULT_MAX_ENTRIES_PER_THREAD,
-  maxReadBytesPerThread = DEFAULT_MAX_READ_BYTES_PER_THREAD,
+  maxReadBytesPerThread,
   maxLineBytes = DEFAULT_EVENT_INDEX_MAX_LINE_BYTES,
   persist = true
 } = {}) {
-  // Yield immediately before any I/O so callers observe 0 synchronous fs operations before promise return
   await yieldToEventLoop()
 
   const ctx = await prepareRefreshContextAsync({
     threadsBaseDir,
     maxEntriesPerThread,
     maxReadBytesPerThread,
-    maxLineBytes
+    maxLineBytes,
+    persist
   })
   if (!ctx.baseExists) return buildEmptyRefreshResult(ctx.indexPath)
 
@@ -900,7 +870,7 @@ export async function refreshCrossThreadEventIndexAsync({
     threadsScanned: candidates.length,
     threadsRebuilt,
     dirty,
-    persist
+    persist: ctx.persist
   })
 }
 
@@ -1031,7 +1001,7 @@ export function queryCrossThreadEvents({
   untilTs = null,
   limit = DEFAULT_QUERY_LIMIT,
   maxEntriesPerThread = DEFAULT_MAX_ENTRIES_PER_THREAD,
-  maxReadBytesPerThread = DEFAULT_MAX_READ_BYTES_PER_THREAD,
+  maxReadBytesPerThread,
   maxLineBytes = DEFAULT_EVENT_INDEX_MAX_LINE_BYTES,
   persist = true
 } = {}) {
@@ -1069,7 +1039,7 @@ export async function queryCrossThreadEventsAsync({
   untilTs = null,
   limit = DEFAULT_QUERY_LIMIT,
   maxEntriesPerThread = DEFAULT_MAX_ENTRIES_PER_THREAD,
-  maxReadBytesPerThread = DEFAULT_MAX_READ_BYTES_PER_THREAD,
+  maxReadBytesPerThread,
   maxLineBytes = DEFAULT_EVENT_INDEX_MAX_LINE_BYTES,
   persist = true
 } = {}) {

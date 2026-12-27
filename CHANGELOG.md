@@ -2,6 +2,42 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [18.1.1] — 2026-12-27
+
+### Changed (M4a + M5 Parallel Embedder Pool Sync)
+- **`FleetHomelabPanel.tsx` & `types.ts`**: Renders live HomeLab OS `embedders[]` parallel compute pool (`M4a Metal bge-m3` primary + `M5 Metal bge-m3` burst) with `并行 N` / `单机` / `运行中` / `离线` badges and per-node latency & chunk counts; sleeping `burst` nodes render neutral grey `待机` instead of false red.
+
+## [18.1.0] — 2026-12-27
+
+### Added & Fixed (HomeLab OS Vector Workflow, LanceDB Hybrid Search & Router Dedup)
+- **`homelab-os-client.mjs`**: Pulls read-only `knowledge_stack_status` in parallel inside `fetchHomelabSummary()`; adds UI-only `triggerKnowledgeVectorRun({ pipeline, scope })` (strictly excluded from `HOMELAB_READONLY_TOOLS`, handles `exit=75` busy lock as `{ ok: true, skipped: true, reason: 'ALREADY_RUNNING' }`); deduplicates `-direct` router aliases (`r4s`/`datang`) and matches gateway `n100` via `overview.host`.
+- **`homelab-rpc.mjs`**: Exposes `knowledgeStack` in `supervisor.homelabOverview` and adds UI-only `supervisor.knowledgeVectorRun`.
+- **`dispatcher-ops.mjs`, `brain-transport.mjs`, `freehand-action-parser.mjs`, `freehand-protocol.mjs`**: Adds `memory(op: "search_lancedb")` hybrid dual-domain search (`memory` / `knowledge` / `all`), redacted and fail-open.
+- **`FleetHomelabPanel.tsx`, `supervisorApi.ts`, `rail.css`**: Displays `memfw-memory` / `obsidian-knowledge` progress bars, `LanceDB` / `QMD` / `Qdrant` KPIs, and human-only `补嵌记忆` / `补嵌知识` / `重连隧道` controls.
+
+## [18.0.0] — 2026-12-27
+
+### Added (HomeLab OS MCP Integration, `ha500` LanceDB Memory Lifecycle & Right-Rail Unification — SDD + TDD)
+- **Spec (`docs/V18-SPEC.md`)**: Documented module contracts, security invariants, DAG constraints, and TDD verification plan before implementation.
+- **Runtime (`worker/runtime/homelab-os-client.mjs`)**: Stateless JSON-RPC 2.0 client for HomeLab OS v3.0.0 MCP with strict 37-tool `HOMELAB_READONLY_TOOLS` allowlist, symlink-safe env loading without token exposure, private/Tailscale/loopback URL enforcement, `redirect: 'error'`, `NAS` probes (`ha500` LanceDB + `gen8` MinIO), and fail-open dual-source `probeFleetWithHomelabOs` (enforcing `blockedHosts: ["m2"]`).
+- **Knowledge (`worker/knowledge/ha500-lancedb-client.mjs`, `memory-lifecycle.mjs`)**: Native `fetch` client for `HA500 Unified LanceDB Service 0.1.0` (`bge-m3`, `auto_embed: true`, pre-send secret redaction); 4-tier task memory admission gate, `0o600` symlink-safe async queue (`memory-queue.jsonl`), dual-path consolidation (offline 3-gram Jaccard + `ha500` semantic slow path → `skip`/`merge`/`supersede`/`add` + graph links), and reversible half-life decay (`anchor`/`hasActiveRef`/`disputed` exempt).
+- **Orchestrator (`worker/orchestrator/homelab-rpc.mjs`, `dispatcher-ops.mjs`, `brain-transport.mjs`, `freehand-action-parser.mjs`, `freehand-protocol.mjs`, `turn-executor.mjs`, `supervisor-chat.mjs`)**: Adds in-process read-only Brain `homelab` action (`overview|fleet|alerts|nas|lancedb|call`), registers panel RPCs outside `rpc-registry.mjs` (`1397/1400`), switches default `fleetProber` to `probeFleetWithHomelabOs`, and keeps system prompt at `216/260` words.
+- **Frontend (`editor/src/components/rail/FleetHomelabPanel.tsx`, `RailOpsTab.tsx`, `types.ts`, `supervisorApi.ts`, `rail.css`)**: Unifies N100 gateway KPIs, NAS/LanceDB health, memory lifecycle dry-run card, and enriched collapsible host list.
+
+## [17.4.0] — 2026-12-27
+
+### Added (3FS Event Store ↔ `memfw` Conversations & Dream Bridge)
+- **`worker/orchestrator/event-memfw-bridge.mjs`**: Incremental `0o600` cursor exporter (`headHash` + `lastByteOffset` / `sinceSeq`), noise filter, turn-episode & high-signal dream-event aggregator, fail-closed `redactSecretTokens` + `taintCheckMemoryProposal` (`withheld: true`), and `>= 2` distinct-thread independence gate (`authority: false`).
+- **`worker/knowledge/memfw-dream-adapter.mjs`**: Verified `memfw 0.8.7` `dream run`/`skills` CLI adapter (`dryRun: true` default, never passes `--allow-config-judge`/`--judge`), read-only `_candidates/dream/` listing, and loopback-only SystemOne (`:8095`) shadow polarity comparator (8-key text-free `0o600` log outside vault, always returns `rulePolarity`).
+- **`scripts/event-memfw-bridge.mjs`**: Dry-run-by-default `stats` / `export` / `dream` CLI.
+
+## [17.3.0] — 2026-12-27
+
+### Added (3FS Event Store — Phase 1 & Phase 2)
+- **`worker/orchestrator/event-segment-store.mjs`**: Immutable 512 KiB chunk segments (`events/seg-XXXXXX.jsonl`), `manifest.json` with SHA-256 seals, sparse offset binary-search range reads, cold `.jsonl.gz` archiving (verified decompressed SHA-256 before unlink), `recoverManifest` forensic backups, and non-destructive streaming migration.
+- **`worker/orchestrator/event-sidecar-index.mjs` & `event-index-store.mjs`**: Per-thread `events/index.json` sidecar with 256 KiB forward incremental cursor reads (`lastIndexedOffset` + `headHash`), eliminating the 1 MiB tail blind spot while preserving 100% `v12.4` `.event-index.json` compatibility.
+- **`scripts/event-store-3fs.mjs`**: Read-only-by-default `audit` / `verify` / `migrate` / `archive` / `refresh` / `bench` maintenance CLI.
+
 ## [17.2.0] — 2026-12-27
 
 ### Fixed (Production Log & Trajectory Audit Optimizations)

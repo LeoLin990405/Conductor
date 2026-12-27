@@ -145,14 +145,31 @@ export const SUPERVISOR_OPENAI_TOOLS = Object.freeze([
     type: 'function',
     function: {
       name: 'memory',
-      description: 'Read/update thread memory ($SA_MEMORY_FILE) or search long-term memfw notes.',
+      description: 'Read/update thread memory ($SA_MEMORY_FILE), search memfw notes, or run hybrid search on ha500 LanceDB.',
       parameters: {
         type: 'object',
         properties: {
-          op: { type: 'string', enum: ['read', 'append', 'replace', 'search_memfw'] },
+          op: { type: 'string', enum: ['read', 'append', 'replace', 'search_memfw', 'search_lancedb'] },
           content: { type: 'string' },
           query: { type: 'string' },
+          domain: { type: 'string', enum: ['memory', 'knowledge', 'all'] },
           limit: { type: 'number' }
+        },
+        required: ['op']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'homelab',
+      description: 'Query HomeLab OS read-only MCP telemetry, fleet status, alerts, NAS probes, or HA500 LanceDB health.',
+      parameters: {
+        type: 'object',
+        properties: {
+          op: { type: 'string', enum: ['overview', 'fleet', 'alerts', 'nas', 'lancedb', 'call'] },
+          tool: { type: 'string', description: 'Allowlisted read-only HomeLab OS MCP tool name (required when op="call")' },
+          args: { type: 'object', description: 'Optional JSON arguments for op="call"' }
         },
         required: ['op']
       }
@@ -184,6 +201,7 @@ const KNOWN_NATIVE_TOOL_NAMES = new Set([
   'dispatch_fleet',
   'board',
   'memory',
+  'homelab',
   'ask',
   'bash'
 ])

@@ -1,6 +1,9 @@
 import { callWorker } from '../../../ui-shared/ipc'
 import {
+  HomelabOverviewSnapshot,
   LogSearchMatch,
+  MemoryLifecycleProcessResponse,
+  MemoryLifecycleStatusResponse,
   PromptRefineResponse,
   PromptRefinementDraft,
   StepDetailData,
@@ -48,6 +51,11 @@ export const RPC_METHODS = {
   MARK_REVIEWED: 'supervisor.markReviewed',
   OPEN_DIFF: 'supervisor.openDiff',
   PROBE_FLEET: 'supervisor.probeFleet',
+  HOMELAB_OVERVIEW: 'supervisor.homelabOverview',
+  HOMELAB_CALL: 'supervisor.homelabCall',
+  KNOWLEDGE_VECTOR_RUN: 'supervisor.knowledgeVectorRun',
+  MEMORY_LIFECYCLE_STATUS: 'supervisor.memoryLifecycleStatus',
+  MEMORY_LIFECYCLE_PROCESS: 'supervisor.memoryLifecycleProcess',
   // supervisor.* — attention, HITL interrupts, advisor & dispatch approval
   ANSWER_ATTENTION: 'supervisor.answerAttention',
   DISMISS_ATTENTION: 'supervisor.dismissAttention',
@@ -363,6 +371,44 @@ export const supervisorApi = {
 
   probeFleet: (params: { force?: boolean; threadId?: string | null } = {}) =>
     callWorker<MutationResponse>(RPC_METHODS.PROBE_FLEET, params, 25000),
+
+  getHomelabOverview: (params: { force?: boolean } = {}) =>
+    callWorker<HomelabOverviewSnapshot>(RPC_METHODS.HOMELAB_OVERVIEW, params, 15000),
+
+  callHomelabTool: (params: { tool: string; args?: Record<string, any> }) =>
+    callWorker<{ ok?: boolean; tool?: string; data?: any; latencyMs?: number; errorCode?: string; error?: string }>(
+      RPC_METHODS.HOMELAB_CALL,
+      params,
+      15000
+    ),
+
+  runKnowledgeVectorWorkflow: (params: {
+    pipeline: 'lancedb' | 'memfw' | 'tunnel_reconnect'
+    scope?: 'all' | 'memory' | 'knowledge'
+  }) =>
+    callWorker<{
+      ok?: boolean
+      pipeline?: string
+      scope?: string | null
+      skipped?: boolean
+      reason?: string | null
+      data?: any
+      latencyMs?: number
+      errorCode?: string | null
+      error?: string | null
+    }>(RPC_METHODS.KNOWLEDGE_VECTOR_RUN, params, 25000),
+
+  getMemoryLifecycleStatus: (params: { baseDir?: string; threadId?: string | null } = {}) =>
+    callWorker<MemoryLifecycleStatusResponse>(RPC_METHODS.MEMORY_LIFECYCLE_STATUS, params, 12000),
+
+  processMemoryLifecycle: (
+    params: { dryRun?: boolean; maxBatch?: number; baseDir?: string; threadId?: string | null } = {}
+  ) =>
+    callWorker<MemoryLifecycleProcessResponse>(
+      RPC_METHODS.MEMORY_LIFECYCLE_PROCESS,
+      { dryRun: true, ...params },
+      20000
+    ),
 
   // --- attention & dispatch approval ---
   answerAttention: (params: {

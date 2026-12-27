@@ -503,7 +503,7 @@ export function createTurnExecutor({
         const inProcessOps =
           resumeState?.approvedBashActions || parseStructuredErrors.length > 0
             ? []
-            : parsedActions.filter((a) => a && (a.action === 'board' || a.action === 'memory'))
+            : parsedActions.filter((a) => a && (a.action === 'board' || a.action === 'memory' || a.action === 'homelab'))
 
         if (inProcessOps.length > 0) {
           const opResultBlocks = []
@@ -524,7 +524,7 @@ export function createTurnExecutor({
               error: String(err?.message || err)
             }))
             if (opRes?.mutatedMemory || opRes?.mutatedBoard) anyOpMutated = true
-            const tag = opAct.action === 'board' ? 'BOARD' : 'MEMORY'
+            const tag = opAct.action === 'board' ? 'BOARD' : opAct.action === 'homelab' ? 'HOMELAB' : 'MEMORY'
             const header = `[${tag} op=${opRes?.op || opAct.op || ''} ok=${opRes?.ok ? 'true' : 'false'}${opRes?.error ? ` err=${opRes.error}` : ''}]`
             const opBody = String(opRes?.output || opRes?.summary || opRes?.error || '').slice(0, 4800)
             opResultBlocks.push(opBody ? `${header}\n${opBody}` : header)

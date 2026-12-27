@@ -31,8 +31,14 @@ export function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
           const wins = Array.isArray(a.quotaWindows) ? a.quotaWindows : []
           const cd = snap.infraCooldowns?.[String(a.id || '').toLowerCase()]
           const cdMins = cd ? Math.max(1, Math.ceil(Number(cd.remainingSec || 60) / 60)) : 0
-          const tone = a.depleted ? 'danger' : cd || (rem !== null && rem <= 20) ? 'warn' : 'ok'
-          const offlineLabel = a.id === 'local-qwen' ? '离线' : '未装'
+          const tone = !a.available
+            ? 'neutral'
+            : a.depleted
+              ? 'danger'
+              : cd || (rem !== null && rem <= 20)
+                ? 'warn'
+                : 'ok'
+          const offlineLabel = a.id === 'local-qwen' ? '离线' : '未启用'
           return (
             <div key={a.id} className={`fd-quota-card${!a.available ? ' is-dim' : ''}`}>
               <div className="fd-quota-head">
@@ -75,6 +81,7 @@ export function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
                   })}
                 </div>
               ) : (
+                a.available &&
                 rem !== null && (
                   <div className="fd-bar-track">
                     <div className={`fd-bar-fill tone-${tone}`} style={{ width: `${Math.max(0, Math.min(100, rem))}%` }} />
@@ -87,7 +94,7 @@ export function QuotaPanel({ snap }: { snap: SupervisorSnapshot }) {
       </div>
       {roster.length > active.length && (
         <button type="button" className="fd-btn-ghost fd-btn-xs" onClick={() => setShowAll(!showAll)}>
-          {showAll ? '仅看可用模型' : `显示离线/未装 (${roster.length - active.length})`}
+          {showAll ? '仅看可用模型' : `显示离线/未启用 (${roster.length - active.length})`}
         </button>
       )}
     </div>
@@ -698,41 +705,4 @@ export function RolesPanel({
   )
 }
 
-export function FleetPanel({ snap, probing, onProbe }: { snap: SupervisorSnapshot; probing: boolean; onProbe: () => void }) {
-  const hosts = snap.fleet?.hosts || []
-  const onlineCount = hosts.filter((h) => h.online === true).length
-  return (
-    <div className="fd-rail-scroll">
-      <div className="fd-rail-section-head">
-        <span className="fd-rail-section-title">
-          Homelab 机队 ({onlineCount}/{hosts.length})
-        </span>
-        <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={probing} onClick={onProbe}>
-          <RefreshCw size={11} className={probing ? 'fd-spin' : ''} />
-          <span>{probing ? '探测中…' : '探测'}</span>
-        </button>
-      </div>
-      <div className="fd-fleet-list">
-        {hosts.map((h) => (
-          <div key={h.id} className={`fd-fleet-card${h.online === false ? ' is-offline' : ''}`}>
-            <div className="fd-quota-head">
-              <div className="fd-row-gap">
-                <span
-                  className={`fd-live-dot ${h.online === true ? 'tone-ok' : h.online === false ? 'tone-danger' : 'tone-neutral'}`}
-                />
-                <span className="fd-quota-name">{h.id}</span>
-                {h.supportsEgo && <span className="fd-chip-meta tone-accent">Ego</span>}
-              </div>
-              <span className={`fd-subtle-meta mono tnum${h.online === false ? ' tone-danger' : ''}`}>
-                {h.isLocal ? '本机' : h.online === true ? `${h.ms ?? 0}ms` : h.online === false ? '离线' : '未测'}
-              </span>
-            </div>
-            <div className="fd-fleet-sub">
-              {h.label} · {h.os || 'host'}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
+export { FleetHomelabPanel as FleetPanel } from './FleetHomelabPanel'
