@@ -310,8 +310,16 @@ export function harvestCompletionBatch({
 
   const fingerprint = computeProgressFingerprint(backlog)
   const progressed = !backlog.lastProgressFingerprint || backlog.lastProgressFingerprint !== fingerprint
+  const untrackedDone =
+    transitions.length === 0 &&
+    Array.isArray(completions) &&
+    completions.some((c) => c && !c.chunkId && c.status === 'done')
   backlog.lastProgressFingerprint = fingerprint
-  backlog.noProgressStreak = progressed ? 0 : (Number(backlog.noProgressStreak) || 0) + 1
+  if (progressed) {
+    backlog.noProgressStreak = 0
+  } else if (!untrackedDone) {
+    backlog.noProgressStreak = (Number(backlog.noProgressStreak) || 0) + 1
+  }
 
   const termination = evaluateGoalTerminationContract({ backlog, remainingQuotaPct, nowMs })
   const nextReadyChunks = findReadyPendingChunks(backlog)

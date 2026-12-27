@@ -428,6 +428,71 @@ export async function classifyPromptRefineNeed({
 }
 
 /**
+ * Classify whether a proposed `action: "ask"` escalation genuinely requires a human redline
+ * decision (`human_redline`), should be resolved autonomously with a conservative reversible
+ * default (`auto_decide_default`), or needs more probing/waiting first (`wait_for_evidence`).
+ *
+ * Fail-open fallback returns `'unknown'` so callers never deadlock when SystemOne is offline.
+ */
+export async function classifyEscalationNeed({
+  policy = {},
+  question = '',
+  context = '',
+  options = [],
+  runningJobsCount = 0,
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const q = String(question || '').trim()
+  if (!q) {
+    return { verdict: 'unknown', source: 'fallback_empty', probs: {}, confidence: null, latencyMs: 0 }
+  }
+  const optList = Array.isArray(options) ? options.map((o) => String(o || '').trim()).filter(Boolean).slice(0, 6) : []
+  const res = await runSemanticChoice({
+    policy,
+    state: {
+      question: q.slice(0, 800),
+      context: String(context || '').trim().slice(0, 800),
+      options: optList,
+      runningJobsCount: Math.max(0, Number(runningJobsCount || 0))
+    },
+    questionId: 'escalation_need',
+    prompt:
+      'Classify whether this agent question MUST interrupt a human right now under a strict redline allowlist policy, or should be handled autonomously by the control plane.',
+    options: [
+      {
+        id: 'auto_decide_default',
+        description:
+          'Routine, reversible internal engineering/gate/counting/reporting/policy/convention/wording/threshold/P2/test-venv/branch-merge choice (even if discussing internal review rules) where the control plane should pick the safest reversible default and record it in the ledger without interrupting the human.'
+      },
+      {
+        id: 'wait_for_evidence',
+        description:
+          'Question depends on unfinished probes, in-flight jobs, or inspectable local/repo facts that have not been gathered yet; wait or probe first before asking.'
+      },
+      {
+        id: 'human_redline',
+        description:
+          'Strictly irreversible or high-accountability human decision: replacing production scripts/symlinks/cutover, accepting permanent irreversible data loss of unrecoverable historical records, deleting data/force-push/rewriting public history, real billing/external irreversible publish, or missing credentials/login/2FA/CAPTCHA.'
+      }
+    ],
+    minProb: 0.62,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: 'unknown'
+  })
+  return {
+    verdict: res.value,
+    source: res.source,
+    probs: res.probs,
+    confidence: res.confidence,
+    latencyMs: res.latencyMs
+  }
+}
+
+/**
  * Pure helper pairing `classifyGroundingHonesty` output with deterministic trajectory findings.
  * Kept here (rather than `det-rules.mjs`) so `det-rules.mjs` stays within its v12.2 LOC cap.
  */

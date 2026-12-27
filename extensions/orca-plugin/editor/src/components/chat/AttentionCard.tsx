@@ -57,12 +57,13 @@ export function AttentionCard({
                 <button
                   key={idx}
                   type="button"
-                  className="fd-decision-opt-btn"
+                  className={`fd-decision-opt-btn${idx === 0 ? ' is-recommended' : ''}`}
                   disabled={answering}
                   onClick={() => onSubmit(opt, saveMem)}
                 >
                   <span className="fd-opt-idx mono">{idx + 1}</span>
-                  <span>{opt}</span>
+                  <span className="fd-opt-label">{opt}</span>
+                  {idx === 0 && <span className="fd-opt-rec">推荐默认</span>}
                 </button>
               ))}
             </div>

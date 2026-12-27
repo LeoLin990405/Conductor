@@ -153,7 +153,10 @@ function resolveContainedScratchArtifact(rawRelPath, scratchDir) {
   if (raw.includes('\0') || /[\r\n]/.test(raw)) {
     return { ok: false, error: 'artifact path contains illegal control characters' }
   }
-  raw = raw.replace(/^\$(?:SA_SCRATCH_DIR|\{SA_SCRATCH_DIR\})\/?/, '')
+  raw = raw
+    .replace(/^\$(?:SA_SCRATCH_DIR|\{SA_SCRATCH_DIR\})\/?/, '')
+    .replace(/^SA_SCRATCH_DIR\//, '')
+    .replace(/^(?:\.\/)?scratch\//, '')
   if (raw.startsWith('~')) {
     return { ok: false, error: `Refused home-relative artifact path: ${rawRelPath}` }
   }

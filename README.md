@@ -12,11 +12,11 @@ Coordinate parallel coding agents silently across isolated git worktrees, inspec
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v17.0.0"><img src="https://img.shields.io/badge/release-v17.0.0-0B5FFF?style=flat-square" alt="Release v17.0.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v17.2.0"><img src="https://img.shields.io/badge/release-v17.2.0-0B5FFF?style=flat-square" alt="Release v17.2.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 Orca Plugins"></a>
   <a href="#3-verification-engineering-and-anti-entropy"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
-  <a href="#repository-layout--development"><img src="https://img.shields.io/badge/tests-745_passing-0E8A57?style=flat-square" alt="745 tests passing"></a>
+  <a href="#repository-layout--development"><img src="https://img.shields.io/badge/tests-753_passing-0E8A57?style=flat-square" alt="753 tests passing"></a>
 </p>
 
 <p>
@@ -296,9 +296,11 @@ npm run validate:all                       # Validate all 3 Orca plugin manifest
 
 ---
 
-## What's New in v16.1–v17.0
+## What's New in v16.1–v17.2
 
-- **Single-Pane Silent CLI Default (`v17.0.0`)**: `sa-worker` defaults to `--backend direct` so background workers never pop visible Orca Chat tabs or spam orange completion bells (`--backend orca` remains explicit opt-in). Clicking any task card opens an embedded obsidian **Live CLI Console** (`#0D1117`, line filter, `跟随` auto-follow) with an on-demand **终端** launcher (`supervisor.openWorkerCli`, path-contained to `~/.conductor/` and symlink-safe) plus fixed `orca terminal switch --terminal <handle>`.
+- **Telemetry & Runtime Optimizations (`v17.2.0`)**: `board.read_artifact` strips optional `scratch/` / `SA_SCRATCH_DIR/` prefixes; CRAQ `acquireFileLeases` skips unexpanded env placeholders and `/.local/` system paths; `chunk-budget-gate` flags `COMBINED_PR_AND_CI_WAIT` bundles to avoid burning flagship models polling CI; untracked `done` workers no longer trip fake `no_progress_circuit_breaker`; `judge.grounding` 8-fact excerpt peak capped from `28.8k` down to `14k` chars.
+- **Escalation Granularity & Redline Allowlist (`v17.1.0`)**: Hard `<= 2` redline sub-questions per `AttentionCard` (`countEmbeddedSubQuestions`) paired with local `SenseNova-Decision-4B` (`classifyEscalationNeed`: `auto_decide_default` / `wait_for_evidence` / `human_redline`, `~115ms`, fail-open offline) and highlighted `推荐默认` option in `AttentionCard`.
+- **Single-Pane Silent CLI Default (`v17.0.0–v17.0.1`)**: `sa-worker` defaults to `--backend direct` (zero popup Orca Chat tabs or orange completion bells; `--backend orca` explicit opt-in), embedded obsidian **Live CLI Console** (`#0D1117`, line filter, `跟随`), on-demand **终端** launcher (`supervisor.openWorkerCli`), fixed `orca terminal switch --terminal <handle>`, `ExecutionView` ReferenceError hotfix, and `rail.css` flex-shrink clipping fix.
 - **Ticket Quick-Dispatch & Prism Brand Mark (`v17.0.0`)**: Upgraded `工单` (`ExecutionView`) with a top quick-dispatch bar (auto / build / plan / review + Enter to launch straight into the task CLI drawer), live filter counts, and inline acknowledge controls. Redesigned `SuperAgentLogo` and `super-agent-icon.png` (256×256) as a Signal Cobalt **Precision Prism Orchestrator**.
 - **Batch-Before-Ask & Exhausted Backlog Recovery (`v16.4.0`)**: Split immediate hard blockers from cutover/data-loss checks so scope questions wait for in-flight probe jobs and low-risk reversible steps settle autonomously; automatically retires exhausted legacy `metaBacklog` entries and caps `iteration` at `maxIterations`; aligns `antigravity` subagent hints to native `invoke_subagent` / `run_workflow` / `manage_subagents`.
 - **Semantic Decision Migration & Auto-Mount Skills (`v16.1–v16.3`)**: Zero-config skill auto-mount via atomic `0600` `_active_skills.md` (`SA_ACTIVE_SKILLS_FILE`), 8 natural-language classifiers migrated to local `SenseNova-Decision-4B` (`18/18` live accuracy), adaptive idle/liveness watchdog without hard per-role wall-clock ceilings, cross-root skill symlink validation, and tightened domain scoping.
@@ -307,5 +309,5 @@ npm run validate:all                       # Validate all 3 Orca plugin manifest
 
 ## Changelog & License
 
-- **Changelog**: Full version-by-version release history (`v6.0.0` → `v17.0.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
+- **Changelog**: Full version-by-version release history (`v6.0.0` → `v17.2.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
 - **License**: [MIT License](LICENSE) · Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

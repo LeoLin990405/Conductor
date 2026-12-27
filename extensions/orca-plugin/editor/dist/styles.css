@@ -1420,6 +1420,15 @@ html.dark {
 }
 .fd-decision-opt-btn:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-soft); }
 .fd-decision-opt-btn:active:not(:disabled) { transform: scale(0.99); }
+.fd-decision-opt-btn.is-recommended {
+  border-color: var(--accent-border); background: var(--accent-soft);
+}
+.fd-opt-label { flex: 1; min-width: 0; }
+.fd-opt-rec {
+  flex-shrink: 0; height: 18px; padding: 0 6px; border-radius: 999px;
+  display: inline-flex; align-items: center; font-size: 10px; font-weight: 600;
+  color: var(--accent); background: var(--bg-surface); border: 1px solid var(--accent-border);
+}
 .fd-opt-idx {
   width: 19px; height: 19px; border-radius: 4px; background: var(--bg-surface);
   border: 1px solid var(--line-1); display: inline-flex; align-items: center; justify-content: center;

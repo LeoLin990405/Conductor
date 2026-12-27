@@ -2,6 +2,28 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [17.2.0] — 2026-12-27
+
+### Fixed (Production Log & Trajectory Audit Optimizations)
+- **`board.read_artifact` Prefix Stripping (`worker/orchestrator/dispatcher-ops.mjs`)**: Strips optional `scratch/`, `./scratch/`, `SA_SCRATCH_DIR/`, and `$SA_SCRATCH_DIR/` prefixes while keeping strict symlink and root containment checks.
+- **CRAQ False Lease Conflicts (`worker/orchestrator/craq-context-store.mjs`)**: Skips unexpanded environment placeholders (`SA_SCRATCH_DIR/...`, `$VAR/...`) and absolute `/.local/` paths in `normalizeFileList`.
+- **PR + CI Polling Split Advisory (`worker/orchestrator/chunk-budget-gate.mjs`)**: Adds `COMBINED_PR_AND_CI_WAIT` warning to discourage burning flagship workers waiting on remote CI queues.
+- **Fake `no_progress_circuit_breaker` Fix (`worker/orchestrator/sq-cq-loop.mjs`)**: Stops incrementing `noProgressStreak` when untracked standalone workers (`!chunkId`) succeed (`status === 'done'`).
+- **`judge.grounding` Peak Payload Halved (`worker/decision/runtime-gates.mjs`)**: Lowered per-fact floor from `3600` to `1200` chars (8-fact peak `28.8k` → `14k` chars; 1–2 facts stay `6000`/`3600`).
+
+## [17.1.0] — 2026-12-27
+
+### Added (Escalation Granularity & Redline Allowlist)
+- **SystemOne Escalation Classifier (`worker/decision/semantic-classifier.mjs`)**: Added `classifyEscalationNeed()` (`auto_decide_default` / `wait_for_evidence` / `human_redline`, fail-open `'unknown'` when offline; live `SenseNova-Decision-4B` benchmark `~115ms`, end-to-end 7/7).
+- **`<= 2` Redline Cap & Async Guard (`worker/orchestrator/peer-review-loop.mjs`, `turn-executor.mjs`, `freehand-protocol.mjs`)**: Added `countEmbeddedSubQuestions()`, `evaluateAutonomousAskGuardAsync()`, and `maybeSuppressAutonomousAskAsync()`. Enforces at most 2 redline items per card and bounces routine/evidence-pending questions to autonomous default handling.
+- **Recommended Default Highlight (`editor/src/components/chat/AttentionCard.tsx`, `chat.css`)**: Option 1 highlighted with Cobalt border and `推荐默认` badge.
+
+## [17.0.1] — 2026-12-26
+
+### Fixed
+- Fixed `ReferenceError: deriveProjectGroupLabel is not defined` in `ExecutionView` (`Views.tsx`).
+- Fixed right-rail quota/fleet list `flex-shrink` clipping when clicking `显示离线/未装` (`rail.css`).
+
 ## [17.0.0] — 2026-12-26
 
 ### Added & Changed (Silent Single-Pane CLI Console, Ticket Quick-Dispatch & Prism Logo)

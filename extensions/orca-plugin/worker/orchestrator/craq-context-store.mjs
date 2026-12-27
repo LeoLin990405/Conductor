@@ -33,13 +33,17 @@ export function normalizeCraqFilePath(raw) {
   return String(raw || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/').replace(/\/+$/, '')
 }
 
+const UNEXPANDED_OR_SYSTEM_LEASE_RE = /^(?:\$\{?[A-Z_][A-Z0-9_]*\}?\/|SA_SCRATCH_DIR\/|\/\.local\/|\.local\/)/
+
 function normalizeFileList(files) {
   if (!Array.isArray(files)) return []
   const out = []
   const seen = new Set()
   for (const item of files) {
-    const norm = normalizeCraqFilePath(item)
-    if (norm && !seen.has(norm)) {
+    const rawTrimmed = String(item || '').trim()
+    if (!rawTrimmed || UNEXPANDED_OR_SYSTEM_LEASE_RE.test(rawTrimmed)) continue
+    const norm = normalizeCraqFilePath(rawTrimmed)
+    if (norm && !UNEXPANDED_OR_SYSTEM_LEASE_RE.test(norm) && !seen.has(norm)) {
       seen.add(norm)
       out.push(norm)
     }

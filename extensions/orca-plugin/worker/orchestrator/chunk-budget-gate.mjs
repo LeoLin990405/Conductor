@@ -314,6 +314,15 @@ export function evaluateChunkBudget({
     escalate('warn')
   }
 
+  // Rule (e): Avoid burning flagship worker turns polling remote CI queues
+  if (/(?:看门合并|等(?:待)?.{0,10}CI|\bwatch\s+ci\b|\bgh\s+run\s+watch\b|\bgh\s+pr\s+checks\s+--watch\b)/i.test(combinedText)) {
+    violations.push({
+      code: 'COMBINED_PR_AND_CI_WAIT',
+      message: 'Brief bundles PR/merge with waiting on remote CI; split into push PR (fast), zero-token host CI wait, and sa-pr-merge.'
+    })
+    escalate('warn')
+  }
+
   let suggestedChunks = []
   if (violations.length > 0) {
     const fileSplitSource = explicitFiles.length > MAX_CHUNK_TARGET_FILES ? explicitFiles : extractedFiles

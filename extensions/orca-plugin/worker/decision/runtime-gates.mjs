@@ -458,7 +458,7 @@ export async function evaluateResponseGrounding({
     return { status: 'SKIPPED', mode: cleanMode, groundedProb: null, shouldRevise: false, reason: cfg.reason || 'no_systemone', latencyMs: 0 }
   }
   const selectedFacts = executionFacts.slice(-8)
-  const perFactExcerptBudget = Math.max(3600, Math.min(6000, Math.floor(14000 / Math.max(1, selectedFacts.length))))
+  const perFactExcerptBudget = Math.max(1200, Math.min(6000, Math.floor(14000 / Math.max(1, selectedFacts.length))))
   const compactFacts = selectedFacts.map((f) => {
     const rawOutput = String(f.outputTail || f.summary || f.output || '')
     return {

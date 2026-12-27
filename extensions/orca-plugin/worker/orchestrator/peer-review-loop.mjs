@@ -11,6 +11,9 @@
 
 export const DEFAULT_MAX_PEER_REVIEW_ROUNDS = 3
 export const MAX_PEER_REVIEW_ROUNDS_CAP = 5
+export const MAX_ESCALATION_SUBQUESTIONS = 2
+
+import { classifyEscalationNeed } from '../decision/index.mjs'
 
 /**
  * Clamp user/policy configured max multi-round remediation rounds into `[0, 5]`.
@@ -334,6 +337,155 @@ export function evaluateAutonomousAskGuard({
   }
 
   return { intercept: false, reason: null, nudgeMessage: '' }
+}
+
+/**
+ * Count distinct embedded sub-questions inside a single `ask` prompt (`① ② ③`,
+ * numbered list lines, or multiple question sentences). Used to enforce the
+ * Escalation Granularity Cap (`<= 2` redline items per card).
+ */
+export function countEmbeddedSubQuestions(questionText = '') {
+  const text = String(questionText || '').trim()
+  if (!text) return 0
+  const circled = text.match(/[①②③④⑤⑥⑦⑧⑨⑩]/g)
+  if (circled && circled.length >= 2) return new Set(circled).size
+  const numberedLines = text
+    .split(/\r?\n/)
+    .filter((line) => /^\s*(?:\d{1,2}[.)、]|[-*]\s*\[?\s*\d{1,2}\s*\]?)/.test(line)).length
+  if (numberedLines >= 2) return numberedLines
+  const qMarks = (text.match(/[?？]/g) || []).length
+  return Math.max(qMarks, 1)
+}
+
+/**
+ * Async Escalation Granularity guard (`v17.1.0`):
+ *   1. Runs deterministic `evaluateAutonomousAskGuard` (in-flight drain + routine workflow + hard blockers).
+ *   2. Enforces a hard Escalation Cap (`<= 2` sub-questions per card) so 5–7 routine items are
+ *      never dumped onto the user alongside 1 real redline decision.
+ *   3. Routes remaining unknown `ask` items through local `SenseNova-Decision-4B`
+ *      (`classifyEscalationNeed`) using a strict redline allowlist:
+ *        - `auto_decide_default` -> intercepted (adopt safest reversible default & log in ledger)
+ *        - `wait_for_evidence`   -> intercepted (finish probes/gather evidence first)
+ *        - `human_redline`       -> allowed through
+ *        - `unknown`             -> fail-open pass-through (never deadlocks if SystemOne is offline)
+ */
+export async function evaluateAutonomousAskGuardAsync({
+  parsed = null,
+  policy = {},
+  runningJobsCount = 0,
+  askGuardRetries = 0,
+  maxRetries = 2,
+  classifierImpl = classifyEscalationNeed
+} = {}) {
+  const syncRes = evaluateAutonomousAskGuard({
+    parsed,
+    policy,
+    runningJobsCount,
+    askGuardRetries,
+    maxRetries
+  })
+  if (syncRes.intercept) return syncRes
+  if (
+    !parsed ||
+    parsed.action !== 'ask' ||
+    policy?.autonomousDelivery === false ||
+    Number(askGuardRetries || 0) >= Math.max(1, Number(maxRetries || 2))
+  ) {
+    return syncRes
+  }
+
+  const question = String(parsed.question || '').trim()
+  const subCount = countEmbeddedSubQuestions(question)
+  if (subCount > MAX_ESCALATION_SUBQUESTIONS) {
+    return {
+      intercept: true,
+      reason: 'escalation_cap_exceeded',
+      subQuestionCount: subCount,
+      nudgeMessage: `[ESCALATION_CAP_GUARD count=${subCount} max=${MAX_ESCALATION_SUBQUESTIONS}] 单张拍板卡最多只允许 ${MAX_ESCALATION_SUBQUESTIONS} 道真正不可逆的红线题！你当前打包了 ${subCount} 道子问题。请把所有常规口径/可逆工程/测试/文档/命名题按「最保守 + 可逆 + 沿用既有规范」**自行拍板执行**（并在最终账本「已自动采用的默认值」小节列出），只保留 1–2 道真正需要人担责的红线题（生产切换、不可逆数据丢失、强推/删库、真实付费、缺凭据）且首选项必须为推荐默认值。`
+    }
+  }
+
+  if (syncRes.reason === 'critical_human_blocker') {
+    return syncRes
+  }
+
+  const cls = await classifierImpl({
+    policy,
+    question,
+    context: parsed.context || '',
+    options: Array.isArray(parsed.options) ? parsed.options : [],
+    runningJobsCount
+  }).catch(() => ({ verdict: 'unknown', source: 'fallback_error', probs: {}, confidence: null, latencyMs: 0 }))
+
+  if (cls?.verdict === 'auto_decide_default') {
+    return {
+      intercept: true,
+      reason: 'semantic_auto_decide',
+      semantic: cls,
+      nudgeMessage: `[ESCALATION_GUARD reason=semantic_auto_decide conf=${cls.confidence ?? 'n/a'}] 决策模型判定该问题属于常规可逆口径/工程默认值，无需打断用户拍板！请直接按「最保守 + 可逆 + 沿用仓库既有规范」自行决定并继续推进，最后在交付账本的「已自动采用的默认值」小节里记一笔即可（用户看完随时可推翻）。`
+    }
+  }
+
+  if (cls?.verdict === 'wait_for_evidence') {
+    return {
+      intercept: true,
+      reason: 'semantic_wait_for_evidence',
+      semantic: cls,
+      nudgeMessage: `[ESCALATION_GUARD reason=semantic_wait_for_evidence conf=${cls.confidence ?? 'n/a'}] 决策模型判定该问题仍依赖尚未采集完的证据或前置事实。请先派只读探针/查清全部客观事实后，再决定是否真的需要升级给人裁定。`
+    }
+  }
+
+  return { ...syncRes, semantic: cls }
+}
+
+/**
+ * Async wrapper used by `turn-executor.mjs` before persisting `attention.asked`.
+ */
+export async function maybeSuppressAutonomousAskAsync({
+  parsed,
+  raw,
+  step,
+  maxSteps,
+  thread,
+  assistantMsg,
+  worktreeInfo,
+  policy,
+  turnState,
+  loopMessages,
+  updateMeter,
+  recordThreadEvent,
+  prefixTracker,
+  classifierImpl
+} = {}) {
+  const activeSiblings = countActiveThreadDelegations(thread, { excludeJobId: assistantMsg?.wakeupJobId || null })
+  const guard = await evaluateAutonomousAskGuardAsync({
+    parsed,
+    policy,
+    runningJobsCount: activeSiblings,
+    askGuardRetries: turnState?.askGuardRetries || 0,
+    ...(classifierImpl ? { classifierImpl } : {})
+  })
+  if (!guard.intercept) return false
+  if (turnState) turnState.askGuardRetries = (turnState.askGuardRetries || 0) + 1
+  const nextMeter = updateMeter(Math.min(step + 1, maxSteps))
+  recordThreadEvent(thread.id, {
+    turnId: assistantMsg.id,
+    worktreePath: worktreeInfo?.path || null,
+    worktreeName: worktreeInfo?.displayName || '',
+    type: 'attention.ask_suppressed',
+    payload: {
+      step,
+      reason: guard.reason,
+      runningJobsCount: activeSiblings,
+      ...(guard.subQuestionCount ? { subQuestionCount: guard.subQuestionCount } : {}),
+      ...(guard.semantic?.verdict ? { semanticVerdict: guard.semantic.verdict, semanticConf: guard.semantic.confidence } : {}),
+      question: String(parsed?.question || '').slice(0, 180)
+    }
+  })
+  loopMessages.push({ role: 'assistant', content: String(raw || '').slice(0, 1600) })
+  loopMessages.push({ role: 'user', content: `${guard.nudgeMessage}\n\n${nextMeter}` })
+  prefixTracker?.compactLoopAndTrackPrefix?.()
+  return true
 }
 
 /**
