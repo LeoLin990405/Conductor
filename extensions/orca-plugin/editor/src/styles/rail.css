@@ -258,10 +258,11 @@
 
 /* Quota / Roles / Fleet Lists */
 .fd-quota-list, .fd-fleet-list {
-  display: flex; flex-direction: column; border-radius: var(--radius-sm);
+  display: flex; flex-direction: column; flex-shrink: 0; border-radius: var(--radius-sm);
   border: 1px solid var(--line-1); background: var(--bg-surface); overflow: hidden;
 }
-.fd-roles-list, .fd-rules-list, .fd-memfw-list { display: flex; flex-direction: column; gap: 6px; }
+.fd-roles-list, .fd-rules-list, .fd-memfw-list { display: flex; flex-direction: column; flex-shrink: 0; gap: 6px; }
+.fd-rail-scroll > .fd-btn-ghost { flex-shrink: 0; }
 .fd-quota-card, .fd-fleet-card { padding: 8px 10px; background: transparent; display: flex; flex-direction: column; gap: 5px; }
 .fd-quota-card + .fd-quota-card, .fd-fleet-card + .fd-fleet-card { border-top: 1px solid var(--line-1); }
 .fd-role-card, .fd-rule-card {

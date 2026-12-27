@@ -335,7 +335,7 @@ export function ExecutionView({
   const [dispatching, setDispatching] = useState(false)
   const allThreads: ThreadSummary[] = snap.threads || []
   const curWsNorm = normalizePathKey(currentWorkspacePath || snap.focusedWorkspace?.path || '')
-  const curProjectLabel = curWsNorm ? deriveProjectGroupLabel({ worktreePath: curWsNorm }) : ''
+  const curProjectLabel = curWsNorm ? deriveProjectLabel({ worktreePath: curWsNorm }) : ''
 
   useEffect(() => {
     setFilter(initialFilter)
