@@ -779,7 +779,7 @@ const CLI_STDERR_NOISE_RE =
   /^(?:Processing request of type\b|\[CodeGraph|memfw MCP server ready\b|ZCode Built-in (?:stale|skipped)\b|See log:\s|kimi version\s+\d|\[sa-worker(?:\]|:))/i
 
 const CLI_PRIORITY_ERROR_RE =
-  /(?:MISSING_CREDENTIAL|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|error:|fatal:|Prompt turn ended with reason:\s*failed|unauthorized|invalid[_\s-]*api[_\s-]*key|you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,80}?usage\s+limit|usage\s+limit|quota|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|cyber_policy|PermissionCancelled|stop_reason["':\s=]+cancelled|已达到[^\n]{0,24}(?:使用|调用)?上限|使用上限|限额将在[^\n]{0,40}重置|超出[^\n]{0,20}限额|\[1308\]|配额(?:已)?耗尽|额度(?:已)?(?:耗尽|用完|触红线))/i
+  /(?:MISSING_CREDENTIAL|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|error:|fatal:|Prompt turn ended with reason:\s*failed|unauthorized|invalid[_\s-]*api[_\s-]*key|you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,80}?usage\s+limit|usage\s+limit|quota|rate[_\s-]*limit|HTTP\s*(?:401|403|429)|cyber_policy|stopped this response after a safety check|安全检查后停止了此次回复|PermissionCancelled|stop_reason["':\s=]+cancelled|已达到[^\n]{0,24}(?:使用|调用)?上限|使用上限|限额将在[^\n]{0,40}重置|超出[^\n]{0,20}限额|\[1308\]|配额(?:已)?耗尽|额度(?:已)?(?:耗尽|用完|触红线))/i
 
 export function hasMeaningfulStderrActivity(chunkText) {
   const lines = stripAnsi(chunkText)

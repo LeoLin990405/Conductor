@@ -11,13 +11,16 @@ import {
   classifyFailureKind,
   evaluateContextReadiness,
   evaluateDispatchGuard,
+  evaluateReadOnlyConstraint,
   extractTaskFeatures,
   loadRoutingExperience,
   recommendForRole,
   recordPairExperience,
   recordRoutingExperience,
+  resolveActiveSystemOneConfig,
   sanitizeDecisionHarnessConfig
 } from '../decision/index.mjs'
+import { resolveWriteIntentSemantic } from './shell-command-guard.mjs'
 import { queryThreeLayerKnowledge } from '../knowledge/index.mjs'
 import {
   canIsolateParallelWorktree,
@@ -471,10 +474,21 @@ export function createTurnStepDispatcher({
             return verdict && verdict.status !== 'SKIPPED' ? verdict : null
           })
         )
-    const readOnlyForcedConfirm =
-      !skipConfirmThisStep &&
-      hasActiveReadOnlyUserConstraint(thread) &&
-      hasMutatingWorkerSpec(parsedSpecs)
+    const readOnlyEval =
+      !skipConfirmThisStep && hasMutatingWorkerSpec(parsedSpecs)
+        ? await evaluateReadOnlyConstraint({ policy: livePolicy, userMessage: String(userText || '').trim(), priorConstraint: effectiveUserConstraint, fallbackActive: hasActiveReadOnlyUserConstraint(thread), fetchImpl })
+        : { active: false, source: 'skipped', forbidProb: null, latencyMs: 0 }
+    if (readOnlyEval.source === 'systemone') {
+      recordThreadEvent(thread.id, { turnId: assistantMsg.id, worktreePath: worktreeInfo.path, worktreeName: worktreeInfo.displayName, type: 'judge.readonly_constraint', payload: { step, active: readOnlyEval.active, choice: readOnlyEval.choice, forbidProb: readOnlyEval.forbidProb, confidence: readOnlyEval.confidence, latencyMs: readOnlyEval.latencyMs } })
+    }
+    const writeIntentSpec = !skipConfirmThisStep && resolveActiveSystemOneConfig(livePolicy).active ? parsedSpecs.find((sp) => hasMutatingWorkerSpec([sp])) : null
+    const writeIntentEval = writeIntentSpec
+      ? await resolveWriteIntentSemantic({ policy: livePolicy, text: writeIntentSpec.prompt || writeIntentSpec.briefPreview || userText, fallbackIntent: 'repo_write', fetchImpl })
+      : null
+    if (writeIntentEval?.source === 'systemone') {
+      recordThreadEvent(thread.id, { turnId: assistantMsg.id, worktreePath: worktreeInfo.path, worktreeName: worktreeInfo.displayName, type: 'judge.write_intent', payload: { step, intent: writeIntentEval.intent, probs: writeIntentEval.probs, confidence: writeIntentEval.confidence, latencyMs: writeIntentEval.latencyMs } })
+    }
+    const readOnlyForcedConfirm = Boolean(readOnlyEval.active)
     const guardForcedConfirm = !skipConfirmThisStep && (guardResults.some((g) => Boolean(g?.shouldBlock)) || readOnlyForcedConfirm)
     const destructiveSnippets = bashActions
       .map((act) => detectDestructiveCommandMatch(act?.command || ''))
@@ -819,6 +833,7 @@ export function createTurnStepDispatcher({
             scratchDir: ws.scratchDir,
             rosterFile: ws.rosterFile,
             recalledMemoriesFile: recalledMemoryBlock ? recalledMemFile : '',
+            activeSkillsFile: assistantMsg?.activeSkillsFile || '',
             blackboardBriefFile,
             ...(playbookBlock ? { playbookBlock } : {}),
             parallelL1Count: isParallelBatch ? bashActions.length : 1,

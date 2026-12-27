@@ -127,7 +127,7 @@ const SKILL_SCAN_RULES = [
     code: 'DESTRUCTIVE_FS_CMD',
     severity: 'high',
     message: 'Detected destructive filesystem wipe command',
-    patterns: [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/(?:\s|$|\*)|~(?:\/|\s|$)|\$HOME(?:\/|\s|$))/]
+    patterns: [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/(?:\*(?:\s|$)|(?:\s|$))|~(?:\/\*?)?(?:\s|$)|\$HOME(?:\/\*?)?(?:\s|$))/]
   },
   {
     code: 'INSECURE_RUNTIME_HINT',

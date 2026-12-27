@@ -22,6 +22,7 @@ import {
 } from '../worker/decision/index.mjs'
 import {
   MAX_SKILL_FILE_BYTES,
+  loadSkillDirectiveFromFile,
   materializeWorkerMcpConfig,
   materializeWorkerSkillsFile,
   scanSkillContent,
@@ -660,6 +661,16 @@ async function main() {
         process.exit(2)
       }
       prompt = `${prompt}\n\n---\n${rawSkillsFileText}`
+    }
+  }
+
+  const activeSkillsFile = process.env.SA_ACTIVE_SKILLS_FILE
+  if (activeSkillsFile) {
+    const autoSkillDirective = loadSkillDirectiveFromFile(activeSkillsFile, opts.role || 'default', {
+      excludeSkills: assignedSkills
+    })
+    if (autoSkillDirective) {
+      prompt = `${prompt}\n\n---\n${autoSkillDirective}`
     }
   }
 

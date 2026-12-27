@@ -320,13 +320,20 @@ export function saveMetaBacklog(scratchDir, backlog, opts = {}) {
   return tagLoadedEpoch(normalized, nextEpoch)
 }
 
-function classifyMultiStepGoalText(userText, thread = null) {
+function classifyMultiStepGoalText(userText, thread = null, semanticGoalKind = null) {
   const text = String(userText || '').trim()
-  if (!text || text.length < 12) return { isGoal: false, reason: 'too_short' }
-  if (thread?.readOnly === true || READ_ONLY_CONSTRAINT_RE.test(text)) return { isGoal: false, reason: 'read_only_constraint' }
+  if (!text) return { isGoal: false, reason: 'too_short' }
+  if (thread?.readOnly === true) return { isGoal: false, reason: 'read_only_constraint' }
 
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
   const stepLines = lines.filter((l) => STEP_LINE_RE.test(l))
+
+  if (semanticGoalKind === 'read_only_task') return { isGoal: false, reason: 'semantic_read_only_task' }
+  if (semanticGoalKind === 'simple_request') return { isGoal: false, reason: 'semantic_simple_request' }
+  if (semanticGoalKind === 'multi_step_goal') return { isGoal: true, reason: 'semantic_multi_step_goal', stepLines }
+
+  if (text.length < 12) return { isGoal: false, reason: 'too_short' }
+  if (READ_ONLY_CONSTRAINT_RE.test(text)) return { isGoal: false, reason: 'read_only_constraint' }
   const hasContinuous = CONTINUOUS_GOAL_RE.test(text)
   const hasEngVerb = ENGINEERING_VERB_RE.test(text)
   const phaseHits = [PHASE_DESIGN_RE.test(text), PHASE_BUILD_RE.test(text), PHASE_VERIFY_RE.test(text)].filter(Boolean).length
@@ -365,6 +372,16 @@ function buildInitialChunksFromText(objective, stepLines) {
 }
 
 /**
+ * Detect whether a user message represents a continuous multi-step engineering goal.
+ * Optional `semanticGoalKind` (`'multi_step_goal' | 'read_only_task' | 'simple_request'`)
+ * lets callers supply a SystemOne classification while keeping deterministic fallback sync.
+ */
+export function detectContinuousGoalRequest(text, thread = null, semanticGoalKind = null) {
+  const res = classifyMultiStepGoalText(text, thread, semanticGoalKind)
+  return { isGoal: res.isGoal, reason: res.reason }
+}
+
+/**
  * Detect multi-step / iterative / continuous engineering goals (even without `dispatch_planner`)
  * and initialize or update `<scratchDir>/meta-backlog.json`. Never hijacks trivial/read-only queries.
  */
@@ -378,7 +395,8 @@ export function autoSeedGoalBacklog({
   maxWallClockMs = DEFAULT_MAX_WALL_CLOCK_MS,
   quotaFloorPct = DEFAULT_QUOTA_FLOOR_PCT,
   oracles = null,
-  chunks = null
+  chunks = null,
+  semanticGoalKind = null
 } = {}) {
   const existing = scratchDir ? loadMetaBacklog(scratchDir) : (thread?.metaBacklog || null)
   if (existing && existing.status === 'active') {
@@ -390,7 +408,7 @@ export function autoSeedGoalBacklog({
     return { seeded: false, updated, backlog: saved, reason: 'existing_active_backlog' }
   }
 
-  const cls = classifyMultiStepGoalText(userText, thread)
+  const cls = classifyMultiStepGoalText(userText, thread, semanticGoalKind)
   if (!cls.isGoal) return { seeded: false, updated: false, backlog: existing || null, reason: cls.reason }
 
   const cleanText = String(userText || '').trim()

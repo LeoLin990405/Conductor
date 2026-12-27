@@ -136,6 +136,7 @@ export function readStepDetailFromThreads(threads, { threadId = null, msgId = nu
     modelUsed: foundPill.modelUsed || null,
     modelProvider: foundPill.modelProvider || null,
     modelSource: foundPill.modelSource || null,
+    orcaSessionId: foundPill.orcaSessionId || null,
     status: foundPill.status,
     command: String(foundPill.command || ''),
     output: fullOutput,

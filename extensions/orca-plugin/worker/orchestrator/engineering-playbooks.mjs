@@ -155,7 +155,8 @@ export function buildRolePlaybookBlock({
  * Heuristic check for genuinely ambiguous multi-feature goals that benefit from `/grill`.
  * Returns `false` for concrete, scoped single-task commands.
  */
-export function shouldAutoGrillGoal(text = '') {
+export function shouldAutoGrillGoal(text = '', opts = {}) {
+  if (opts && typeof opts.semanticNeedsGrill === 'boolean') return opts.semanticNeedsGrill
   const clean = String(text || '').trim()
   if (clean.length < 24) return false
   if (SCOPED_FILE_OR_LINE_RE.test(clean)) return false

@@ -352,27 +352,40 @@ export function parseOrcaAgentReadEntries(readData) {
   const entries = Array.isArray(r.entries) ? r.entries : []
   const state = String(r.state || '').trim().toLowerCase()
   let lastAssistantText = ''
+  let lastAssistantIdx = -1
+  let lastErrorText = ''
+  let lastErrorIdx = -1
   let lastProgressLine = ''
 
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const e = entries[i]
     if (!e || typeof e !== 'object') continue
+    if (!lastErrorText && e.kind === 'error' && typeof e.text === 'string' && e.text.trim()) {
+      lastErrorText = e.text.trim()
+      lastErrorIdx = i
+    }
     if (!lastAssistantText && e.kind === 'message' && e.role === 'assistant' && typeof e.text === 'string' && e.text.trim()) {
       lastAssistantText = e.text.trim()
+      lastAssistantIdx = i
     }
     if (!lastProgressLine) {
-      if (e.kind === 'tool' && e.name) {
+      if (e.kind === 'error' && typeof e.text === 'string' && e.text.trim()) {
+        lastProgressLine = `错误：${e.text.trim().slice(0, 100)}`
+      } else if (e.kind === 'tool' && e.name) {
         lastProgressLine = `调用工具 ${e.name}${e.state ? ` (${e.state})` : ''}`
       } else if (e.kind === 'message' && e.role === 'assistant' && typeof e.text === 'string' && e.text.trim()) {
         const ln = e.text.trim().split(/\r?\n/).filter(Boolean).at(-1) || ''
         if (ln) lastProgressLine = ln.slice(0, 120)
       }
     }
-    if (lastAssistantText && lastProgressLine) break
   }
 
-  return { state, lastAssistantText, lastProgressLine, entryCount: entries.length }
+  const endedWithError = Boolean(lastErrorText && lastErrorIdx > lastAssistantIdx)
+  return { state, lastAssistantText, lastErrorText, endedWithError, lastProgressLine, entryCount: entries.length }
 }
+
+const SAFETY_STOP_ERROR_RE =
+  /(?:cyber_policy|stopped this response after a safety check|安全检查后停止了此次回复|content[_\s-]?policy)/i
 
 /**
  * List live/recent Orca Desktop native agent sessions belonging to `cwd`'s worktree.
@@ -676,18 +689,27 @@ export async function runOrcaNativeHarnessWorker({
 
   const turnOutcome = String(waitOutcome?.outcome || waitOutcome?.turnOutcome || '').trim().toLowerCase()
   const failedTurn = Boolean(turnOutcome && !['success', 'completed', 'done', 'ok'].includes(turnOutcome))
+  const endedWithError = Boolean(parsedFinal?.endedWithError)
+  const rawErrText = String(parsedFinal?.lastErrorText || '').trim()
+  const safetyStop = Boolean(rawErrText && SAFETY_STOP_ERROR_RE.test(rawErrText))
   const transientErrOnly = isTransientOrcaReconnectText(parsedFinal?.lastAssistantText)
 
-  if (failedTurn || !parsedFinal?.lastAssistantText || transientErrOnly) {
+  if (failedTurn || endedWithError || !parsedFinal?.lastAssistantText || transientErrOnly) {
+    const errMsg = transientErrOnly
+      ? `Orca 原生会话上游断连未恢复: ${parsedFinal.lastAssistantText.slice(0, 140)}`
+      : safetyStop
+        ? `厂商安全策略拦截（建议自动切其他厂商）: ${rawErrText.slice(0, 180)}`
+        : endedWithError && rawErrText
+          ? `Orca 原生会话执行出错: ${rawErrText.slice(0, 200)}`
+          : failedTurn
+            ? `Orca 原生会话回合未成功结束 (${turnOutcome})`
+            : 'Orca 原生会话未返回有效正文'
     return {
       ok: false,
       exitCode: 1,
       output: transientErrOnly ? '' : parsedFinal?.lastAssistantText || '',
-      error: transientErrOnly
-        ? `Orca 原生会话上游断连未恢复: ${parsedFinal.lastAssistantText.slice(0, 140)}`
-        : failedTurn
-          ? `Orca 原生会话回合未成功结束 (${turnOutcome})`
-          : 'Orca 原生会话未返回有效正文',
+      error: errMsg,
+      ...(safetyStop ? { safetyStop: true, failureKind: 'vendor_safety_stop' } : {}),
       elapsedMs: Date.now() - startedAt,
       harness: 'orca-native-chat',
       orcaSessionId: session.sessionId

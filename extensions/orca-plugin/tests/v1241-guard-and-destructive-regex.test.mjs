@@ -521,3 +521,108 @@ test('v12.4.1 (P2-2): DispatchApprovalCard presentation handles dual-trigger, de
   assert.equal(slim.destructiveTriggered, true)
   assert.match(slim.destructiveReason, /git push --force/)
 })
+
+test('hasActiveReadOnlyUserConstraint ignores read-only smoke/test/verification nouns inside build approvals while keeping real prohibitions', async () => {
+  const { hasActiveReadOnlyUserConstraint } = await import('../worker/orchestrator/wakeup-supervision.mjs')
+  assert.equal(
+    hasActiveReadOnlyUserConstraint({
+      messages: [
+        {
+          role: 'user',
+          content:
+            '批准「只构建+冒烟」：归档现有残缺 venv-087 → 从 tag v0.8.7 构建 6 个本地 wheel + 16 个 PyPI 包重建 venv-087（22 包）→ 跑完设计第 3 节的只读冒烟（--version / log verify / fsck --dry-run），切换等我另行确认'
+        }
+      ]
+    }),
+    false
+  )
+  for (const okText of ['重建后跑只读单测', '修完后做只读校验', '改好跑只读测试与只读验证', '追加一条只读查询命令']) {
+    assert.equal(
+      hasActiveReadOnlyUserConstraint({ messages: [{ role: 'user', content: okText }] }),
+      false,
+      `compound noun should not trigger read-only lock: ${okText}`
+    )
+  }
+  for (const roText of ['只读，不要改代码', '严格只读', '本轮只读复核', '只读检查', '仅做只读分析']) {
+    assert.equal(
+      hasActiveReadOnlyUserConstraint({ messages: [{ role: 'user', content: roText }] }),
+      true,
+      `real read-only constraint must remain active: ${roText}`
+    )
+  }
+})
+
+test('evaluateReadOnlyConstraint uses 3-class SystemOne decision model with calibrated fallback', async () => {
+  const { evaluateReadOnlyConstraint } = await import('../worker/decision/index.mjs')
+  const policy = {
+    decisionBackend: 'local-http',
+    decisionEndpoint: 'http://127.0.0.1:8095/v1/systemone',
+    decisionModel: 'sensenova/SenseNova-Decision-4B'
+  }
+  const makeFetch = (choice, p0, p1, p2) => async (_url, opts) => {
+    const body = JSON.parse(opts.body)
+    assert.equal(body.model, 'SenseNova-Decision')
+    assert.equal(body.questions.constraint.type, 'choice')
+    return {
+      ok: true,
+      json: async () => ({
+        model: 'SenseNova-Decision',
+        answers: { constraint: { type: 'choice', choice, probabilities: { '0': p0, '1': p1, '2': p2 }, confidence: 0.99 } }
+      })
+    }
+  }
+
+  // 1. Model overrides stale regex false positive ("批准构建 + 只读冒烟")
+  const allowRes = await evaluateReadOnlyConstraint({
+    policy,
+    userMessage: '批准构建，然后跑只读演练',
+    priorConstraint: '任务标题: 第三方只读终审',
+    fallbackActive: true,
+    fetchImpl: makeFetch('1', 0.001, 0.998, 0.001)
+  })
+  assert.equal(allowRes.source, 'systemone')
+  assert.equal(allowRes.active, false)
+  assert.equal(allowRes.choice, 'allow_writes')
+
+  // 2. Model catches paraphrased prohibition without "只读" keyword ("先别动代码")
+  const forbidRes = await evaluateReadOnlyConstraint({
+    policy,
+    userMessage: '先别动代码，帮我看看哪里慢',
+    fallbackActive: false,
+    fetchImpl: makeFetch('0', 0.992, 0.005, 0.003)
+  })
+  assert.equal(forbidRes.source, 'systemone')
+  assert.equal(forbidRes.active, true)
+  assert.equal(forbidRes.choice, 'forbid_writes')
+
+  // 3. Inconclusive probability (0.28..0.72) falls back to deterministic state
+  const incRes = await evaluateReadOnlyConstraint({
+    policy,
+    userMessage: '继续',
+    priorConstraint: '最早约束: 只读，不要改代码',
+    fallbackActive: true,
+    fetchImpl: makeFetch('2', 0.403, 0.12, 0.477)
+  })
+  assert.equal(incRes.source, 'fallback_inconclusive')
+  assert.equal(incRes.active, true)
+
+  // 4. Transport error falls back cleanly without throwing
+  const errRes = await evaluateReadOnlyConstraint({
+    policy,
+    userMessage: '继续',
+    fallbackActive: true,
+    fetchImpl: async () => { throw new Error('ECONNREFUSED') }
+  })
+  assert.equal(errRes.source, 'fallback_error')
+  assert.equal(errRes.active, true)
+
+  // 5. local-bandit skips HTTP call and uses fallback
+  const offRes = await evaluateReadOnlyConstraint({
+    policy: { decisionBackend: 'local-bandit' },
+    userMessage: '随便聊聊',
+    fallbackActive: false,
+    fetchImpl: async () => { throw new Error('must not call fetch') }
+  })
+  assert.equal(offRes.source, 'fallback_inactive')
+  assert.equal(offRes.active, false)
+})

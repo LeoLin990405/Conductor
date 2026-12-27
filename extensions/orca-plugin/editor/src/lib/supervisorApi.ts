@@ -41,6 +41,8 @@ export const RPC_METHODS = {
   EXTEND_TIMEOUT: 'supervisor.extendTimeout',
   SET_THREAD_PREFS: 'supervisor.setThreadPrefs',
   READ_STEP_DETAIL: 'supervisor.readStepDetail',
+  READ_ORCA_SESSION: 'supervisor.readOrcaSession',
+  FOCUS_ORCA_TERMINAL: 'supervisor.focusOrcaTerminal',
   SEARCH_LOGS: 'supervisor.searchLogs',
   MARK_REVIEWED: 'supervisor.markReviewed',
   OPEN_DIFF: 'supervisor.openDiff',
@@ -310,6 +312,28 @@ export const supervisorApi = {
     pillKey?: string | null
     jobId?: string | null
   }) => callWorker<StepDetailData>(RPC_METHODS.READ_STEP_DETAIL, params, 12000),
+
+  readOrcaSession: (params: { orcaSessionId: string; limit?: number }) =>
+    callWorker<{
+      ok: boolean
+      error?: string
+      orcaSessionId?: string
+      kind?: string
+      agent?: string
+      state?: string
+      title?: string
+      repo?: string
+      workspace?: string
+      updatedAt?: number | null
+      entries?: Array<{ kind?: string; role?: string; text?: string; [k: string]: any }>
+      limited?: boolean
+      lastAssistantMessage?: string
+      terminalId?: string | null
+      canFocusTerminal?: boolean
+    }>(RPC_METHODS.READ_ORCA_SESSION, params, 12000),
+
+  focusOrcaTerminal: (terminalId: string) =>
+    callWorker<MutationResponse>(RPC_METHODS.FOCUS_ORCA_TERMINAL, { terminalId }, 8000),
 
   searchLogs: (params: { query: string; threadId?: string | null; scope?: 'thread' | 'all'; limit?: number }) =>
     callWorker<{ ok?: boolean; matches?: LogSearchMatch[]; scannedSteps?: number; error?: string }>(

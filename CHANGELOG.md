@@ -2,6 +2,43 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [16.3.0] — 2026-12-26
+
+### Fixed (Production Log & Trajectory Hardening)
+- **Cross-Allowed-Root Skill Symlinks (`worker/knowledge/worker-capability-grants.mjs`)**: Fixed `0s` `sa-worker` crashes (`skill "conductor-ops" rejected: symlink escapes allowed skill root`) when `~/.gemini/config/skills/<name>` legitimately mirrors `~/.agents/skills/<name>`. Canonical `~/.agents/skills` is now scanned before `~/.gemini/config/skills`, and symlinks targeting any configured allowed root resolve cleanly while symlinks escaping outside all allowed roots still fail closed.
+- **`DESTRUCTIVE_FS_CMD` Home-Subdir False Positive (`worker/knowledge/security-guard.mjs`)**: Anchored the root/home wipe regex to end-of-token or `/*` so `qmd-maintenance` documentation mentioning `rm -rf ~/.cache/qmd/*` or `rm -rf ~/.local/share/.../2026*` no longer triggers false `security.skill_blocked` events, while still blocking `rm -rf /`, `/*`, `~`, `~/`, `~/*`, `$HOME`, `$HOME/`, and `$HOME/*`.
+- **Noisy Skill Auto-Mount Scoping (`worker/knowledge/skill-auto-mount.mjs`)**: Tightened `orca_conductor_engineering` cluster triggers (removed generic `ci`, `门禁`, `验收测试`, `conductor`, `配额`) so unrelated repos like `memfw` stop auto-mounting `conductor-ops` / `conductor-acceptance-tests` / `orca-quota-routing` on every turn.
+- **Hard Watchdog Ceilings Removed (`process-watchdog.mjs`, `midrun-handoff.mjs`, `6bd10f6af`)**: Removed fixed `1800s` per-role wall-clock kills while retaining activity/idle liveness watchdog and `idlePollingDetected`.
+- **Orca Native Session Viewer & Safety-Stop Detection (`d541ac731`, `2058ea1a7`)**: Added inline `Orca` button (`supervisor.readOrcaSession` / `supervisor.focusOrcaTerminal`), fixed right-rail `一键全停` clipping, and caught trailing `{ kind: 'error' }` Codex safety-check stops cleanly in `orca-native-harness.mjs` & `cli-event-parsers.mjs`.
+
+## [16.2.0] — 2026-12-25
+
+### Added & Changed (SystemOne Semantic Decision Migration & De-Templatized `智能优化`)
+- **Unified Semantic Classifier (`worker/decision/semantic-classifier.mjs`)**: Centralizes 8 mutually exclusive 2/3/4-class `choice` classifiers backed by the active SystemOne Decision Model (`SenseNova-Decision-4B @ 127.0.0.1:8095` / `Nemotron-Decision-8B`) with calibrated thresholds, `2.5s` timeout, and graceful fallback when inactive/error/inconclusive. Deterministic security & syntax regexes (destructive commands, ECC guardrails, secrets, SHAs/UUIDs/paths, ANSI) remain intentionally strict.
+- **Migrated All 8 Natural-Language Judgment Sites**:
+  1. Read-only constraint check (`classifyReadOnlyIntent` / `evaluateReadOnlyConstraint` in `turn-step-dispatcher.mjs`, preventing compound nouns like `只读冒烟` inside build approvals from triggering spurious locks).
+  2. Multi-step goal detection (`classifyGoalIntent` -> `meta-backlog-store.mjs` & `turn-context-builder.mjs`).
+  3. Autopilot delivery state (`classifyDeliveryState` -> `goal-autopilot.mjs:evaluateGoalStopGuardWithModel`).
+  4. Auto-grill interview need (`classifyGrillNeed` -> `engineering-playbooks.mjs` & `turn-context-builder.mjs`).
+  5. Skill domain kind (`classifyDomainKind` -> `skill-auto-mount.mjs` & `turn-context-builder.mjs`).
+  6. Worker write intent (`classifyWriteIntent` -> `shell-command-guard.mjs:resolveWriteIntentSemantic` & `turn-step-dispatcher.mjs`).
+  7. Grounding honesty override (`classifyGroundingHonesty` -> `det-rules.mjs:applySemanticHonestyOverride`, keeping Layer 0 zero local imports).
+  8. De-templatized `智能优化` (`classifyPromptRefineNeed` -> `prompt-refiner.mjs` & `dispatch-planner.mjs`: `ready_as_is` passes clear prompts through untouched, `needs_light_clarification` adds only 1–2 targeted hints, `needs_structuring` builds the structured draft only for vague inputs).
+- **Live `SenseNova-Decision-4B` Verification**: 18/18 benchmark probes passed (`86–145ms`, confidence `0.805–1.000`).
+
+## [16.1.0] — 2026-12-25
+
+### Added (Unified Skill Auto-Mount & Role-Filtered Worker Downlink)
+- **Unified Skill Auto-Mount (`worker/knowledge/skill-auto-mount.mjs`)**: Clean-room two-stage pattern inspired by role-bound skill harnesses — zero-token Stage-1 local semantic cluster + CJK bigram + ASCII word-bounded recall across Skill Hub packs (`emilkowalski/skills`, `AnxForever/stylekit`) and local agent skill dirs (`~/.agents/skills`, `~/.gemini/config/skills`), with `mountPolicy: 'always' | 'routed'`, `recommendedRoles`, UI-pack isolation on backend/ops turns, strict symlink-escape containment, and fail-closed `scanSkillContent` gating.
+- **Hard-Bound Worker Downlink (`turn-context-builder.mjs`, `turn-step-dispatcher.mjs`, `process-watchdog.mjs`, `bin/sa-worker`)**: Materializes recalled skills into `<scratchDir>/_active_skills.md` (`0600` atomic symlink-safe write with `<!-- sa-skill-start {...} -->` blocks), passes `SA_ACTIVE_SKILLS_FILE` to spawned workers, and injects role-filtered normative excerpts plus exact `SKILL.md` paths into all vendor agents (OpenAI/Codex, Claude, GLM, MiniMax, DeepSeek, Kimi, StepFun, etc.) while deduplicating against explicit `--skills`.
+- **Tests (`tests/v161-skill-auto-mount.test.mjs`)**: Covers unified discovery, symlink-escape rejection, UI/ops domain isolation, chatter suppression, follow-up `always` gating, fail-closed `BLOCK` security audit, `0600` `_active_skills.md` materialization, role filtering, deduplication, and `bin/sa-worker --agent codex --dry-run` injection.
+
+## [16.0.1] — 2026-12-25
+
+### Changed (`ComposerDock` Two-Tier Precision Instrument Layout)
+- **Zero-Truncation Context & Discipline Header (`ComposerToolbar.tsx`, `ComposerDock.tsx`, `composer.css`)**: Split the cramped single-row toolbar into a hairline top `ComposerContextStrip` (`worktree`, `targetHost`, `StrategyPopover` with subtle dividers on the left; `/grill` and `ponytail` rounded quiet pills on the right, wrapping gracefully on narrow panes) above a clean writing canvas and balanced bottom `ComposerActionBar` (`/` + `优化提示词` on the left; model selector + stop/send on the right).
+- **Tactile State Clarity & Alignment**: Replaced washed-out `opacity: 0.36` disabled Send styling with a crisp recessed neutral surface that lights up Signal Cobalt only when `.is-ready` (non-empty draft), aligned `StrategyPopover` trigger height (`22px`) to the context strip baseline, removed stale top corner radius on nested `.fd-slash-preview`, and matched `.fd-claude-stop-icon-btn` corner radius (`--radius-xs`) and `@media (hover: hover) and (pointer: fine)` hover gating.
+
 ## [16.0.0] — 2026-12-25
 
 ### Added (4-Skill Fusion & Disciplined Engineering — `SPEC-v160-disciplined-fusion-and-ui-redesign.md`)

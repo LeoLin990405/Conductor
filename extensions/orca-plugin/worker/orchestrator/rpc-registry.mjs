@@ -295,6 +295,63 @@ function registerSupervisorCoreHandlers(ctx) {
   )
 
   trackDisposable(
+    orca.panels.handle('supervisor.readOrcaSession', async (input) => {
+      const rawId = String(input?.orcaSessionId || '').trim()
+      if (!/^(?:orca_session_id:)?[0-9a-f-]{8,64}$/i.test(rawId)) {
+        return { ok: false, error: '无效的 Orca 会话 ID' }
+      }
+      const canonicalId = rawId.startsWith('orca_session_id:') ? rawId : `orca_session_id:${rawId}`
+      const limit = Math.max(4, Math.min(50, Math.round(Number(input?.limit) || 24)))
+      try {
+        const [showRes, readRes] = await Promise.all([
+          execFileAsync('orca', ['agent', 'show', canonicalId, '--json'], { timeout: 8000, maxBuffer: 1024 * 1024 }).catch((e) => ({ stdout: e?.stdout || '' })),
+          execFileAsync('orca', ['agent', 'read', canonicalId, '--limit', String(limit), '--json'], { timeout: 8000, maxBuffer: 2 * 1024 * 1024 })
+        ])
+        const showJson = showRes.stdout ? JSON.parse(String(showRes.stdout)) : null
+        const readJson = readRes.stdout ? JSON.parse(String(readRes.stdout)) : null
+        const r = readJson?.result || {}
+        const place = Array.isArray(showJson?.result?.places) ? showJson.result.places[0] : null
+        const terminalId = place?.terminalId || place?.terminalHandle || r?.terminalId || null
+        const kind = r.kind || place?.kind || 'chat'
+        return {
+          ok: true,
+          orcaSessionId: canonicalId,
+          kind,
+          agent: r.agent || place?.agent || '',
+          state: r.state || place?.state || '',
+          title: place?.title || '',
+          repo: place?.repo || '',
+          workspace: place?.workspace || '',
+          paneKey: place?.paneKey || null,
+          updatedAt: place?.updatedAt || null,
+          entries: Array.isArray(r.entries) ? r.entries : [],
+          limited: Boolean(r.limited),
+          lastAssistantMessage: place?.lastAssistantMessage || '',
+          terminalId: terminalId ? String(terminalId) : null,
+          canFocusTerminal: kind === 'terminal' && Boolean(terminalId)
+        }
+      } catch (err) {
+        return { ok: false, error: `读取 Orca 会话失败：${String(err?.message || err).slice(0, 180)}` }
+      }
+    })
+  )
+
+  trackDisposable(
+    orca.panels.handle('supervisor.focusOrcaTerminal', async (input) => {
+      const terminalId = String(input?.terminalId || '').trim()
+      if (!/^[a-zA-Z0-9_.:-]{4,128}$/.test(terminalId)) {
+        return { ok: false, error: '无效的 Orca 终端 ID' }
+      }
+      try {
+        await execFileAsync('orca', ['terminal', 'switch', terminalId], { timeout: 6000 })
+        return { ok: true, terminalId }
+      } catch (err) {
+        return { ok: false, error: `切换终端失败：${String(err?.message || err).slice(0, 160)}` }
+      }
+    })
+  )
+
+  trackDisposable(
     orca.panels.handle('supervisor.searchLogs', async (input) =>
       supervisorChat.searchStepLogs({
         query: input?.query || '',

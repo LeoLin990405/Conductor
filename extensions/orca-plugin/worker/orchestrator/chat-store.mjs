@@ -722,6 +722,7 @@ export function serializeJobSummary(job) {
     modelUsed: p.modelUsed || (failedOver ? null : job.act?._resolvedModel || null),
     modelProvider: p.modelProvider || null,
     modelSource: p.modelSource || null,
+    orcaSessionId: p.orcaSessionId || job.orcaSessionId || null,
     execMode: p.execMode || null,
     effort: p.effort || null,
     status: job.status,
@@ -784,6 +785,7 @@ export function collectThreadJobsHistory(th, runningJobs = [], limit = 24) {
       if (d.modelUsed) jobEntry.modelUsed = d.modelUsed
       if (d.modelProvider) jobEntry.modelProvider = d.modelProvider
       if (d.modelSource) jobEntry.modelSource = d.modelSource
+      if (d.orcaSessionId) jobEntry.orcaSessionId = d.orcaSessionId
       if (d.execMode) jobEntry.execMode = d.execMode
       if (d.effort) jobEntry.effort = d.effort
       if (d.finishedAt) jobEntry.finishedAt = d.finishedAt

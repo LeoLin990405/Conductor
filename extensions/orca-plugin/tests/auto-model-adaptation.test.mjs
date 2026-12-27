@@ -237,15 +237,19 @@ test('probeZcodeLocalModels reads local GLM modelId safely, ignores secrets, and
   }
 })
 
-test('per-role watchdog ceiling stops infinite auto-extension on read-only architect/research/review slices', () => {
+test('per-role adaptive watchdog imposes no hard wall-clock ceiling while honoring explicit finite caps', () => {
   const pArch = resolveAdaptiveTimeoutPolicy('sa-worker --role architect --mode plan "design fix"', 'auto')
   assert.equal(pArch.maxSec, 1800)
   assert.equal(pArch.autoExtendCapSec, ROLE_WATCHDOG_CEILING_SEC.architect)
-  assert.ok(pArch.autoExtendCapSec <= 2400)
+  assert.equal(pArch.autoExtendCapSec, 0)
 
   const pRes = resolveAdaptiveTimeoutPolicy('sa-worker --role research --mode plan "survey"', 'auto')
   assert.equal(pRes.maxSec, 1800)
-  assert.equal(pRes.autoExtendCapSec, 1800)
+  assert.equal(pRes.autoExtendCapSec, 0)
+
+  const pRev = resolveAdaptiveTimeoutPolicy('sa-worker --role review --mode plan "verify"', 'auto')
+  assert.equal(pRev.maxSec, 1800)
+  assert.equal(pRev.autoExtendCapSec, 0)
 
   let extendCalls = 0
   const jobAtCap = {

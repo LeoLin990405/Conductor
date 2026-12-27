@@ -8,11 +8,10 @@ import {
   DEFAULT_SLASH_ITEMS,
   extractLeadingSlashChain,
   parseActiveSlashToken,
-  PonytailLevel,
   shouldAutoRefineShortPrompt,
   SlashCatalogItem
 } from './composer/composerConstants'
-import { ComposerToolbar } from './composer/ComposerToolbar'
+import { ComposerActionBar, ComposerContextStrip } from './composer/ComposerToolbar'
 import { SlashCommandPopover } from './composer/SlashCommandPopover'
 
 export { shouldAutoRefineShortPrompt }
@@ -55,7 +54,7 @@ interface ComposerDockProps {
 export function ComposerDock(props: ComposerDockProps) {
   const {
     snap, draft, onDraftChange, worktree, targetHost, brainId, sending, isRunning,
-    errorBanner, onSend, onCancelTurn, onCancelAllJobs, onOpenTasksRail, onSavePolicy,
+    errorBanner, onSend, onCancelTurn, onCancelAllJobs, onOpenTasksRail,
     refinerResponse = null, refiningPrompt = false, autoRefineShort = false,
     onRequestRefine, onReRefine, onConfirmRefine, onSendOriginalFromRefine, onCancelRefine
   } = props
@@ -102,9 +101,6 @@ export function ComposerDock(props: ComposerDockProps) {
   }, [activeToken, slashForcedOpen, slashCatalog])
 
   const activeSlashChain = useMemo(() => extractLeadingSlashChain(draft, catalogByCmd), [draft, catalogByCmd])
-  const grillActive = /(?:^|\s)\/grill(?:\s|$)/i.test(draft.trimStart())
-  const ponytailRaw = String(snap.policy?.ponytailLevel || 'full').toLowerCase()
-  const ponytailLevel: PonytailLevel = ponytailRaw === 'lite' || ponytailRaw === 'ultra' ? ponytailRaw : 'full'
 
   useEffect(() => {
     setSlashIdx(0)
@@ -116,24 +112,6 @@ export function ComposerDock(props: ComposerDockProps) {
     onDraftChange(activeToken ? `${prefix}${item.cmd} ` : draft.trim() ? `${item.cmd} ${draft.trimStart()}` : `${item.cmd} `)
     setSlashDismissed(true)
     setSlashForcedOpen(false)
-    taRef.current?.focus()
-  }
-
-  const toggleGrillChip = () => {
-    const trimmed = draft.trimStart()
-    onDraftChange(
-      /(?:^|\s)\/grill(?:\s|$)/i.test(trimmed)
-        ? trimmed.replace(/(?:^|\s)\/grill(?:\s+|$)/i, ' ').trimStart()
-        : trimmed ? `/grill ${trimmed}` : '/grill '
-    )
-    setSlashDismissed(true)
-    setSlashForcedOpen(false)
-    taRef.current?.focus()
-  }
-
-  const handleCyclePonytail = (next: PonytailLevel) => {
-    if (onSavePolicy) { onSavePolicy({ ponytailLevel: next }); return }
-    onDraftChange(`/ponytail ${next}`)
     taRef.current?.focus()
   }
 
@@ -241,62 +219,7 @@ export function ComposerDock(props: ComposerDockProps) {
       <div className={`fd-composer-box${lockComposer ? ' is-locked' : ''}`}>
         {showSlashMenu && <SlashCommandPopover matches={slashMatches} activeIdx={slashIdx} onHoverIdx={setSlashIdx} onPick={pickSlash} />}
 
-        {activeSlashChain.matched.length > 0 && (
-          <div className="fd-slash-preview">
-            <div className="fd-slash-preview-left">
-              {activeSlashChain.matched.map((it) => (
-                <span key={it.cmd} className={`fd-slash-preview-pill mono${it.control ? ' is-instant' : ''}`}>{it.cmd}</span>
-              ))}
-              <span className="fd-slash-preview-note">{slashPreviewNote}</span>
-            </div>
-            <button type="button" className="fd-slash-preview-clear" title="清除斜杠命令前缀" onClick={() => { onDraftChange(activeSlashChain.rest); setSlashForcedOpen(false); setSlashDismissed(false); taRef.current?.focus() }}>
-              <X size={11} />
-            </button>
-          </div>
-        )}
-
-        <textarea
-          ref={taRef}
-          className="fd-composer-input"
-          rows={2}
-          disabled={lockComposer}
-          value={draft}
-          placeholder={
-            lockComposer
-              ? '同步等待执行中，可输入 /stop 中断或点击停止…'
-              : activeJobs.length > 0
-                ? `后台 ${activeJobs.length} 个任务推进中，可追问或输入 /swarm /grill /stop…`
-                : '下达任务、追问进度，或输入 /grill /goal /swarm /review…（Enter 发送）'
-          }
-          onChange={(e) => { setSlashForcedOpen(false); onDraftChange(e.target.value) }}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
-            if (showSlashMenu) {
-              if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashMatches.length); return }
-              if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length); return }
-              if (e.key === 'Tab') { e.preventDefault(); const t = slashMatches[slashIdx] || slashMatches[0]; if (t) pickSlash(t); return }
-              if (e.key === 'Enter' && !e.shiftKey) {
-                const t = slashMatches[slashIdx] || slashMatches[0]
-                if (activeToken && t && activeToken.query === t.cmd.toLowerCase() && t.control && !activeToken.prefix) {
-                  e.preventDefault(); setSlashDismissed(true); setSlashForcedOpen(false); if (!sending) onSend(); return
-                }
-                e.preventDefault(); if (t) pickSlash(t); return
-              }
-              if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(true); setSlashForcedOpen(false); return }
-            }
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handlePrimarySubmit() }
-          }}
-        />
-
-        <ComposerToolbar
-          showSlashMenu={showSlashMenu}
-          hasActiveSlash={activeSlashChain.matched.length > 0}
-          onToggleSlash={() => {
-            if (showSlashMenu) { setSlashForcedOpen(false); setSlashDismissed(true); return }
-            setSlashDismissed(false); setSlashForcedOpen(true)
-            if (!draft.trim()) onDraftChange('/')
-            taRef.current?.focus()
-          }}
+        <ComposerContextStrip
           worktree={worktree}
           worktrees={worktrees}
           isPinned={isPinned}
@@ -328,18 +251,67 @@ export function ComposerDock(props: ComposerDockProps) {
           onToggleAutoRefineShort={props.onToggleAutoRefineShort}
           onChangeDecisionHarness={props.onChangeDecisionHarness}
           onOpenRolesRail={props.onOpenRolesRail}
-          grillActive={grillActive}
-          onToggleGrill={toggleGrillChip}
-          ponytailLevel={ponytailLevel}
-          onCyclePonytail={handleCyclePonytail}
+        />
+
+        {activeSlashChain.matched.length > 0 && (
+          <div className="fd-slash-preview">
+            <div className="fd-slash-preview-left">
+              {activeSlashChain.matched.map((it) => (
+                <span key={it.cmd} className={`fd-slash-preview-pill mono${it.control ? ' is-instant' : ''}`}>{it.cmd}</span>
+              ))}
+              <span className="fd-slash-preview-note">{slashPreviewNote}</span>
+            </div>
+            <button type="button" className="fd-slash-preview-clear" title="清除斜杠命令前缀" onClick={() => { onDraftChange(activeSlashChain.rest); setSlashForcedOpen(false); setSlashDismissed(false); taRef.current?.focus() }}>
+              <X size={11} />
+            </button>
+          </div>
+        )}
+
+        <textarea
+          ref={taRef}
+          className="fd-composer-input"
+          rows={1}
+          disabled={lockComposer}
+          value={draft}
+          placeholder={
+            lockComposer
+              ? '同步等待执行中，可输入 /stop 中断或点击停止…'
+              : activeJobs.length > 0
+                ? `后台 ${activeJobs.length} 个任务推进中，可追问或输入 / 命令…`
+                : '下达任务或追问进度，直接输入 / 可唤起命令（Enter 发送）'
+          }
+          onChange={(e) => { setSlashForcedOpen(false); onDraftChange(e.target.value) }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
+            if (showSlashMenu) {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashMatches.length); return }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length); return }
+              if (e.key === 'Tab') { e.preventDefault(); const t = slashMatches[slashIdx] || slashMatches[0]; if (t) pickSlash(t); return }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                const t = slashMatches[slashIdx] || slashMatches[0]
+                if (activeToken && t && activeToken.query === t.cmd.toLowerCase() && t.control && !activeToken.prefix) {
+                  e.preventDefault(); setSlashDismissed(true); setSlashForcedOpen(false); if (!sending) onSend(); return
+                }
+                e.preventDefault(); if (t) pickSlash(t); return
+              }
+              if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(true); setSlashForcedOpen(false); return }
+            }
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handlePrimarySubmit() }
+          }}
+        />
+
+        <ComposerActionBar
           canRefineDraft={Boolean(draft.trim()) && !draft.trim().startsWith('/') && !lockComposer && !sending}
           refinerActive={Boolean(refinerResponse || refiningPrompt)}
           refiningPrompt={refiningPrompt}
+          autoRefineShort={autoRefineShort}
           onRequestRefine={onRequestRefine ? () => onRequestRefine(draft) : undefined}
+          onToggleAutoRefineShort={props.onToggleAutoRefineShort}
           brains={brains}
           brainId={brainId}
           selectedBrainLabel={selectedBrainLabel}
           onBrainIdChange={props.onBrainIdChange}
+          asyncMode={asyncMode}
           isRunning={isRunning}
           lockComposer={lockComposer}
           sending={sending}

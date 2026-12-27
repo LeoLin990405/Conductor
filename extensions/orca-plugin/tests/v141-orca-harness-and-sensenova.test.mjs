@@ -308,3 +308,65 @@ test('v14.1: SenseNova-Decision-4B SystemOne contract works for routing and 5-Ga
   assert.equal(groundRes.status, 'PASS')
   assert.equal(seenBodies.length, 3)
 })
+
+test('v16.2: parseOrcaAgentReadEntries & runOrcaNativeHarnessWorker catch trailing Codex safety-check error entries', async () => {
+  const { parseOrcaAgentReadEntries, runOrcaNativeHarnessWorker } = await import('../worker/runtime/orca-native-harness.mjs')
+  const parsed = parseOrcaAgentReadEntries({
+    result: {
+      state: 'done',
+      entries: [
+        { kind: 'message', role: 'assistant', text: 'partial progress before safety stop' },
+        { kind: 'tool', name: 'shell', state: 'completed' },
+        { kind: 'error', text: 'Codex stopped this response after a safety check. Review your request and send again.' }
+      ]
+    }
+  })
+  assert.equal(parsed.endedWithError, true)
+  assert.match(parsed.lastErrorText, /safety check/i)
+
+  const execFileImpl = async (_cmd, args) => {
+    const sub = `${args[0]} ${args[1]}`
+    if (sub === 'worktree list') {
+      return { stdout: JSON.stringify({ ok: true, result: { worktrees: [{ id: `r::${process.cwd()}`, path: process.cwd() }] } }), stderr: '' }
+    }
+    if (sub === 'agent launch') {
+      return {
+        stdout: JSON.stringify({ ok: true, result: { outcome: { kind: 'chat', orcaSessionId: 'orca_session_id:safe-stop-test' } } }),
+        stderr: ''
+      }
+    }
+    if (sub === 'agent send') {
+      return { stdout: JSON.stringify({ ok: true, result: { receipt: { requestId: 'req-1' } } }), stderr: '' }
+    }
+    if (sub === 'agent wait') {
+      return { stdout: JSON.stringify({ ok: true, result: { status: 'done', outcome: 'completed' } }), stderr: '' }
+    }
+    if (sub === 'agent read') {
+      return {
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            state: 'done',
+            entries: [
+              { kind: 'message', role: 'assistant', text: 'partial progress' },
+              { kind: 'error', text: 'Codex stopped this response after a safety check. Review your request and send again.' }
+            ]
+          }
+        }),
+        stderr: ''
+      }
+    }
+    return { stdout: JSON.stringify({ ok: true, result: {} }), stderr: '' }
+  }
+  const runRes = await runOrcaNativeHarnessWorker({
+    agent: { id: 'codex', orcaAgent: 'codex', vendor: 'openai' },
+    prompt: 'review script',
+    cwd: process.cwd(),
+    timeoutMs: 30_000,
+    execFileImpl
+  })
+  assert.equal(runRes.ok, false)
+  assert.equal(runRes.safetyStop, true)
+  assert.match(runRes.error, /安全策略拦截/)
+  assert.match(runRes.error, /safety check/i)
+})

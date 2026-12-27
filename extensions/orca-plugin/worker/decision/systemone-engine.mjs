@@ -8,3 +8,4 @@
 
 export * from './decision-backend.mjs'
 export * from './runtime-gates.mjs'
+export { classifyReadOnlyIntent as evaluateReadOnlyConstraint } from './semantic-classifier.mjs'

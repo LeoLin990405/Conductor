@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { classifyPromptRefineNeed } from '../decision/index.mjs'
 import { detectRepoIntelligenceCapabilities } from './aoci-adapter.mjs'
 
 export const SHORT_PROMPT_AUTO_THRESHOLD = 64
@@ -554,6 +555,44 @@ function buildClarifyingAssumptions({ intentLabel, caps, tweakInstruction }) {
   return assumptions
 }
 
+function normalizeSemanticNeed(value) {
+  const clean = String(value || '').trim().toLowerCase()
+  if (clean === 'ready_as_is' || clean === 'needs_light_clarification' || clean === 'needs_structuring') {
+    return clean
+  }
+  return null
+}
+
+function buildLightClarificationLines({ originalPrompt, targetModules, intentLabel, caps, tweakInstruction }) {
+  const lines = []
+  const tweak = String(tweakInstruction || '').trim()
+  if (tweak) {
+    lines.push(`本轮重点：${tweak}`)
+  }
+  if (!Array.isArray(targetModules) || targetModules.length === 0) {
+    lines.push('范围确认：明确涉及的模块/文件及不改动边界')
+  }
+  if (lines.length < 2 && !/测试|单测|回归|验证|跑通|test|verify|check/i.test(String(originalPrompt || ''))) {
+    lines.push('验证确认：明确完成后的测试或回归验证方式')
+  }
+  if (lines.length < 2 && intentLabel === '故障排查与修复') {
+    lines.push('复现确认：补充触发条件、报错信息或期望行为')
+  }
+  if (lines.length === 0 && (caps?.hasAoci || caps?.hasCodeGraph)) {
+    const tools = [caps.hasAoci ? 'AOCI 索引' : '', caps.hasCodeGraph ? 'CodeGraph' : ''].filter(Boolean).join(' / ')
+    lines.push(`代码定位：优先只读参考 ${tools}`)
+  }
+  return lines.slice(0, 2)
+}
+
+function composeLightClarifiedPrompt(originalPrompt, lines = []) {
+  const goal = String(originalPrompt || '').trim()
+  const items = (Array.isArray(lines) ? lines : []).map((l) => String(l || '').trim()).filter(Boolean).slice(0, 2)
+  if (!goal) return items.map((l) => `- ${l}`).join('\n')
+  if (items.length === 0) return goal
+  return `${goal}\n\n补充确认：\n${items.map((l) => `- ${l}`).join('\n')}`
+}
+
 function tryParseLlmJson(rawResult) {
   if (!rawResult) return null
   if (typeof rawResult === 'object' && !Array.isArray(rawResult)) return rawResult
@@ -584,7 +623,11 @@ export async function refinePromptDraft({
   worktreeInfo = null,
   repoCapabilities = null,
   personalProfile = null,
-  callLlm = null
+  callLlm = null,
+  semanticNeed = null,
+  policy = null,
+  fetchImpl = globalThis.fetch,
+  env = process.env
 } = {}) {
   const startMs = Date.now()
   const tweak = String(tweakInstruction || '').trim()
@@ -616,6 +659,118 @@ export async function refinePromptDraft({
     targetModules = currentDraft.targetModules.slice(0, 6)
   }
 
+  let effectiveNeed = normalizeSemanticNeed(semanticNeed)
+  let semanticSource = effectiveNeed ? 'caller' : 'default_structured'
+  if (!effectiveNeed && policy && typeof policy === 'object' && originalPrompt && !tweak) {
+    try {
+      const classified = await classifyPromptRefineNeed({
+        policy,
+        userDraft: originalPrompt,
+        fallbackNeed: 'needs_structuring',
+        fetchImpl,
+        env
+      })
+      effectiveNeed = normalizeSemanticNeed(classified?.need) || 'needs_structuring'
+      semanticSource = String(classified?.source || 'systemone')
+    } catch {
+      effectiveNeed = 'needs_structuring'
+      semanticSource = 'fallback_error'
+    }
+  }
+  if (!effectiveNeed) effectiveNeed = 'needs_structuring'
+
+  const blankCanvas = Number(profile?.totalCommits || 0) === 0
+
+  // Mode 1: Clear, specific prompt — preserve user wording verbatim without wrapping in a rigid template.
+  if (effectiveNeed === 'ready_as_is') {
+    const summary = '需求已经清晰具体，无需硬套模板，可直接发送'
+    const latencyMs = Math.max(0, Date.now() - startMs)
+    return {
+      ok: true,
+      refineMode: 'pass_through',
+      refinedText: originalPrompt,
+      summary,
+      draft: {
+        originalPrompt,
+        intentLabel,
+        targetModules,
+        dimensions: [],
+        clarifyingAssumptions: [],
+        assumptions: [],
+        expandedPrompt: originalPrompt,
+        refinedText: originalPrompt,
+        refineMode: 'pass_through',
+        summary,
+        repoSummary,
+        appliedTraits: []
+      },
+      meta: {
+        usedLlm: false,
+        refineMode: 'pass_through',
+        semanticNeed: effectiveNeed,
+        semanticSource,
+        latencyMs,
+        hasAoci,
+        hasCodeGraph,
+        blankCanvas,
+        usedTraitsCount: 0
+      }
+    }
+  }
+
+  // Mode 2: Mostly clear prompt — keep user wording cleanly with only 1-2 targeted clarification lines.
+  if (effectiveNeed === 'needs_light_clarification') {
+    const lightLines = buildLightClarificationLines({
+      originalPrompt,
+      targetModules,
+      intentLabel,
+      caps,
+      tweakInstruction: tweak
+    })
+    const lightText = composeLightClarifiedPrompt(originalPrompt, lightLines)
+    const lightDimensions = lightLines.map((line, idx) => ({
+      id: `light_${idx}_${crypto.createHash('sha1').update(line).digest('hex').slice(0, 6)}`,
+      label: line.slice(0, 28),
+      detail: '',
+      checked: true,
+      source: 'default'
+    }))
+    const summary = '意图已清晰，仅补充 1–2 项关键确认，避免冗长模板'
+    const latencyMs = Math.max(0, Date.now() - startMs)
+    return {
+      ok: true,
+      refineMode: 'light_clarify',
+      refinedText: lightText,
+      summary,
+      draft: {
+        originalPrompt,
+        intentLabel,
+        targetModules,
+        dimensions: lightDimensions,
+        clarifyingAssumptions: lightLines,
+        assumptions: lightLines,
+        expandedPrompt: lightText,
+        refinedText: lightText,
+        refineMode: 'light_clarify',
+        summary,
+        repoSummary,
+        appliedTraits: []
+      },
+      meta: {
+        usedLlm: false,
+        refineMode: 'light_clarify',
+        semanticNeed: effectiveNeed,
+        semanticSource,
+        latencyMs,
+        hasAoci,
+        hasCodeGraph,
+        blankCanvas,
+        usedTraitsCount: 0
+      }
+    }
+  }
+
+  // Mode 3: Brief/vague prompt — full structured draft with emergent personal preferences & optional LLM enhancement.
   const { dimensions: baseDimensions, appliedTraits } = buildBaselineDimensions(currentDraft, profile, tweak)
   let dimensions = baseDimensions
   let clarifyingAssumptions = buildClarifyingAssumptions({ intentLabel, caps, tweakInstruction: tweak })
@@ -679,23 +834,32 @@ export async function refinePromptDraft({
     repoSummary
   })
 
-  const blankCanvas = Number(profile?.totalCommits || 0) === 0
   const latencyMs = Math.max(0, Date.now() - startMs)
 
   return {
     ok: true,
+    refineMode: 'structured',
+    refinedText: expandedPrompt,
+    summary: '',
     draft: {
       originalPrompt,
       intentLabel,
       targetModules,
       dimensions,
       clarifyingAssumptions,
+      assumptions: clarifyingAssumptions,
       expandedPrompt,
+      refinedText: expandedPrompt,
+      refineMode: 'structured',
+      summary: '',
       repoSummary,
       appliedTraits
     },
     meta: {
       usedLlm,
+      refineMode: 'structured',
+      semanticNeed: effectiveNeed,
+      semanticSource,
       latencyMs,
       hasAoci,
       hasCodeGraph,

@@ -302,6 +302,7 @@ export interface ThreadJob {
   modelUsed?: string | null
   modelProvider?: string | null
   modelSource?: string | null
+  orcaSessionId?: string | null
   execMode?: string | null
   effort?: string | null
   status: 'running' | 'done' | 'failed' | 'cancelled' | string
@@ -375,6 +376,7 @@ export interface StepDetailData {
   modelUsed?: string | null
   modelProvider?: string | null
   modelSource?: string | null
+  orcaSessionId?: string | null
   status: string
   command: string
   output: string
@@ -601,6 +603,7 @@ export interface LogSearchMatch {
   modelUsed?: string | null
   modelProvider?: string | null
   modelSource?: string | null
+  orcaSessionId?: string | null
   status: string
   source: string
   lineNo: number

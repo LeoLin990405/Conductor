@@ -80,8 +80,8 @@ export function getDefaultWorkerSkillRoots() {
     path.join(home, '.conductor', 'skill-hub')
   return [
     hubDir,
-    path.join(home, '.gemini', 'config', 'skills'),
-    path.join(home, '.agents', 'skills')
+    path.join(home, '.agents', 'skills'),
+    path.join(home, '.gemini', 'config', 'skills')
   ]
 }
 
@@ -443,7 +443,12 @@ export function materializeWorkerMcpConfig({ mcps, profilesPath, tempRoot } = {}
   }
 }
 
-function checkContainedSkillFile(candidatePath, realRoot, skillName) {
+function isContainedInAnyRoot(childRealPath, allowedRoots) {
+  if (!childRealPath || !Array.isArray(allowedRoots) || allowedRoots.length === 0) return false
+  return allowedRoots.some((root) => isStrictDescendant(childRealPath, root))
+}
+
+function checkContainedSkillFile(candidatePath, realRoot, skillName, allowedRealRoots = null) {
   let lst
   try {
     lst = fs.lstatSync(candidatePath)
@@ -465,7 +470,8 @@ function checkContainedSkillFile(candidatePath, realRoot, skillName) {
     return { status: 'missing' }
   }
 
-  if (!isStrictDescendant(realTarget, realRoot)) {
+  const permittedRoots = Array.isArray(allowedRealRoots) && allowedRealRoots.length > 0 ? allowedRealRoots : [realRoot]
+  if (!isContainedInAnyRoot(realTarget, permittedRoots)) {
     return {
       status: 'escape',
       error: `skill "${skillName}" rejected: symlink escapes allowed skill root`
@@ -490,7 +496,7 @@ function checkContainedSkillFile(candidatePath, realRoot, skillName) {
   return { status: 'found', realPath: realTarget }
 }
 
-function checkDirectorySymlinkEscape(dirPath, realRoot, skillName) {
+function checkDirectorySymlinkEscape(dirPath, realRoot, skillName, allowedRealRoots = null) {
   let lst
   try {
     lst = fs.lstatSync(dirPath)
@@ -500,7 +506,8 @@ function checkDirectorySymlinkEscape(dirPath, realRoot, skillName) {
   if (!lst.isSymbolicLink()) return null
   try {
     const realDir = fs.realpathSync(dirPath)
-    if (!isStrictDescendant(realDir, realRoot)) {
+    const permittedRoots = Array.isArray(allowedRealRoots) && allowedRealRoots.length > 0 ? allowedRealRoots : [realRoot]
+    if (!isContainedInAnyRoot(realDir, permittedRoots)) {
       return {
         status: 'escape',
         error: `skill "${skillName}" rejected: symlink escapes allowed skill root`
@@ -515,7 +522,7 @@ function checkDirectorySymlinkEscape(dirPath, realRoot, skillName) {
   return null
 }
 
-function resolveSingleSkillInRoot(skillName, rootDir) {
+function resolveSingleSkillInRoot(skillName, rootDir, allowedRealRoots = null) {
   if (!rootDir) return { status: 'missing' }
   let realRoot
   try {
@@ -536,7 +543,7 @@ function resolveSingleSkillInRoot(skillName, rootDir) {
       entries.find((m) => m && m.enabled !== false && String(m.name || '').toLowerCase() === lower)
     if (exactMatch?.skillRelPath) {
       const candidate = path.join(realRoot, exactMatch.skillRelPath)
-      const checked = checkContainedSkillFile(candidate, realRoot, skillName)
+      const checked = checkContainedSkillFile(candidate, realRoot, skillName, allowedRealRoots)
       if (checked.status !== 'missing') return checked
     }
   }
@@ -546,10 +553,10 @@ function resolveSingleSkillInRoot(skillName, rootDir) {
   let walkDir = realRoot
   for (const seg of nameSegments) {
     walkDir = path.join(walkDir, seg)
-    const esc = checkDirectorySymlinkEscape(walkDir, realRoot, skillName)
+    const esc = checkDirectorySymlinkEscape(walkDir, realRoot, skillName, allowedRealRoots)
     if (esc) return esc
   }
-  const directChecked = checkContainedSkillFile(path.join(walkDir, 'SKILL.md'), realRoot, skillName)
+  const directChecked = checkContainedSkillFile(path.join(walkDir, 'SKILL.md'), realRoot, skillName, allowedRealRoots)
   if (directChecked.status !== 'missing') return directChecked
 
   // 3. Nested 1-level `<root>/<repo>/<name>/SKILL.md` (and `<root>/packs/<pack>/<name>/SKILL.md`)
@@ -564,7 +571,7 @@ function resolveSingleSkillInRoot(skillName, rootDir) {
       for (const entry of entries) {
         if (entry.name.startsWith('.')) continue
         const repoDir = path.join(containerDir, entry.name)
-        const repoEsc = checkDirectorySymlinkEscape(repoDir, realRoot, skillName)
+        const repoEsc = checkDirectorySymlinkEscape(repoDir, realRoot, skillName, allowedRealRoots)
         if (repoEsc) {
           // Only report escape if the escaping repo dir actually contains the requested skill
           const maybeTarget = path.join(repoDir, skillName, 'SKILL.md')
@@ -579,9 +586,9 @@ function resolveSingleSkillInRoot(skillName, rootDir) {
         }
         if (!repoStat.isDirectory()) continue
         const skillDir = path.join(repoDir, skillName)
-        const skillDirEsc = checkDirectorySymlinkEscape(skillDir, realRoot, skillName)
+        const skillDirEsc = checkDirectorySymlinkEscape(skillDir, realRoot, skillName, allowedRealRoots)
         if (skillDirEsc) return skillDirEsc
-        const nestedChecked = checkContainedSkillFile(path.join(skillDir, 'SKILL.md'), realRoot, skillName)
+        const nestedChecked = checkContainedSkillFile(path.join(skillDir, 'SKILL.md'), realRoot, skillName, allowedRealRoots)
         if (nestedChecked.status !== 'missing') return nestedChecked
       }
       return { status: 'missing' }
@@ -592,7 +599,7 @@ function resolveSingleSkillInRoot(skillName, rootDir) {
 
     const packsDir = path.join(realRoot, 'packs')
     if (fs.existsSync(packsDir)) {
-      const packsEsc = checkDirectorySymlinkEscape(packsDir, realRoot, skillName)
+      const packsEsc = checkDirectorySymlinkEscape(packsDir, realRoot, skillName, allowedRealRoots)
       if (!packsEsc) {
         const packsRes = scanContainer(packsDir)
         if (packsRes.status !== 'missing') return packsRes
@@ -651,6 +658,19 @@ export function resolveAndScanWorkerSkills({
     : hubDir
       ? [hubDir, ...getDefaultWorkerSkillRoots()]
       : getDefaultWorkerSkillRoots()
+  const allowedRealRoots = Array.from(
+    new Set(
+      roots
+        .map((r) => {
+          try {
+            return fs.realpathSync(r)
+          } catch {
+            return null
+          }
+        })
+        .filter(Boolean)
+    )
+  )
 
   const perSkillCap = Math.max(120, Math.floor(Number(maxCharsPerSkill) || DEFAULT_MAX_CHARS_PER_SKILL))
   const totalCap = Math.max(perSkillCap, Math.floor(Number(maxTotalChars) || DEFAULT_MAX_TOTAL_SKILL_CHARS))
@@ -659,7 +679,7 @@ export function resolveAndScanWorkerSkills({
   for (const skillName of requested) {
     let found = null
     for (const root of roots) {
-      const hit = resolveSingleSkillInRoot(skillName, root)
+      const hit = resolveSingleSkillInRoot(skillName, root, allowedRealRoots)
       if (hit.status === 'escape' || hit.status === 'error') {
         return {
           ok: false,

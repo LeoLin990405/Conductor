@@ -18,6 +18,7 @@
 
 export * from './fugunano-learner.mjs'
 export * from './systemone-engine.mjs'
+export * from './semantic-classifier.mjs'
 export * from './budget-router.mjs'
 export * from './router-calibration.mjs'
 export * from './det-rules.mjs'

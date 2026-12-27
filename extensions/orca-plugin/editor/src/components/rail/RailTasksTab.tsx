@@ -3,6 +3,7 @@ import {
   Activity,
   CheckCircle2,
   Copy,
+  ExternalLink,
   FileCode2,
   Loader2,
   RefreshCw,
@@ -17,6 +18,7 @@ import { AgentBadge } from '../../../../ui-shared/VendorIcon'
 import { modelDisplayName, parseModelIdentity } from '../../lib/model'
 import { supervisorApi } from '../../lib/supervisorApi'
 import { LivePillPatch, LogSearchMatch, StepDetailData, SupervisorSnapshot, ThreadJob } from '../../lib/types'
+import { OrcaSessionPane } from './OrcaSessionPane'
 import { RailLiveLogsTab } from './RailLiveLogsTab'
 
 function LiveJobTimer({ startedAt, elapsedMs }: { startedAt?: number | null; elapsedMs?: number }) {
@@ -63,6 +65,7 @@ export function RailTasksTab({
   const [searchQuery, setSearchQuery] = useState('')
   const [searchScope, setSearchScope] = useState<'thread' | 'all'>('thread')
   const [searchingLogs, setSearchingLogs] = useState(false)
+  const [showOrcaPane, setShowOrcaPane] = useState(false)
   const [logSearchRes, setLogSearchRes] = useState<{ query: string; matches: LogSearchMatch[]; scannedSteps: number } | null>(null)
   const prevJobStatusRef = useRef<string | null>(null)
   const prevProgressTailRef = useRef<string>('')
@@ -85,6 +88,7 @@ export function RailTasksTab({
   const detail = detailState?.data || null
   const livePill = selKey ? livePills?.[selKey] : undefined
   const isSelectedRunning = selectedJob?.status === 'running'
+  const selectedOrcaSessionId = selectedJob?.orcaSessionId || detail?.orcaSessionId || null
   const effectiveProgressTail = livePill?.progressTail || selectedJob?.progressTail || ''
 
   const mergedTraceEvents = useMemo(() => {
@@ -111,6 +115,7 @@ export function RailTasksTab({
   useEffect(() => {
     prevProgressTailRef.current = ''
     prevJobStatusRef.current = selectedJob?.status || null
+    setShowOrcaPane(false)
   }, [selKey])
 
   useEffect(() => {
@@ -451,7 +456,18 @@ export function RailTasksTab({
               </div>
 
               <div className="fd-row-gap">
-                {fullRawText && (
+                {selectedOrcaSessionId && (
+                  <button
+                    type="button"
+                    className={`fd-btn-ghost fd-btn-xs${showOrcaPane ? ' is-active' : ''}`}
+                    title={`查看 Orca 原生会话执行记录（${selectedOrcaSessionId}）`}
+                    onClick={() => setShowOrcaPane((v) => !v)}
+                  >
+                    <ExternalLink size={10} />
+                    <span>Orca</span>
+                  </button>
+                )}
+                {fullRawText && !showOrcaPane && (
                   <button
                     type="button"
                     className="fd-icon-btn"
@@ -483,8 +499,10 @@ export function RailTasksTab({
             </div>
           </div>
 
-          <div className={`fd-inspector-body${inspectorTab === 'raw' ? ' is-raw-mode' : ''}`}>
-            {!detailState || (detailState.loading && !detail && !fullRawText && mergedTraceEvents.length === 0) ? (
+          <div className={`fd-inspector-body${inspectorTab === 'raw' && !showOrcaPane ? ' is-raw-mode' : ''}`}>
+            {showOrcaPane && selectedOrcaSessionId ? (
+              <OrcaSessionPane orcaSessionId={selectedOrcaSessionId} onToast={onToast} />
+            ) : !detailState || (detailState.loading && !detail && !fullRawText && mergedTraceEvents.length === 0) ? (
               <div className="fd-inspector-empty">正在按需加载任务详情…</div>
             ) : detailState.error && !detail && !fullRawText && mergedTraceEvents.length === 0 ? (
               <div className="fd-err-banner">详情加载失败：{detailState.error}</div>

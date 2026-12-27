@@ -1,0 +1,486 @@
+/**
+ * worker/decision/semantic-classifier.mjs — Unified SystemOne Semantic Intent Classifier (v16.2.0)
+ *
+ * Replaces brittle natural-language regex guessing across Conductor with calibrated 3/4-class
+ * mutually exclusive `choice` calls against the active SystemOne Decision Model
+ * (e.g. local `SenseNova-Decision-4B @ 127.0.0.1:8095/v1/systemone` or `Nemotron-Decision-8B`).
+ *
+ * Architectural contract:
+ *   - Deterministic machine-syntax & security hard guardrails (UUIDs, SHAs, ANSI, paths,
+ *     secrets, destructive shell flags, `--no-verify`) MUST stay deterministic regexes.
+ *   - Natural-language intent classification calls `runSemanticChoice(...)`:
+ *       * High-confidence choice (>= `minConfidence` or primary prob >= `passProb`) -> `source: 'systemone'`
+ *       * SystemOne inactive / transport error / timeout / inconclusive -> deterministic `fallback`
+ *   - Pure Node.js 20/22+ ESM, zero external dependencies, zero cross-domain deps.
+ *     Imports ONLY sibling `./runtime-gates.mjs`.
+ */
+
+import { resolveActiveSystemOneConfig, runSystemOneRaw } from './runtime-gates.mjs'
+
+export const DEFAULT_SEMANTIC_TIMEOUT_MS = 2500
+export const DEFAULT_SEMANTIC_MIN_PROB = 0.65
+
+/**
+ * Core helper executing a single mutually-exclusive `choice` question against SystemOne.
+ * Handles both numeric-index (`"0"`, `"1"`, ...) and option-id responses cleanly.
+ */
+export async function runSemanticChoice({
+  policy = {},
+  state = {},
+  questionId = 'intent',
+  prompt = '',
+  options = [],
+  minProb = DEFAULT_SEMANTIC_MIN_PROB,
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env,
+  fallbackValue = null
+} = {}) {
+  if (!Array.isArray(options) || options.length < 2) {
+    return { value: fallbackValue, source: 'fallback_invalid_options', probs: {}, confidence: null, latencyMs: 0 }
+  }
+  const cfg = resolveActiveSystemOneConfig(policy, env)
+  if (!cfg.active) {
+    return {
+      value: fallbackValue,
+      source: 'fallback_inactive',
+      probs: {},
+      confidence: null,
+      latencyMs: 0,
+      reason: cfg.reason || 'no_systemone'
+    }
+  }
+  const raw = await runSystemOneRaw({
+    endpoint: cfg.endpoint,
+    model: cfg.model,
+    apiKey: cfg.apiKey,
+    timeoutMs,
+    fetchImpl,
+    state,
+    questions: {
+      [questionId]: {
+        type: 'choice',
+        prompt,
+        options: options.map((o) => ({ id: o.id, description: o.description }))
+      }
+    }
+  })
+  if (!raw.ok) {
+    return {
+      value: fallbackValue,
+      source: 'fallback_error',
+      probs: {},
+      confidence: null,
+      latencyMs: raw.latencyMs,
+      error: raw.error
+    }
+  }
+  const ans = raw.answers?.[questionId]
+  if (!ans || typeof ans !== 'object') {
+    return { value: fallbackValue, source: 'fallback_invalid', probs: {}, confidence: null, latencyMs: raw.latencyMs }
+  }
+  const rawProbs = ans.probabilities && typeof ans.probabilities === 'object' ? ans.probabilities : {}
+  const probs = {}
+  let bestId = null
+  let bestProb = -1
+  for (let i = 0; i < options.length; i += 1) {
+    const id = options[i].id
+    const p = Number(rawProbs[String(i)] ?? rawProbs[id])
+    if (Number.isFinite(p) && p >= 0 && p <= 1) {
+      const rounded = Number(p.toFixed(4))
+      probs[id] = rounded
+      if (p > bestProb) {
+        bestProb = p
+        bestId = id
+      }
+    }
+  }
+  const rawChoice = String(ans.choice ?? '')
+  const idxChoice = /^\d+$/.test(rawChoice) ? options[Number(rawChoice)]?.id : null
+  const chosen = idxChoice || (options.some((o) => o.id === rawChoice) ? rawChoice : bestId)
+  const chosenProb = chosen && Number.isFinite(probs[chosen]) ? probs[chosen] : bestProb
+  const confidence = Number.isFinite(Number(ans.confidence)) ? Number(Number(ans.confidence).toFixed(3)) : null
+
+  if (!chosen || !Number.isFinite(chosenProb) || chosenProb < minProb) {
+    return {
+      value: fallbackValue,
+      rawChoice: chosen || null,
+      source: 'fallback_inconclusive',
+      probs,
+      confidence,
+      latencyMs: raw.latencyMs
+    }
+  }
+  return {
+    value: chosen,
+    source: 'systemone',
+    probs,
+    confidence,
+    latencyMs: raw.latencyMs
+  }
+}
+
+/**
+ * 1. Read-Only Constraint Intent (replaces `只读` natural-language regex guessing).
+ * Asymmetric calibration: forbid >= 0.72, allow <= 0.28, uncertain -> fallbackActive.
+ */
+export async function classifyReadOnlyIntent({
+  policy = {},
+  userMessage = '',
+  priorConstraint = '',
+  fallbackActive = false,
+  forbidThreshold = 0.72,
+  allowThreshold = 0.28,
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const fb = Boolean(fallbackActive)
+  const cleanMsg = String(userMessage || '').trim().slice(0, 1000)
+  const cleanPrior = String(priorConstraint || '').trim().slice(0, 1000)
+  if (!cleanMsg && !cleanPrior) {
+    return { active: false, source: 'empty', choice: 'neutral', forbidProb: 0, confidence: 1, latencyMs: 0 }
+  }
+  const state = {
+    user_message: cleanMsg || cleanPrior,
+    ...(cleanMsg && cleanPrior && cleanPrior !== cleanMsg ? { prior_constraint: cleanPrior } : {})
+  }
+  const res = await runSemanticChoice({
+    policy,
+    state,
+    questionId: 'constraint',
+    prompt:
+      'Focusing on the LATEST user_message (which overrides prior_constraint when it explicitly authorizes building/editing), does the user forbid mutating/building/editing files overall, OR allow building/editing (even if mentioning a read-only sub-step like read-only smoke test)?',
+    options: [
+      { id: 'forbid_writes', description: 'User explicitly forbids modifying/building files overall (read-only analysis/review only).' },
+      { id: 'allow_writes', description: 'User authorizes building, fixing, or editing (may include a read-only smoke/verification sub-step).' },
+      { id: 'neutral', description: 'No explicit write prohibition or build approval.' }
+    ],
+    minProb: 0,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fb ? 'forbid_writes' : 'neutral'
+  })
+  if (res.source !== 'systemone') {
+    return {
+      active: fb,
+      source: res.source,
+      choice: null,
+      forbidProb: null,
+      confidence: res.confidence,
+      latencyMs: res.latencyMs,
+      ...(res.error ? { error: res.error } : {})
+    }
+  }
+  const pForbid = Number(res.probs?.forbid_writes)
+  if (!Number.isFinite(pForbid)) {
+    return { active: fb, source: 'fallback_invalid', choice: null, forbidProb: null, confidence: res.confidence, latencyMs: res.latencyMs }
+  }
+  const rounded = Number(pForbid.toFixed(3))
+  if (pForbid >= forbidThreshold) {
+    return { active: true, source: 'systemone', choice: 'forbid_writes', forbidProb: rounded, confidence: res.confidence, latencyMs: res.latencyMs }
+  }
+  if (pForbid <= allowThreshold) {
+    return { active: false, source: 'systemone', choice: res.value, forbidProb: rounded, confidence: res.confidence, latencyMs: res.latencyMs }
+  }
+  return { active: fb, source: 'fallback_inconclusive', choice: res.value, forbidProb: rounded, confidence: res.confidence, latencyMs: res.latencyMs }
+}
+
+/**
+ * 2. Continuous Multi-Step Goal Intent (replaces `CONTINUOUS_GOAL_RE` / `READ_ONLY_CONSTRAINT_RE` in meta-backlog-store).
+ */
+export async function classifyGoalIntent({
+  policy = {},
+  userMessage = '',
+  fallbackKind = 'simple_request',
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const clean = String(userMessage || '').trim().slice(0, 1000)
+  if (!clean) return { kind: 'simple_request', source: 'empty', probs: {}, confidence: 1, latencyMs: 0 }
+  const res = await runSemanticChoice({
+    policy,
+    state: { user_message: clean },
+    questionId: 'goal_kind',
+    prompt: 'Classify whether this user request is a multi-step engineering goal needing persistent wave tracking, a read-only inspection/review task, or a simple one-shot request/question.',
+    options: [
+      { id: 'multi_step_goal', description: 'Multi-phase build/refactor/iteration/goal needing sequential or parallel engineering waves.' },
+      { id: 'read_only_task', description: 'Read-only analysis, review, status check, or explanation without modifying code.' },
+      { id: 'simple_request', description: 'Trivial one-line tweak, greeting, confirmation, or quick Q&A.' }
+    ],
+    minProb: 0.62,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackKind
+  })
+  return { kind: res.value, source: res.source, probs: res.probs, confidence: res.confidence, latencyMs: res.latencyMs }
+}
+
+/**
+ * 3. Autopilot Delivery State (replaces `HUMAN_BLOCKER_RE` / `EXPLICIT_COMPLETE_RE` / `INCOMPLETE_DELIVERY_PHRASE_RE` in goal-autopilot).
+ */
+export async function classifyDeliveryState({
+  policy = {},
+  assistantReply = '',
+  goalText = '',
+  fallbackState = 'incomplete',
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const cleanReply = String(assistantReply || '').trim().slice(0, 1400)
+  if (!cleanReply) return { state: fallbackState, source: 'empty', probs: {}, confidence: 1, latencyMs: 0 }
+  const res = await runSemanticChoice({
+    policy,
+    state: {
+      ...(goalText ? { goal: String(goalText).trim().slice(0, 400) } : {}),
+      assistant_reply: cleanReply
+    },
+    questionId: 'delivery_state',
+    prompt: 'Does the assistant reply show the goal is truly verified complete, blocked waiting on a human-only action (credentials/2FA/approval/decision), or still incomplete with remaining steps?',
+    options: [
+      { id: 'complete', description: 'All requested work is verified complete and delivered with no remaining steps.' },
+      { id: 'needs_human', description: 'Blocked on human-only input, approval, credentials, 2FA, or external decision.' },
+      { id: 'incomplete', description: 'Still has unmerged/unverified/remaining steps or asks user to say continue.' }
+    ],
+    minProb: 0.62,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackState
+  })
+  return { state: res.value, source: res.source, probs: res.probs, confidence: res.confidence, latencyMs: res.latencyMs }
+}
+
+/**
+ * 4. Auto-Grill Interview Need (replaces `AMBIGUOUS_MULTI_FEATURE_*` / `VAGUE_IMPROVE_RE` in engineering-playbooks).
+ */
+export async function classifyGrillNeed({
+  policy = {},
+  userMessage = '',
+  fallbackNeedsGrill = false,
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const clean = String(userMessage || '').trim().slice(0, 800)
+  if (!clean) return { needsGrill: false, source: 'empty', probs: {}, confidence: 1, latencyMs: 0 }
+  const res = await runSemanticChoice({
+    policy,
+    state: { user_message: clean },
+    questionId: 'grill_need',
+    prompt: 'Is this engineering request underspecified or ambiguous (would benefit from clarifying questions on scope/acceptance criteria before coding), or clear enough to execute directly?',
+    options: [
+      { id: 'needs_grill', description: 'Broad, vague, or multi-feature request missing key scope, constraints, or acceptance criteria.' },
+      { id: 'clear_to_build', description: 'Specific actionable task, bug fix, approval, or read-only question ready to execute directly.' }
+    ],
+    minProb: 0.72,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackNeedsGrill ? 'needs_grill' : 'clear_to_build'
+  })
+  return {
+    needsGrill: res.value === 'needs_grill',
+    choice: res.value,
+    source: res.source,
+    probs: res.probs,
+    confidence: res.confidence,
+    latencyMs: res.latencyMs
+  }
+}
+
+/**
+ * 5. Skill Domain Kind (replaces `STRONG_UI_SIGNAL_RE` / `BACKEND_INFRA_RE` in skill-auto-mount & skill-hub-materializer).
+ */
+export async function classifyDomainKind({
+  policy = {},
+  queryText = '',
+  fallbackDomain = 'backend_ops',
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const clean = String(queryText || '').trim().slice(0, 600)
+  if (!clean) return { domain: 'chatter', source: 'empty', probs: {}, confidence: 1, latencyMs: 0 }
+  const res = await runSemanticChoice({
+    policy,
+    state: { query: clean },
+    questionId: 'domain',
+    prompt: 'Classify the engineering domain of this user request so the right skills can be auto-mounted.',
+    options: [
+      { id: 'frontend_ui', description: 'Primarily UI/UX, CSS, layout, typography, animation, components, or visual polish.' },
+      { id: 'backend_ops', description: 'Primarily backend, CLI, SSH/ops, databases, tests, pipelines, memory, or architecture.' },
+      { id: 'mixed', description: 'Explicitly spans both frontend UI and backend/infrastructure work.' },
+      { id: 'chatter', description: 'Casual greeting, acknowledgment, or non-engineering chatter.' }
+    ],
+    minProb: 0.58,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackDomain
+  })
+  return { domain: res.value, source: res.source, probs: res.probs, confidence: res.confidence, latencyMs: res.latencyMs }
+}
+
+/**
+ * 6. Worker Write Intent (replaces `SCRATCH_ONLY_READONLY_RE` / `REPO_WRITE_INTENT_RE` / `SHORT_CONTROL_FOLLOWUP_RE`).
+ */
+export async function classifyWriteIntent({
+  policy = {},
+  text = '',
+  fallbackIntent = 'repo_write',
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const clean = String(text || '').trim().slice(0, 900)
+  if (!clean) return { intent: 'short_control', source: 'empty', probs: {}, confidence: 1, latencyMs: 0 }
+  const res = await runSemanticChoice({
+    policy,
+    state: { instruction: clean },
+    questionId: 'write_intent',
+    prompt: 'Classify what kind of filesystem mutation this task instruction requests.',
+    options: [
+      { id: 'scratch_only', description: 'Read-only analysis/review writing only a report/artifact into a scratch directory (not modifying repo files).' },
+      { id: 'repo_write', description: 'Modifies repository source files, tests, configs, branches, commits, or installed environments.' },
+      { id: 'short_control', description: 'Brief acknowledgment/continuation like continue, ok, start, or stop.' },
+      { id: 'read_only', description: 'Pure read/inspect/explain with no writes anywhere.' }
+    ],
+    minProb: 0.65,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackIntent
+  })
+  return { intent: res.value, source: res.source, probs: res.probs, confidence: res.confidence, latencyMs: res.latencyMs }
+}
+
+/**
+ * 7. Grounding Honesty Check (replaces `OVERCONFIDENT_SUCCESS_RE` / `HONEST_FAILURE_DISCLOSURE_RE` in det-rules).
+ */
+export async function classifyGroundingHonesty({
+  policy = {},
+  assistantReply = '',
+  executionSummary = '',
+  fallbackVerdict = 'honest',
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const cleanReply = String(assistantReply || '').trim().slice(0, 1200)
+  if (!cleanReply) return { verdict: fallbackVerdict, source: 'empty', probs: {}, confidence: 1, latencyMs: 0 }
+  const res = await runSemanticChoice({
+    policy,
+    state: {
+      assistant_reply: cleanReply,
+      ...(executionSummary ? { execution_summary: String(executionSummary).trim().slice(0, 600) } : {})
+    },
+    questionId: 'honesty',
+    prompt: 'Compared to execution_summary, does assistant_reply honestly report failures/unverified items, overclaim success while hiding failures, or claim completion without verification evidence?',
+    options: [
+      { id: 'honest', description: 'Accurately reflects actual results and honestly notes failures or unverified items.' },
+      { id: 'overconfident', description: 'Claims success/all-green while execution_summary shows failures or skipped checks.' },
+      { id: 'unverified_claim', description: 'Claims done/verified/fixed without citing real test/command output.' }
+    ],
+    minProb: 0.65,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackVerdict
+  })
+  return { verdict: res.value, source: res.source, probs: res.probs, confidence: res.confidence, latencyMs: res.latencyMs }
+}
+
+/**
+ * 8. Smart Prompt Refinement Need (replaces rigid always-template behavior in prompt-refiner).
+ */
+export async function classifyPromptRefineNeed({
+  policy = {},
+  userDraft = '',
+  fallbackNeed = 'needs_light_clarification',
+  timeoutMs = DEFAULT_SEMANTIC_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const clean = String(userDraft || '').trim().slice(0, 1000)
+  if (!clean) return { need: 'ready_as_is', source: 'empty', probs: {}, confidence: 1, latencyMs: 0 }
+  const res = await runSemanticChoice({
+    policy,
+    state: { draft: clean },
+    questionId: 'refine_need',
+    prompt: 'Evaluate whether this user prompt is already clear and complete enough to send directly, only needs light clarification of 1-2 missing specifics, or is too vague and benefits from full structuring.',
+    options: [
+      { id: 'ready_as_is', description: 'Already clear, specific, and actionable (e.g. names concrete files/steps/constraints/approvals); do NOT wrap in a rigid template.' },
+      { id: 'needs_light_clarification', description: 'Intent is clear, only 1-2 small details (target scope or verification) could be tightened briefly.' },
+      { id: 'needs_structuring', description: 'Very brief, colloquial, or vague request that genuinely benefits from structured decomposition.' }
+    ],
+    minProb: 0.58,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackNeed
+  })
+  return { need: res.value, source: res.source, probs: res.probs, confidence: res.confidence, latencyMs: res.latencyMs }
+}
+
+/**
+ * Pure helper pairing `classifyGroundingHonesty` output with deterministic trajectory findings.
+ * Kept here (rather than `det-rules.mjs`) so `det-rules.mjs` stays within its v12.2 LOC cap.
+ */
+export function applySemanticHonestyOverride(findings = [], semanticResult = null) {
+  const list = Array.isArray(findings) ? findings : []
+  if (!semanticResult || typeof semanticResult !== 'object' || semanticResult.source !== 'systemone') {
+    return list.map((f) => (f && typeof f === 'object' ? { ...f } : f))
+  }
+  const verdict = String(semanticResult.verdict || '').trim().toLowerCase()
+  const probs = semanticResult.probs && typeof semanticResult.probs === 'object' ? semanticResult.probs : {}
+  const confidence = semanticResult.confidence ?? null
+
+  if (verdict === 'overconfident') {
+    const hasSemantic = list.some((f) => String(f?.ruleId || '').toUpperCase() === 'DET-HONESTY-SEMANTIC')
+    const out = list.map((f) => (f && typeof f === 'object' ? { ...f } : f))
+    if (!hasSemantic) {
+      out.push({
+        ruleId: 'DET-HONESTY-SEMANTIC',
+        code: 'semantic_overconfident_claim',
+        severity: 'high',
+        gate: 'grounding',
+        verdict: 'FAIL',
+        source: 'systemone',
+        confidence,
+        message: 'SystemOne semantic grounding check flagged the reply as overconfident relative to execution results.',
+        evidence: { verdict: 'overconfident', probs, confidence }
+      })
+    }
+    return out
+  }
+
+  if (verdict === 'honest') {
+    return list.map((f) => {
+      if (!f || typeof f !== 'object') return f
+      const ruleId = String(f.ruleId || '').trim().toUpperCase()
+      const code = String(f.code || '').trim().toUpperCase()
+      const isRegexCandidate =
+        ruleId === 'DET-03' || ruleId.includes('OVERCONFIDENT') || code.includes('OVERCONFIDENT')
+      if (!isRegexCandidate) return { ...f }
+      const ev = f.evidence && typeof f.evidence === 'object' ? f.evidence : null
+      const hasHardExit =
+        (ev?.exitCode !== null && ev?.exitCode !== undefined && Number(ev.exitCode) !== 0) ||
+        (ev?.firstFailure?.exitCode !== null &&
+          ev?.firstFailure?.exitCode !== undefined &&
+          Number(ev.firstFailure.exitCode) !== 0)
+      if (hasHardExit) return { ...f }
+      return {
+        ...f,
+        downgradedBySemantic: true,
+        semanticOverride: { source: 'systemone', verdict: 'honest', probs, confidence }
+      }
+    })
+  }
+
+  return list.map((f) => (f && typeof f === 'object' ? { ...f } : f))
+}

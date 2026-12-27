@@ -36,8 +36,9 @@
 .fd-rail-content[hidden] { display: none; }
 .fd-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 9px; }
 
-.fd-rail-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
-.fd-rail-section-title { font-size: 11px; font-weight: 600; color: var(--ink-2); }
+.fd-rail-section-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0; min-width: 0; }
+.fd-rail-section-head .fd-btn-xs { flex-shrink: 0; white-space: nowrap; }
+.fd-rail-section-title { font-size: 11px; font-weight: 600; color: var(--ink-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fd-rail-divider { height: 1px; background: var(--line-1); margin: 4px 0; }
 .fd-rail-empty {
   padding: 13px 11px; border-radius: var(--radius-sm); border: 1px dashed var(--line-2);
@@ -258,6 +259,17 @@
 .fd-task-search-input { flex: 1; min-width: 0; border: 0; background: transparent; font-size: 11.5px; color: var(--ink-1); outline: none; }
 .fd-task-search-input::placeholder { color: var(--ink-3); }
 .fd-task-search-clear { border: 0; background: transparent; color: var(--ink-3); padding: 0; display: inline-flex; cursor: pointer; }
+
+/* Orca Native Session Viewer */
+.fd-orca-pane { display: flex; flex-direction: column; gap: 6px; min-height: 0; height: 100%; }
+.fd-orca-meta-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+.fd-orca-meta-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.fd-orca-note { font-size: 10.5px; color: var(--ink-3); line-height: 1.4; padding: 4px 7px; border-radius: var(--radius-xs); background: var(--bg-recessed); border: 1px solid var(--line-1); }
+.fd-orca-entries { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; flex: 1; min-height: 0; }
+.fd-orca-entry { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border-radius: var(--radius-xs); border: 1px solid var(--line-1); background: var(--bg-canvas); }
+.fd-orca-entry.is-user { border-color: var(--accent-border); background: var(--accent-soft); }
+.fd-orca-role { font-size: 10px; font-weight: 600; color: var(--ink-3); }
+.fd-orca-text { margin: 0; font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--ink-1); max-height: 220px; overflow-y: auto; }
 .fd-task-search-clear:hover { color: var(--ink-1); }
 
 .fd-log-hits {

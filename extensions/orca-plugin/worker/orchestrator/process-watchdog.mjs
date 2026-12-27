@@ -26,19 +26,19 @@ const MAX_INLINE_OUTPUT_CHARS = 7000
 const ARCHIVE_LOG_THRESHOLD_CHARS = 2000
 
 /**
- * Per-role hard ceilings for watchdog automatic extension (`autoExtendCapSec`):
- * prevents read-only planning/research/review workers from being endlessly extended
- * (e.g. when a planning worker accidentally launches a 60+ minute full CI test suite).
+ * Per-role auto-extension ceiling (`0` = no hard wall-clock limit while actively progressing).
+ * Stuck/hung workers are stopped strictly by the liveness watchdog (`idleSec`),
+ * `idlePollingDetected`, manual Stop/Cancel, or an explicit finite `autoExtendCapSec`.
  */
 export const ROLE_WATCHDOG_CEILING_SEC = Object.freeze({
-  research: 1800,
-  review: 1800,
-  architect: 2400,
-  debug: 5400,
-  implement: 5400,
-  fleet: 2700,
-  worker: 5400,
-  shell: 1800
+  research: 0,
+  review: 0,
+  architect: 0,
+  debug: 0,
+  implement: 0,
+  fleet: 0,
+  worker: 0,
+  shell: 0
 })
 
 /**
@@ -82,7 +82,7 @@ export function resolveAdaptiveTimeoutPolicy(command = '', explicitTimeoutSec = 
     return {
       idleSec: defaultIdleSec,
       maxSec: defaultMaxSec,
-      autoExtendCapSec: Math.max(defaultMaxSec, roleCapSec),
+      autoExtendCapSec: roleCapSec > 0 ? Math.max(defaultMaxSec, roleCapSec) : 0,
       mode: 'adaptive',
       role: effectiveRole
     }
@@ -91,7 +91,7 @@ export function resolveAdaptiveTimeoutPolicy(command = '', explicitTimeoutSec = 
     return {
       idleSec: defaultIdleSec,
       maxSec: MAX_ADAPTIVE_TIMEOUT_SEC,
-      autoExtendCapSec: MAX_ADAPTIVE_TIMEOUT_SEC,
+      autoExtendCapSec: 0,
       mode: 'watchdog-only',
       role: effectiveRole
     }
@@ -109,7 +109,7 @@ export function resolveAdaptiveTimeoutPolicy(command = '', explicitTimeoutSec = 
   return {
     idleSec: effectiveIdle,
     maxSec: effectiveMax,
-    autoExtendCapSec: Math.max(effectiveMax, roleCapSec),
+    autoExtendCapSec: roleCapSec > 0 ? Math.max(effectiveMax, roleCapSec) : 0,
     mode: 'explicit',
     role: effectiveRole
   }
@@ -798,13 +798,14 @@ export function runFreehandBash({
   autoExtend = false,
   autoExtendRatio = 0.72,
   autoExtendStepMs = 900_000,
-  autoExtendCeilingMs = MAX_ADAPTIVE_TIMEOUT_SEC * 1000,
+  autoExtendCeilingMs = 0,
   stepIndex = 1,
   turnTag = '',
   memoryFile = '',
   scratchDir = '',
   rosterFile = '',
   recalledMemoriesFile = '',
+  activeSkillsFile = '',
   blackboardBriefFile = '',
   parallelL1Count = null,
   memfwVaultRoot = '',
@@ -904,6 +905,7 @@ export function runFreehandBash({
       SA_ROSTER_JSON: rosterFile,
       ...(metaFile ? { SA_WORKER_META_FILE: metaFile } : {}),
       ...(recalledMemoriesFile ? { SA_RECALLED_MEMORIES_FILE: recalledMemoriesFile } : {}),
+      ...(activeSkillsFile ? { SA_ACTIVE_SKILLS_FILE: activeSkillsFile } : {}),
       ...(blackboardBriefFile ? { SA_BLACKBOARD_BRIEF_FILE: blackboardBriefFile } : {}),
       ...(Number.isFinite(Number(parallelL1Count)) && Number(parallelL1Count) > 1
         ? { SA_PARALLEL_L1_COUNT: String(Math.floor(Number(parallelL1Count))) }

@@ -1,12 +1,9 @@
 import React from 'react'
 import { ArrowUp, ChevronDown, FolderGit2, Loader2, Lock, Server, Sparkles, Square } from 'lucide-react'
-import { nextPonytailLevel, PonytailLevel, shouldAutoRefineShortPrompt } from './composerConstants'
+import { shouldAutoRefineShortPrompt } from './composerConstants'
 import { StrategyPopover } from './StrategyPopover'
 
-interface ComposerToolbarProps {
-  showSlashMenu: boolean
-  hasActiveSlash: boolean
-  onToggleSlash: () => void
+export interface ComposerContextStripProps {
   worktree: string
   worktrees: any[]
   isPinned: boolean
@@ -38,45 +35,17 @@ interface ComposerToolbarProps {
   onToggleAutoRefineShort?: (next: boolean) => void
   onChangeDecisionHarness: (patch: Record<string, string>) => void
   onOpenRolesRail: () => void
-  grillActive: boolean
-  onToggleGrill: () => void
-  ponytailLevel: PonytailLevel
-  onCyclePonytail: (next: PonytailLevel) => void
-  canRefineDraft: boolean
-  refinerActive: boolean
-  refiningPrompt: boolean
-  onRequestRefine?: () => void
-  brains: Array<{ id: string; label: string }>
-  brainId: string
-  selectedBrainLabel: string
-  onBrainIdChange: (v: string) => void
-  isRunning: boolean
-  lockComposer: boolean
-  sending: boolean
-  draft: string
-  onCancelTurn: () => void
-  onPrimarySubmit: () => void
 }
 
-export function ComposerToolbar(p: ComposerToolbarProps) {
+export function ComposerContextStrip(p: ComposerContextStripProps) {
   return (
-    <div className="fd-composer-bar">
-      <div className="fd-composer-controls">
-        <button
-          type="button"
-          className={`fd-claude-icon-btn fd-slash-btn${p.showSlashMenu || p.hasActiveSlash ? ' is-active' : ''}`}
-          title="打开 Freehand 斜杠命令与技能面板（快捷键 /）"
-          aria-label="打开斜杠命令面板"
-          onClick={p.onToggleSlash}
-        >
-          <span className="mono">/</span>
-        </button>
-
+    <div className="fd-composer-context">
+      <div className="fd-composer-scope">
         <div
-          className={`fd-claude-ghost-select${p.isPinned ? ' is-pinned' : ''}`}
+          className={`fd-ctx-pill${p.isPinned ? ' is-pinned' : ''}`}
           title={p.isPinned ? `已锁定到仓库工作树：${p.fallbackWorktreeLabel}` : '选择目标仓库工作树'}
         >
-          {p.isPinned ? <Lock size={12} className="fd-ghost-ico" /> : <FolderGit2 size={12} className="fd-ghost-ico" />}
+          {p.isPinned ? <Lock size={11} className="fd-ghost-ico" /> : <FolderGit2 size={11} className="fd-ghost-ico" />}
           <span className="fd-select-mirror fd-select-mirror--wt">{p.selectedWorktreeLabel}</span>
           {!p.isPinned && <ChevronDown size={11} className="fd-select-chev" />}
           <select
@@ -98,8 +67,10 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
           </select>
         </div>
 
-        <div className="fd-claude-ghost-select" title="选择执行主机">
-          <Server size={12} className="fd-ghost-ico" />
+        <span className="fd-ctx-sep" aria-hidden="true" />
+
+        <div className="fd-ctx-pill" title="选择执行主机">
+          <Server size={11} className="fd-ghost-ico" />
           <span className="fd-select-mirror fd-select-mirror--host">{p.selectedHostLabel}</span>
           <ChevronDown size={11} className="fd-select-chev" />
           <select
@@ -116,6 +87,8 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
             <option value="auto">机队自动</option>
           </select>
         </div>
+
+        <span className="fd-ctx-sep" aria-hidden="true" />
 
         <StrategyPopover
           open={p.strategyOpen}
@@ -139,39 +112,55 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
           onChangeDecisionHarness={p.onChangeDecisionHarness}
           onOpenRolesRail={p.onOpenRolesRail}
         />
+      </div>
+    </div>
+  )
+}
 
-        <button
-          type="button"
-          className={`fd-discipline-chip${p.grillActive ? ' is-active' : ''}`}
-          disabled={p.lockComposer}
-          aria-pressed={p.grillActive}
-          title="插入或移除 /grill 前缀，先做需求压测"
-          onClick={p.onToggleGrill}
-        >
-          <span className="fd-discipline-chip-key mono">/grill</span>
-          <span>压测</span>
-        </button>
+export interface ComposerActionBarProps {
+  canRefineDraft: boolean
+  refinerActive: boolean
+  refiningPrompt: boolean
+  autoRefineShort: boolean
+  onRequestRefine?: () => void
+  onToggleAutoRefineShort?: (next: boolean) => void
+  brains: Array<{ id: string; label: string }>
+  brainId: string
+  selectedBrainLabel: string
+  onBrainIdChange: (v: string) => void
+  asyncMode: boolean
+  isRunning: boolean
+  lockComposer: boolean
+  sending: boolean
+  draft: string
+  onCancelTurn: () => void
+  onPrimarySubmit: () => void
+}
 
-        <button
-          type="button"
-          className={`fd-discipline-chip is-${p.ponytailLevel}${p.ponytailLevel !== 'full' ? ' is-active' : ''}`}
-          title={`切换极简纪律等级（当前 ${p.ponytailLevel}，点击切到 ${nextPonytailLevel(p.ponytailLevel)}）`}
-          onClick={() => p.onCyclePonytail(nextPonytailLevel(p.ponytailLevel))}
-        >
-          <span className="fd-discipline-chip-key mono">/ponytail</span>
-          <span>{p.ponytailLevel}</span>
-        </button>
-
-        {p.onRequestRefine && (
+export function ComposerActionBar(p: ComposerActionBarProps) {
+  const hasDraft = Boolean(p.draft.trim())
+  return (
+    <div className="fd-composer-bar">
+      <div className="fd-composer-tools">
+        {(p.onRequestRefine || p.onToggleAutoRefineShort) && (
           <button
             type="button"
             className={`fd-claude-ghost-btn fd-refine-trigger${p.refinerActive || p.autoRefineShort ? ' is-active' : ''}`}
-            disabled={!p.canRefineDraft || p.refiningPrompt}
-            onClick={p.onRequestRefine}
+            disabled={p.refiningPrompt || p.lockComposer || (!p.canRefineDraft && !p.onToggleAutoRefineShort)}
+            aria-pressed={p.autoRefineShort}
+            onClick={() => {
+              if (p.canRefineDraft && p.onRequestRefine) {
+                p.onRequestRefine()
+                return
+              }
+              p.onToggleAutoRefineShort?.(!p.autoRefineShort)
+            }}
             title={
-              p.autoRefineShort
-                ? '结构化补全提示词（短句自动优化已开启）'
-                : '结构化补全提示词'
+              p.canRefineDraft
+                ? '点击立即智能优化当前输入内容'
+                : p.autoRefineShort
+                  ? '智能优化已开启（发送短句自动补全确认，点击关闭）'
+                  : '智能优化已关闭（点击开启自动补全；输入内容后点击可立即优化）'
             }
           >
             {p.refiningPrompt ? (
@@ -179,7 +168,7 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
             ) : (
               <Sparkles size={12} className="fd-ghost-ico" />
             )}
-            <span>{p.refiningPrompt ? '优化中…' : '优化'}</span>
+            <span>{p.refiningPrompt ? '优化中…' : '智能优化'}</span>
             {p.autoRefineShort && <span className="fd-auto-refine-dot is-on" aria-hidden="true" />}
           </button>
         )}
@@ -228,8 +217,8 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
         ) : (
           <button
             type="button"
-            className="fd-claude-send-btn"
-            disabled={p.sending || !p.draft.trim()}
+            className={`fd-claude-send-btn${hasDraft ? ' is-ready' : ''}`}
+            disabled={p.sending || !hasDraft}
             onClick={p.onPrimarySubmit}
             title={
               p.sending
@@ -240,7 +229,7 @@ export function ComposerToolbar(p: ComposerToolbarProps) {
             }
             aria-label={p.sending ? '发送中' : '发送消息'}
           >
-            <ArrowUp size={16} strokeWidth={2.25} />
+            <ArrowUp size={15} strokeWidth={2.25} />
           </button>
         )}
       </div>

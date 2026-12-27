@@ -31,7 +31,7 @@ export const MAX_MIDRUN_HANDOFF_RELAYS = 2
 
 const QUOTA_ERR_RE =
   /(?:you['’]ve\s+reached\s+your\s+(?:free\s+)?[^\n]{0,50}(?:usage\s+)?limit|usage\s+limit\s+(?:reached|exceeded)|quota\s+(?:exceeded|exhausted|depleted)|insufficient[_\s]+quota|rate\s+limit[^\n]{0,30}(?:exhausted|exceeded|daily|monthly)|credits?\s+(?:exhausted|depleted)|billing\s+hard\s+limit|out\s+of\s+(?:quota|credits)|余额不足|额度(?:已用尽|已耗尽|不足|触红线))/i
-const TIMEOUT_ERR_RE = /(?:timed?\s*out|timeout|etimedout|deadline\s+exceeded|超时|超过上限)/i
+const TIMEOUT_ERR_RE = /(?:timed?\s*out|timeout|etimedout|deadline\s+exceeded|超时|超过上限|总上限)/i
 const STALL_ERR_RE = /(?:stall|watchdog|idle\s+timeout|无进展|卡死|无响应)/i
 
 const REDACT_PATTERNS = [
@@ -58,8 +58,9 @@ function redactText(raw = '', maxLen = 2400) {
 export function classifyInterruptionReason(errorText = '', { timedOut = false, isStall = false } = {}) {
   const txt = String(errorText || '')
   if (QUOTA_ERR_RE.test(txt)) return 'quota_exhausted'
-  if (isStall || STALL_ERR_RE.test(txt)) return 'stall'
+  if (isStall) return 'stall'
   if (timedOut || TIMEOUT_ERR_RE.test(txt)) return 'timeout'
+  if (STALL_ERR_RE.test(txt)) return 'stall'
   return 'runtime_error'
 }
 

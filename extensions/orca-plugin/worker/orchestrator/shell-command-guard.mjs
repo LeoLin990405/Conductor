@@ -18,6 +18,7 @@
 import path from 'node:path'
 
 import { parseSaWorkerCommandSpec } from './sa-worker-command-parser.mjs'
+import { classifyWriteIntent } from '../decision/index.mjs'
 
 export function shellQuote(str) {
   return `'${String(str || '').replace(/'/g, "'\\''")}'`
@@ -737,6 +738,51 @@ const SAFETY_BOUNDARY_RE =
 
 export function isShortControlFollowup(text = '') {
   return SHORT_CONTROL_FOLLOWUP_RE.test(String(text || '').trim())
+}
+
+/**
+ * Async semantic write-intent resolver backed by SystemOne (`classifyWriteIntent`).
+ * Seamlessly falls back to `fallbackIntent` when SystemOne is inactive, errors, or inconclusive.
+ */
+export async function resolveWriteIntentSemantic({
+  policy = {},
+  text = '',
+  fallbackIntent = 'repo_write',
+  fetchImpl = globalThis.fetch
+} = {}) {
+  try {
+    const res = await classifyWriteIntent({
+      policy: policy || {},
+      text,
+      fallbackIntent,
+      fetchImpl
+    })
+    if (res && typeof res === 'object' && res.source === 'systemone' && res.intent) {
+      return {
+        intent: res.intent,
+        source: 'systemone',
+        probs: res.probs || {},
+        confidence: res.confidence ?? null,
+        latencyMs: res.latencyMs || 0
+      }
+    }
+    return {
+      intent: res?.intent || fallbackIntent,
+      source: res?.source || 'fallback_invalid',
+      probs: res?.probs || {},
+      confidence: res?.confidence ?? null,
+      latencyMs: res?.latencyMs || 0
+    }
+  } catch (err) {
+    return {
+      intent: fallbackIntent,
+      source: 'fallback_error',
+      probs: {},
+      confidence: null,
+      latencyMs: 0,
+      error: String(err?.message || err).slice(0, 120)
+    }
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

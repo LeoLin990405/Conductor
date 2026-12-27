@@ -15,10 +15,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import {
+  classifyDomainKind,
+  classifyGoalIntent,
+  classifyGrillNeed
+} from '../decision/index.mjs'
+import {
+  buildActiveSkillsHarnessContext,
   buildHarnessProfilePromptBlock,
   decideMemoryRecallPlan,
   entryMatchesBlackboardWorktreeScope,
   readSessionBlackboard,
+  recallUnifiedSkills,
   recordCompactionEvent,
   sanitizeSecurityAuditEvent
 } from '../knowledge/index.mjs'
@@ -535,6 +542,18 @@ export function createTurnMeterUpdater({
   return { totalCtxChars, updateMeter }
 }
 
+function isSystemOneActivePolicy(policy) {
+  if (!policy || typeof policy !== 'object') return false
+  const endpoint = String(policy.decisionEndpoint || '').trim()
+  const backend = String(policy.decisionBackend || '').trim().toLowerCase()
+  return Boolean(endpoint && /\/systemone/i.test(endpoint) && backend !== 'local-bandit')
+}
+
+function recordJudgeEvent(recordThreadEvent, thread, { turnId, worktreePath, worktreeName, type, payload }) {
+  if (typeof recordThreadEvent !== 'function' || !thread?.id) return
+  recordThreadEvent(thread.id, { turnId, worktreePath: worktreePath || null, worktreeName: worktreeName || '', type, payload })
+}
+
 /**
  * Auto-seed Meta Backlog on multi-step user requests and materialize the CRAQ L0/L1/L2
  * shared manifest on disk (`<scratchDir>/craq-manifest.md`), returning a grounding block
@@ -550,6 +569,8 @@ export async function prepareTurnMetaAndCraqContext({
   turnId = null,
   isAsyncWakeup = false,
   recordThreadEvent = null,
+  policy = null,
+  semanticGoalKind = null,
   nowMs = Date.now()
 } = {}) {
   if (!scratchDir) return { backlog: null, craqStore: null, manifestPath: '', groundingBlock: '' }
@@ -557,7 +578,28 @@ export async function prepareTurnMetaAndCraqContext({
     const mainHead = worktreePath ? (await readGitHead(worktreePath).catch(() => '')) || '' : ''
     let seedRes = null
     if (!isAsyncWakeup && userText) {
-      seedRes = autoSeedGoalBacklog({ thread, userText, scratchDir, mainHead, nowMs })
+      let effectiveGoalKind = semanticGoalKind
+      if (effectiveGoalKind === null && isSystemOneActivePolicy(policy)) {
+        const goalCls = await classifyGoalIntent({ policy, userMessage: userText }).catch(() => null)
+        if (goalCls?.source === 'systemone') {
+          effectiveGoalKind = goalCls.kind
+          recordJudgeEvent(recordThreadEvent, thread, {
+            turnId,
+            worktreePath: worktreeInfo?.path || worktreePath || null,
+            worktreeName: worktreeInfo?.displayName || thread?.worktreeName || '',
+            type: 'judge.goal_intent',
+            payload: { kind: goalCls.kind, confidence: goalCls.confidence, latencyMs: goalCls.latencyMs }
+          })
+        }
+      }
+      seedRes = autoSeedGoalBacklog({
+        thread,
+        userText,
+        scratchDir,
+        mainHead,
+        nowMs,
+        semanticGoalKind: effectiveGoalKind
+      })
       if (seedRes?.seeded && typeof recordThreadEvent === 'function' && thread?.id) {
         recordThreadEvent(thread.id, {
           turnId,
@@ -668,11 +710,41 @@ export async function assembleTurnContext({
       rawUserPrefix.startsWith('[ASYNC_JOB_EVENT') ||
       rawUserPrefix.startsWith('[停滞自愈唤醒]') ||
       rawUserPrefix.startsWith('[MULTI_WAVE_PIPELINE')
+    const effectivePolicy = initialEffectivePolicy || saSnap?.policy || {}
+    const sysOneActive = isSystemOneActivePolicy(effectivePolicy)
+    const rawTextTrimmed = String(userText || '').trim()
+    let semanticGoalRes = null
+    let semanticGrillRes = null
+    let semanticDomainRes = null
+    if (sysOneActive && !isAsyncWakeupTurn && rawTextTrimmed && !signal?.aborted) {
+      const [gRes, grRes, dRes] = await Promise.all([
+        classifyGoalIntent({ policy: effectivePolicy, userMessage: rawTextTrimmed }).catch(() => null),
+        classifyGrillNeed({ policy: effectivePolicy, userMessage: rawTextTrimmed }).catch(() => null),
+        classifyDomainKind({
+          policy: effectivePolicy,
+          queryText: `${rawTextTrimmed} ${thread.title || ''}`.trim()
+        }).catch(() => null)
+      ])
+      semanticGoalRes = gRes
+      semanticGrillRes = grRes
+      semanticDomainRes = dRes
+      const judgeCtx = { turnId: assistantMsg.id, worktreePath: worktreeInfo.path, worktreeName: worktreeInfo.displayName }
+      if (gRes?.source === 'systemone') {
+        recordJudgeEvent(recordThreadEvent, thread, { ...judgeCtx, type: 'judge.goal_intent', payload: { kind: gRes.kind, confidence: gRes.confidence, latencyMs: gRes.latencyMs } })
+      }
+      if (grRes?.source === 'systemone') {
+        recordJudgeEvent(recordThreadEvent, thread, { ...judgeCtx, type: 'judge.grill_need', payload: { needsGrill: grRes.needsGrill, choice: grRes.choice, confidence: grRes.confidence, latencyMs: grRes.latencyMs } })
+      }
+      if (dRes?.source === 'systemone') {
+        recordJudgeEvent(recordThreadEvent, thread, { ...judgeCtx, type: 'judge.domain_kind', payload: { domain: dRes.domain, confidence: dRes.confidence, latencyMs: dRes.latencyMs } })
+      }
+      if (signal?.aborted) throw new Error('已取消')
+    }
     const memRecallPlan = decideMemoryRecallPlan({
       thread,
       userText,
       isAsyncWakeup: isAsyncWakeupTurn,
-      memoryGate: initialEffectivePolicy?.memoryGate || saSnap?.policy?.memoryGate || null
+      memoryGate: effectivePolicy.memoryGate || null
     })
     assistantMsg._memoryGatePlan = memRecallPlan
     if (memRecallPlan.shouldRecall && typeof effectiveMemfwRecaller === 'function' && !signal?.aborted) {
@@ -744,26 +816,74 @@ export async function assembleTurnContext({
           })
         ])
         forwardAudit(skillRes?.securityAuditEvents, 'security.skill_blocked')
-        if (skillRes?.matched?.length > 0 && skillRes?.promptBlock) {
-          recalledSkillBlock = String(skillRes.promptBlock).trim().slice(0, 4800)
-          assistantMsg.recalledSkills = skillRes.matched.map((s) => ({
-            skillId: s.skillId,
-            name: s.name,
-            repo: s.repo,
-            score: s.score,
-            skillPath: s.skillPath
-          }))
-          recordThreadEvent(thread.id, {
-            turnId: assistantMsg.id,
-            worktreePath: worktreeInfo.path,
-            worktreeName: worktreeInfo.displayName,
-            type: 'knowledge.skill_hub',
-            payload: {
-              engine: skillRes.engine || 'memfw-notes',
-              latencyMs: Number(skillRes.latencyMs || 0),
-              skills: skillRes.matched.map((s) => s.skillId)
+        let mergedSkillHits = Array.isArray(skillRes?.matched) ? skillRes.matched : []
+        let skillEngine = skillRes?.engine || 'memfw-notes'
+        let skillLatencyMs = Number(skillRes?.latencyMs || 0)
+        // Unified Stage-1 local recall across Skill Hub (emilkowalski/stylekit) + ~/.agents/skills + ~/.gemini/config/skills
+        // Runs only when using the real default recaller so isolated unit tests with stub recallers stay deterministic.
+        if (effectiveSkillHubRecaller?.name === 'buildSkillHubDispatchContext') {
+          try {
+            const semanticDomain = semanticDomainRes?.source === 'systemone' ? semanticDomainRes.domain : null
+            const unified = recallUnifiedSkills({
+              goal: String(userText || '').slice(0, 360),
+              title: thread.title || '',
+              limit: 3,
+              isFollowUpTurn: Boolean(resumeFromBreakpoint),
+              ...(semanticDomain ? { semanticDomain } : {}),
+              onSecurityAudit: (ev) => forwardAudit(ev ? [ev] : [], 'security.skill_blocked')
+            })
+            forwardAudit(unified?.securityAuditEvents, 'security.skill_blocked')
+            if (unified?.skills?.length > 0) {
+              const idxById = new Map(mergedSkillHits.map((s, i) => [String(s.skillId || '').toLowerCase(), i]))
+              for (const u of unified.skills) {
+                const key = String(u.skillId || '').toLowerCase()
+                if (idxById.has(key)) {
+                  const idx = idxById.get(key)
+                  mergedSkillHits[idx] = { ...mergedSkillHits[idx], ...u }
+                } else {
+                  idxById.set(key, mergedSkillHits.length)
+                  mergedSkillHits = [...mergedSkillHits, u]
+                }
+              }
+              if (skillEngine === 'skipped_off_domain' || skillEngine === 'empty') skillEngine = 'unified-local'
+              skillLatencyMs += Number(unified.latencyMs || 0)
             }
+          } catch {
+            // strict fail-open
+          }
+        }
+        if (mergedSkillHits.length > 0) {
+          const harness = buildActiveSkillsHarnessContext({
+            skills: mergedSkillHits,
+            scratchDir: ws?.scratchDir || '',
+            materialize: Boolean(ws?.scratchDir),
+            maxCharsPerSkill: 2200
           })
+          if (harness.active) {
+            recalledSkillBlock = String(harness.promptBlock || skillRes?.promptBlock || '').trim().slice(0, 4800)
+            assistantMsg.recalledSkills = harness.matched.map((s) => ({
+              skillId: s.skillId,
+              name: s.name,
+              repo: s.repo,
+              score: s.score,
+              skillPath: s.skillPath
+            }))
+            if (harness.activeSkillsFile) {
+              assistantMsg.activeSkillsFile = harness.activeSkillsFile
+            }
+            recordThreadEvent(thread.id, {
+              turnId: assistantMsg.id,
+              worktreePath: worktreeInfo.path,
+              worktreeName: worktreeInfo.displayName,
+              type: 'knowledge.skill_hub',
+              payload: {
+                engine: skillEngine,
+                latencyMs: skillLatencyMs,
+                materialized: harness.materialized,
+                skills: harness.ids
+              }
+            })
+          }
         }
       } catch {
         // strict fail-open
@@ -887,7 +1007,9 @@ export async function assembleTurnContext({
         worktreeInfo,
         turnId: assistantMsg.id,
         isAsyncWakeup: isAsyncWakeupTurn,
-        recordThreadEvent
+        recordThreadEvent,
+        policy: semanticGoalRes ? null : effectivePolicy,
+        semanticGoalKind: semanticGoalRes?.source === 'systemone' ? semanticGoalRes.kind : null
       })
       if (metaCraq?.groundingBlock) {
         groundingParts.push(metaCraq.groundingBlock)
@@ -896,7 +1018,6 @@ export async function assembleTurnContext({
       // strict fail-open
     }
     try {
-      const effectivePolicy = initialEffectivePolicy || saSnap?.policy || {}
       const ponytailLevel = sanitizePonytailLevel(effectivePolicy.ponytailLevel, 'full')
       const tddStrict = effectivePolicy.tddStrictForCode !== false
       const chunkBudgetMode = effectivePolicy.chunkBudgetMode === 'enforce' ? 'enforce' : 'advisory'
@@ -905,7 +1026,8 @@ export async function assembleTurnContext({
       )
       const rawText = String(userText || '').trim()
       const explicitGrill = /^\/grill(?:\s|$)/i.test(rawText) || rawText.includes('[FREEHAND_GRILL]')
-      const autoGrill = !explicitGrill && !isAsyncWakeupTurn && shouldAutoGrillGoal(rawText)
+      const semanticNeedsGrill = semanticGrillRes?.source === 'systemone' ? semanticGrillRes.needsGrill : null
+      const autoGrill = !explicitGrill && !isAsyncWakeupTurn && shouldAutoGrillGoal(rawText, { semanticNeedsGrill })
       if (explicitGrill || autoGrill) {
         const cleanGoal = rawText.replace(/^\/grill\s*/i, '').trim()
         groundingParts.push(

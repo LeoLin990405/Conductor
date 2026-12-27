@@ -1188,6 +1188,7 @@ export function createPromptRefinerAndBoardHandlers({
         worktreeInfo: wtInfo,
         repoCapabilities,
         personalProfile,
+        policy: saSnap?.policy || {},
         callLlm: null
       })
       return {

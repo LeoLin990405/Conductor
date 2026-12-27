@@ -23,6 +23,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { classifyDeliveryState } from '../decision/index.mjs'
 import {
   evaluateGoalTerminationContract,
   formatMetaBacklogL0Summary,
@@ -504,6 +505,129 @@ export function evaluateGoalStopGuard({
     ]
       .filter(Boolean)
       .join('\n')
+  }
+}
+
+const HARD_STOP_GUARD_REASONS = new Set([
+  'auto_continue_disabled',
+  'autonomous_delivery_disabled',
+  'read_only_constraint_active',
+  'pending_attention_card',
+  'jobs_still_in_flight',
+  'max_iterations_reached',
+  'max_wall_clock_reached',
+  'no_progress_stall',
+  'quota_floor_reached',
+  'all_remaining_blocked',
+  'user_paused',
+  'goal_failed'
+])
+
+/**
+ * Async wrapper around sync `evaluateGoalStopGuard` that consults the active SystemOne
+ * Decision Model via `classifyDeliveryState` when configured. Hard circuit breakers and
+ * read-only/user-control guards are ALWAYS enforced first and can never be overridden.
+ */
+export async function evaluateGoalStopGuardWithModel({
+  policy = null,
+  fetchImpl = globalThis.fetch,
+  ...args
+} = {}) {
+  const base = evaluateGoalStopGuard({ ...args, policy })
+  if (HARD_STOP_GUARD_REASONS.has(base.reason)) return base
+
+  const endpoint = String(policy?.decisionEndpoint || '').trim()
+  const backend = String(policy?.decisionBackend || '').trim().toLowerCase()
+  const draftReply = String(args.draftReply || '').trim()
+  if (!endpoint || !/\/systemone/i.test(endpoint) || backend === 'local-bandit' || !draftReply) {
+    return base
+  }
+
+  const fallbackState =
+    base.reason === 'human_blocker_passthrough'
+      ? 'needs_human'
+      : base.shouldContinue
+        ? 'incomplete'
+        : 'complete'
+  const goalText =
+    args.thread?.goalLedger?.objective || args.thread?.metaBacklog?.objective || args.thread?.title || ''
+  const cls = await classifyDeliveryState({
+    policy,
+    assistantReply: draftReply,
+    goalText,
+    fallbackState,
+    fetchImpl
+  }).catch(() => null)
+  if (!cls || cls.source !== 'systemone') return base
+
+  if (cls.state === 'complete') {
+    const { continuationPrompt: _drop, ...stopRest } = base
+    return { ...stopRest, shouldContinue: false, reason: 'semantic_complete', semantic: cls }
+  }
+  if (cls.state === 'needs_human') {
+    const { continuationPrompt: _drop, ...stopRest } = base
+    return { ...stopRest, shouldContinue: false, reason: 'semantic_human_blocker', semantic: cls }
+  }
+
+  // `cls.state === 'incomplete'`: hard circuit breakers & read-only guard already passed.
+  if (base.shouldContinue) return { ...base, semantic: cls }
+
+  const thread = args.thread
+  if (thread.goalLedger?.status === 'halted') {
+    return { shouldContinue: false, reason: thread.goalLedger.lastHaltReason || 'goal_halted', halted: true, semantic: cls }
+  }
+  const nowMs = Number.isFinite(Number(args.nowMs)) ? Number(args.nowMs) : Date.now()
+  const ledger =
+    thread.goalLedger ||
+    initOrUpdateGoalLedger(thread, {
+      objective: goalText || 'Autonomous Goal Delivery',
+      milestones: [{ id: 'M1', title: '完成剩余未收口步骤并验证通过', status: 'in_progress' }],
+      now: nowMs
+    })
+  if (ledger.status === 'completed') {
+    ledger.status = 'active'
+    ledger.updatedAt = nowMs
+  }
+  if (ledger.iteration >= ledger.maxIterations) {
+    ledger.status = 'halted'
+    ledger.lastHaltReason = 'max_iterations_reached'
+    ledger.updatedAt = nowMs
+    return { shouldContinue: false, reason: 'max_iterations_reached', halted: true, semantic: cls }
+  }
+  if (nowMs - ledger.startedAt >= ledger.maxWallClockMs) {
+    ledger.status = 'halted'
+    ledger.lastHaltReason = 'max_wall_clock_reached'
+    ledger.updatedAt = nowMs
+    return { shouldContinue: false, reason: 'max_wall_clock_reached', halted: true, semantic: cls }
+  }
+  const fp = computeGoalProgressFingerprint({
+    thread,
+    worktreePath: args.worktreePath || '',
+    gitSnapshot: args.gitSnapshot || null
+  })
+  const madeProgress = !ledger.lastProgressFingerprint || ledger.lastProgressFingerprint !== fp
+  const nextStreak = madeProgress ? 0 : ledger.noProgressStreak + 1
+  if (nextStreak >= ledger.maxNoProgressRounds) {
+    ledger.noProgressStreak = nextStreak
+    ledger.status = 'halted'
+    ledger.lastHaltReason = 'no_progress_stall'
+    ledger.updatedAt = nowMs
+    return { shouldContinue: false, reason: 'no_progress_stall', halted: true, semantic: cls }
+  }
+  return {
+    ...base,
+    shouldContinue: true,
+    reason: 'semantic_incomplete',
+    fingerprint: fp,
+    nextStreak,
+    nextIteration: ledger.iteration + 1,
+    ledger,
+    semantic: cls,
+    continuationPrompt: [
+      `[GOAL_AUTOPILOT_CONTINUE · Iteration ${ledger.iteration + 1}/${ledger.maxIterations}]`,
+      'SystemOne 判定回复仍存在未收口工作（semantic_incomplete），请继续完成剩余验证与收口步骤，仅在全部验收通过后输出 `GOAL_VERIFIED_COMPLETE`。',
+      `目标：${ledger.objective}`
+    ].join('\n')
   }
 }
 
