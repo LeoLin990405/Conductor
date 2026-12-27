@@ -54,7 +54,7 @@ function TaskChip({
       type="button"
       className={`fd-task-chip is-${status}`}
       onClick={onFocus}
-      title="点击在右侧任务台查看实时轨迹、改动文件与完整日志"
+      title="点击在右侧打开 CLI 控制台与实时轨迹"
     >
       <div className="fd-task-chip-main">
         <span className={`fd-task-chip-icon is-${status}`}>

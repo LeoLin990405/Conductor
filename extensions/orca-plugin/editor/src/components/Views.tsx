@@ -316,19 +316,26 @@ export function ExecutionView({
   snap,
   currentWorkspacePath = null,
   initialFilter = 'all',
-  onSelectThread
+  onSelectThread,
+  onQuickDispatch,
+  onAcknowledgeThread
 }: {
   snap: SupervisorSnapshot
   currentWorkspacePath?: string | null
   initialFilter?: 'all' | 'person' | 'working' | 'idle'
   onSelectThread: (id: string) => void
+  onQuickDispatch?: (text: string) => Promise<void> | void
+  onAcknowledgeThread?: (id: string) => void
 }) {
   const [filter, setFilter] = useState<'all' | 'person' | 'working' | 'idle'>(initialFilter)
   const [scope, setScope] = useState<'all' | 'project'>('all')
   const [query, setQuery] = useState('')
+  const [ticketDraft, setTicketDraft] = useState('')
+  const [ticketMode, setTicketMode] = useState<'auto' | 'plan' | 'build' | 'review'>('auto')
+  const [dispatching, setDispatching] = useState(false)
   const allThreads: ThreadSummary[] = snap.threads || []
   const curWsNorm = normalizePathKey(currentWorkspacePath || snap.focusedWorkspace?.path || '')
-  const curProjectLabel = curWsNorm ? deriveProjectLabel({ worktreePath: curWsNorm }) : ''
+  const curProjectLabel = curWsNorm ? deriveProjectGroupLabel({ worktreePath: curWsNorm }) : ''
 
   useEffect(() => {
     setFilter(initialFilter)
@@ -339,6 +346,9 @@ export function ExecutionView({
     [allThreads, curWsNorm, curProjectLabel]
   )
   const threads = scope === 'project' && curWsNorm ? projectThreads : allThreads
+  const countPerson = threads.filter((t) => t.stage?.group === 'person').length
+  const countWorking = threads.filter((t) => t.running || t.stage?.group === 'working').length
+  const countIdle = Math.max(0, threads.length - countPerson - countWorking)
 
   const filtered = threads.filter((t) => {
     if (filter === 'person' && t.stage?.group !== 'person') return false
@@ -351,16 +361,62 @@ export function ExecutionView({
     return true
   })
 
+  const submitTicket = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = ticketDraft.trim()
+    if (!clean || dispatching || !onQuickDispatch) return
+    const prefix = ticketMode === 'plan' ? '/plan ' : ticketMode === 'review' ? '/review ' : ''
+    const suffix = ticketMode === 'build' ? '\n（直接端到端实现并跑通测试验证）' : ''
+    setDispatching(true)
+    try {
+      await onQuickDispatch(`${prefix}${clean}${suffix}`)
+      setTicketDraft('')
+    } finally {
+      setDispatching(false)
+    }
+  }
+
   return (
     <div className="fd-board-scroll">
       <div className="fd-board-inner">
+        {onQuickDispatch && (
+          <form className="fd-ticket-dispatch-bar" onSubmit={submitTicket}>
+            <select
+              className="fd-ticket-mode-select"
+              value={ticketMode}
+              onChange={(e) => setTicketMode(e.target.value as any)}
+              aria-label="工单类型"
+            >
+              <option value="auto">自动调度</option>
+              <option value="build">直接实现</option>
+              <option value="plan">只读规划</option>
+              <option value="review">跨厂审查</option>
+            </select>
+            <input
+              type="text"
+              className="fd-ticket-dispatch-input"
+              placeholder={curProjectLabel ? `给 ${curProjectLabel} 派发新工单（回车即开新对话执行）…` : '输入目标，一键新建并派发工单…'}
+              value={ticketDraft}
+              onChange={(e) => setTicketDraft(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="fd-ticket-dispatch-btn"
+              disabled={!ticketDraft.trim() || dispatching}
+            >
+              {dispatching ? <Loader2 size={12} className="fd-spin" /> : null}
+              <span>派发工单</span>
+            </button>
+          </form>
+        )}
+
         <div className="fd-exec-toolbar">
           <div className="fd-seg">
             {([
               ['all', `全部 ${threads.length}`],
-              ['person', '需介入'],
-              ['working', '执行中'],
-              ['idle', '空闲']
+              ['person', `需介入 ${countPerson}`],
+              ['working', `执行中 ${countWorking}`],
+              ['idle', `空闲 ${countIdle}`]
             ] as const).map(([id, label]) => (
               <button
                 key={id}
@@ -401,28 +457,57 @@ export function ExecutionView({
 
         {filtered.length === 0 ? (
           <div className="fd-rail-empty">
-            {threads.length === 0 ? '暂无协作工单。' : '当前筛选条件下无匹配工单。'}
+            {threads.length === 0 ? '暂无协作工单。直接在上方输入目标即可一键派发。' : '当前筛选条件下无匹配工单。'}
           </div>
         ) : (
           <div className="fd-board-list">
-            {filtered.map((t) => (
-              <button key={t.id} type="button" className="fd-board-row" onClick={() => onSelectThread(t.id)}>
-                <span
-                  className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : t.stage?.tone === 'neutral' ? 'tone-neutral' : 'tone-ok'}`}
-                />
-                <div className="fd-board-row-body">
-                  <div className="fd-board-row-title">{t.title || '新协作对话'}</div>
-                  <div className="fd-board-row-sub">
-                    <FolderGit2 size={11} />
-                    <span className="fd-board-row-tag">{t.worktreeName || '活跃工作区'}</span>
-                    <span className="tnum">· {Math.ceil((t.messageCount || 0) / 2)} 轮</span>
-                    <span>· {formatRelativeTime(t.updatedAt)}</span>
+            {filtered.map((t) => {
+              const canAck = t.stage?.code === 'blocked' || t.stage?.code === 'needs_review'
+              return (
+                <div
+                  key={t.id}
+                  role="button"
+                  tabIndex={0}
+                  className="fd-board-row"
+                  onClick={() => onSelectThread(t.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      onSelectThread(t.id)
+                    }
+                  }}
+                >
+                  <span
+                    className={`fd-live-dot ${t.stage?.group === 'person' ? 'tone-danger' : t.running || t.stage?.group === 'working' ? 'tone-accent is-pulse' : t.stage?.tone === 'neutral' ? 'tone-neutral' : 'tone-ok'}`}
+                  />
+                  <div className="fd-board-row-body">
+                    <div className="fd-board-row-title">{t.title || '新协作对话'}</div>
+                    <div className="fd-board-row-sub">
+                      <FolderGit2 size={11} />
+                      <span className="fd-board-row-tag">{t.worktreeName || '活跃工作区'}</span>
+                      <span className="tnum">· {Math.ceil((t.messageCount || 0) / 2)} 轮</span>
+                      <span>· {formatRelativeTime(t.updatedAt)}</span>
+                    </div>
                   </div>
+                  {canAck && onAcknowledgeThread && (
+                    <button
+                      type="button"
+                      className="fd-btn-ghost fd-btn-xs"
+                      title="清除此条红点提醒"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onAcknowledgeThread(t.id)
+                      }}
+                    >
+                      <Check size={11} />
+                      <span>已知悉</span>
+                    </button>
+                  )}
+                  <span className={`fd-status-pill tone-${t.stage?.tone || 'neutral'}`}>{t.stage?.label || '就绪'}</span>
+                  <ArrowUpRight size={13} className="fd-muted-icon" />
                 </div>
-                <span className={`fd-status-pill tone-${t.stage?.tone || 'neutral'}`}>{t.stage?.label || '就绪'}</span>
-                <ArrowUpRight size={13} className="fd-muted-icon" />
-              </button>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>

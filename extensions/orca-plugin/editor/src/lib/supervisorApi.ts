@@ -43,6 +43,7 @@ export const RPC_METHODS = {
   READ_STEP_DETAIL: 'supervisor.readStepDetail',
   READ_ORCA_SESSION: 'supervisor.readOrcaSession',
   FOCUS_ORCA_TERMINAL: 'supervisor.focusOrcaTerminal',
+  OPEN_WORKER_CLI: 'supervisor.openWorkerCli',
   SEARCH_LOGS: 'supervisor.searchLogs',
   MARK_REVIEWED: 'supervisor.markReviewed',
   OPEN_DIFF: 'supervisor.openDiff',
@@ -334,6 +335,18 @@ export const supervisorApi = {
 
   focusOrcaTerminal: (terminalId: string) =>
     callWorker<MutationResponse>(RPC_METHODS.FOCUS_ORCA_TERMINAL, { terminalId }, 8000),
+
+  openWorkerCli: (params: {
+    worktreePath?: string | null
+    logPath?: string | null
+    title?: string | null
+    running?: boolean
+  }) =>
+    callWorker<{ ok: boolean; error?: string; terminalId?: string | null; logPath?: string | null }>(
+      RPC_METHODS.OPEN_WORKER_CLI,
+      params,
+      12000
+    ),
 
   searchLogs: (params: { query: string; threadId?: string | null; scope?: 'thread' | 'all'; limit?: number }) =>
     callWorker<{ ok?: boolean; matches?: LogSearchMatch[]; scannedSteps?: number; error?: string }>(

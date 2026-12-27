@@ -248,11 +248,14 @@ export function buildMultiRoundReviewWakeupDirective({ state, convergence, nextR
   return `[PEER_REVIEW_HALTED status=${convergence.status} round=${convergence.round}/${convergence.maxRounds} reason=${convergence.reason}] Autonomous multi-round review tripped its circuit breaker. Stop remediation and present the full round-by-round divergence and remaining P0/P1 items to the user.`
 }
 
+const HARD_BLOCKER_EVEN_INFLIGHT_RE =
+  /(?:force[-\s]?push|git\s+push\s+(?:-f|--force)|reset\s+--hard|rm\s+-rf|drop\s+(?:table|database)|删除仓库|改写公开历史|重写公开历史|覆盖远端历史|强推|密钥|凭据|凭证|密码|token\s*(?:失效|过期|缺失)|api\s*key|登录|oauth|2fa|captcha|验证码|付费|付款|账单|权限不足|permission\s+denied|circuit\s*breaker|无法收敛|熔断)/i
+
 const CRITICAL_HUMAN_ASK_RE =
-  /(?:force[-\s]?push|git\s+push\s+(?:-f|--force)|reset\s+--hard|rm\s+-rf|drop\s+(?:table|database)|删除仓库|改写公开历史|重写公开历史|覆盖远端历史|强推|密钥|凭据|凭证|密码|token\s*(?:失效|过期|缺失)|api\s*key|登录|授权|oauth|2fa|captcha|验证码|付费|付款|账单|权限不足|permission\s+denied|circuit\s*breaker|无法收敛|熔断)/i
+  /(?:接受丢失|数据丢失|切换.{0,12}(?:生产|软链)|替换.{0,12}软链)/i
 
 const ROUTINE_DELIVERY_WORKFLOW_ASK_RE =
-  /(?:怎么处理这[条个]分支|如何处理这[条个]分支|现在要怎么处理|推到远端|推送并|直接合并到\s*main|合并到\s*main|开\s*PR|创建\s*PR|是否推送|是否合并|要不要合并|要合并吗|是否继续|下一步[^\n]{0,16}(?:怎么|如何|选)|继续留在本地分支|等[^\n]{0,20}复核[^\n]{0,12}再|确认[^\n]{0,12}派发|should\s+i\s+(?:push|merge|open\s+a?\s*pr|continue|wait))/i
+  /(?:怎么处理这[条个]分支|如何处理这[条个]分支|现在要怎么处理|推到远端|推送并|直接合并到\s*main|合并到\s*main|开\s*PR|创建\s*PR|是否推送|是否合并|要不要合并|要合并吗|是否继续|下一步[^\n]{0,16}(?:怎么|如何|选)|继续留在本地分支|等[^\n]{0,20}复核[^\n]{0,12}再|确认[^\n]{0,12}派发|授权到哪一步|先只做.{0,24}还是|要按哪种方式开工|第一步先做哪一块|措辞需改|补\s*P2|(?:新建|构建).{0,16}(?:独立|隔离)?测试\s*venv|是否现在派|要不要先|should\s+i\s+(?:push|merge|open\s+a?\s*pr|continue|wait))/i
 
 /**
  * Count active in-flight sibling delegations on a thread (excluding the job that just woke us up).
@@ -305,7 +308,7 @@ export function evaluateAutonomousAskGuard({
   const optionsText = Array.isArray(parsed.options) ? parsed.options.join(' | ') : ''
   const combined = `${question}\n${context}\n${optionsText}`
 
-  if (CRITICAL_HUMAN_ASK_RE.test(combined)) {
+  if (HARD_BLOCKER_EVEN_INFLIGHT_RE.test(combined)) {
     return { intercept: false, reason: 'critical_human_blocker', nudgeMessage: '' }
   }
 
@@ -314,15 +317,19 @@ export function evaluateAutonomousAskGuard({
     return {
       intercept: true,
       reason: 'in_flight_siblings',
-      nudgeMessage: `[AUTONOMOUS_DELIVERY_GUARD reason=in_flight_siblings active=${inFlight}] 当前会话仍有 ${inFlight} 个后台 Worker 正在运行，禁止在兄弟任务收齐前弹出 {"action":"ask"} 打断用户！请用 {"action":"reply","content":"..."} 简明同步当前已完成的门禁/进展，说明正在等待其余 ${inFlight} 个在飞任务完成后自动唤醒收口（或继续派发互不阻塞的独立步骤）。`
+      nudgeMessage: `[AUTONOMOUS_DELIVERY_GUARD reason=in_flight_siblings active=${inFlight}] 当前会话仍有 ${inFlight} 个后台 Worker 正在运行。Batch-Before-Ask 硬门禁：禁止在兄弟取证/任务收齐前弹出 {"action":"ask"} 打断用户！请先把无副作用的可自查项派完、等待其余 ${inFlight} 个在飞任务落地后再统一汇总（若确有不可逆决策，届时再合并成一张带推荐默认值的拍板卡一次询问）。`
     }
+  }
+
+  if (CRITICAL_HUMAN_ASK_RE.test(combined)) {
+    return { intercept: false, reason: 'critical_human_blocker', nudgeMessage: '' }
   }
 
   if (ROUTINE_DELIVERY_WORKFLOW_ASK_RE.test(combined)) {
     return {
       intercept: true,
       reason: 'routine_delivery_workflow',
-      nudgeMessage: '[AUTONOMOUS_DELIVERY_GUARD reason=routine_delivery_workflow] 当前已开启全自动交付（autonomousDelivery=true），禁止就常规分支推送 / 开 PR / 会审合入流程弹 {"action":"ask"} 让用户选方案！请直接按全自动闭环执行：确认所有跨厂复核已通过（P0=0, P1=0）且验证通过后，优先推分支开 PR 并走多方会审 + CI + `sa-pr-merge` 自动合并（或按当前任务既定范围收口），最后用 {"action":"reply","content":"..."} 一次性汇报最终结果。仅在涉及强推/改写公开历史/删库/缺少凭据权限时才允许 ask。'
+      nudgeMessage: '[AUTONOMOUS_DELIVERY_GUARD reason=routine_delivery_workflow] 当前已开启全自动交付（autonomousDelivery=true）。Batch-Before-Ask 硬门禁：禁止就常规低风险/可逆工程决定（补 P2、改报告措辞、新建隔离测试 venv、分支推送 / 开 PR / 会审合入）弹 {"action":"ask"} 或停下来等用户点头！请直接自主闭环执行并验证（绿灯 PR 直接走 `sa-pr-merge` 自动合入）；仅在涉及生产软链切换、接受数据丢失、强推/改写公开历史、删库或缺少凭据权限时，才先把所有待确认项一次性汇总成一张拍板卡（附推荐默认值）。'
     }
   }
 

@@ -537,9 +537,13 @@ export async function runOrcaNativeHarnessWorker({
   const rawPrompt = String(prompt || '').trim()
   // Append read-only guard after the task prompt so Orca's native sidebar auto-titler
   // derives a clean human title from the task instead of `[只读规划模式...]`.
+  const readOnlySubagentHint =
+    elig.orcaAgent === 'antigravity'
+      ? '如派生子代理请仅使用只读类型（`TypeName: "research"`）'
+      : '如派生子代理请仅使用只读角色（如 scout / reviewer / planner）'
   const effectivePrompt =
     cleanMode === 'plan' && !rawPrompt.includes('只读规划模式')
-      ? `${rawPrompt}\n\n[只读规划模式，严禁修改任何仓库文件；如派生子代理请仅使用只读角色（如 scout / reviewer / planner）]`
+      ? `${rawPrompt}\n\n[只读规划模式，严禁修改任何仓库文件；${readOnlySubagentHint}]`
       : rawPrompt
 
   const sendRes = await runOrcaCliJson(['agent', 'send', session.sessionId, effectivePrompt], {

@@ -60,17 +60,17 @@ export function RailLiveLogsTab({ selKey, detail, fullRawText, isSelectedRunning
   const hitCount = qf ? (shownRawText ? shownRawText.split('\n').length : 0) : allRawLines.length
 
   return (
-    <div className="fd-raw-log">
-      {isSelectedRunning && (
-        <div className="fd-live-log-strip">
-          <div className="fd-live-log-status">
-            <span className="fd-live-dot tone-ok is-pulse" />
-            <span className="fd-live-log-badge">实时运行中 · LIVE</span>
-            <span className="fd-subtle-meta mono tnum">{allRawLines.length} 行</span>
-          </div>
+    <div className="fd-raw-log fd-cli-console">
+      <div className="fd-cli-header">
+        <div className="fd-live-log-status">
+          <span className={`fd-live-dot ${isSelectedRunning ? 'tone-ok is-pulse' : 'tone-neutral'}`} />
+          <span className="fd-cli-badge">{isSelectedRunning ? 'CLI · LIVE' : 'CLI · LOG'}</span>
+          <span className="fd-cli-lines mono tnum">{allRawLines.length} 行</span>
+        </div>
+        {isSelectedRunning && (
           <button
             type="button"
-            className={`fd-btn-ghost fd-btn-xs${autoFollow ? ' is-active' : ''}`}
+            className={`fd-cli-follow-btn${autoFollow ? ' is-active' : ''}`}
             onClick={() => {
               const next = !autoFollow
               setAutoFollow(next)
@@ -78,36 +78,36 @@ export function RailLiveLogsTab({ selKey, detail, fullRawText, isSelectedRunning
             }}
             title={autoFollow ? '已开启自动滚底（向上滚动会自动暂停）' : '点击开启自动滚底'}
           >
-            <span>自动滚底</span>
+            <span>跟随</span>
           </button>
-        </div>
-      )}
+        )}
+      </div>
       {detail?.failoverNote && <div className="fd-memfw-rh-note">换厂容灾：{detail.failoverNote}</div>}
-      {detail?.outputFilePath && <div className="fd-log-meta mono">自动落盘：{detail.outputFilePath}</div>}
-      {detail?.logPath && <div className="fd-log-meta mono">日志文件：{detail.logPath}</div>}
+      {detail?.outputFilePath && <div className="fd-log-meta mono">产物：{detail.outputFilePath}</div>}
+      {detail?.logPath && <div className="fd-log-meta mono">日志：{detail.logPath}</div>}
       {detail?.isLiveLog && detail?.metaLogPath && !detail?.logPath && (
         <div className="fd-log-meta mono">实时日志：{detail.metaLogPath}</div>
       )}
       {detail?.command && <pre className="fd-cmd-pre mono">$ {detail.command}</pre>}
       {allRawLines.length > 18 && (
-        <div className="fd-task-search-input-wrap">
-          <Search size={11} className="fd-muted-icon" />
+        <div className="fd-cli-filter-wrap">
+          <Search size={11} className="fd-cli-muted" />
           <input
             type="text"
-            className="fd-task-search-input"
-            placeholder={`筛选本步日志行（共 ${allRawLines.length} 行）…`}
+            className="fd-cli-filter-input"
+            placeholder={`筛选 CLI 输出行（共 ${allRawLines.length} 行）…`}
             value={rawLineFilter}
             onChange={(e) => setRawLineFilter(e.target.value)}
           />
           {qf && (
-            <span className="fd-subtle-meta mono tnum">
+            <span className="fd-cli-lines mono tnum">
               {hitCount}/{allRawLines.length}
             </span>
           )}
           {rawLineFilter && (
             <button
               type="button"
-              className="fd-task-search-clear"
+              className="fd-cli-clear"
               onClick={() => setRawLineFilter('')}
               title="清空行筛选"
             >
@@ -117,13 +117,13 @@ export function RailLiveLogsTab({ selKey, detail, fullRawText, isSelectedRunning
         </div>
       )}
       <div className="fd-raw-log-viewport">
-        <pre ref={logPreRef} className="fd-out-pre mono" onScroll={handleLogScroll}>
+        <pre ref={logPreRef} className="fd-out-pre fd-cli-screen mono" onScroll={handleLogScroll}>
           {shownRawText ||
             (qf
-              ? `本步日志中无包含 “${rawLineFilter.trim()}” 的行`
+              ? `CLI 输出中无包含 “${rawLineFilter.trim()}” 的行`
               : isSelectedRunning
-                ? 'Worker 已启动，正在等待实时输出…'
-                : '暂无输出内容')}
+                ? 'CLI 已静默启动，正在等待输出流…'
+                : '暂无 CLI 输出内容')}
         </pre>
         {isSelectedRunning && !autoFollow && allRawLines.length > 0 && (
           <button

@@ -343,10 +343,62 @@ function registerSupervisorCoreHandlers(ctx) {
         return { ok: false, error: '无效的 Orca 终端 ID' }
       }
       try {
-        await execFileAsync('orca', ['terminal', 'switch', terminalId], { timeout: 6000 })
+        await execFileAsync('orca', ['terminal', 'switch', '--terminal', terminalId], { timeout: 6000 })
         return { ok: true, terminalId }
       } catch (err) {
         return { ok: false, error: `切换终端失败：${String(err?.message || err).slice(0, 160)}` }
+      }
+    })
+  )
+
+  trackDisposable(
+    orca.panels.handle('supervisor.openWorkerCli', async (input) => {
+      const worktreePath = String(input?.worktreePath || '').trim()
+      const logPath = String(input?.logPath || '').trim()
+      const title = String(input?.title || 'Worker CLI').trim().slice(0, 48)
+      const isRunning = Boolean(input?.running)
+      const shellQuote = (s) => `'${String(s || '').replace(/'/g, `'\\''`)}'`
+      const allowedRoot = path.join(os.homedir(), '.conductor')
+
+      let safeLogPath = ''
+      if (logPath) {
+        try {
+          const resolvedRoot = fs.realpathSync(allowedRoot)
+          const st = fs.lstatSync(logPath)
+          if (!st.isSymbolicLink() && st.isFile()) {
+            const realLog = fs.realpathSync(logPath)
+            if (realLog === resolvedRoot || realLog.startsWith(`${resolvedRoot}${path.sep}`)) {
+              safeLogPath = realLog
+            }
+          }
+        } catch {
+          safeLogPath = ''
+        }
+      }
+
+      const args = ['terminal', 'create', '--title', title, '--focus', '--keep-open', '--json']
+      if (worktreePath && fs.existsSync(worktreePath)) {
+        try {
+          if (fs.statSync(worktreePath).isDirectory()) {
+            args.push('--worktree', `path:${worktreePath}`)
+          }
+        } catch {
+          // omit worktree selector if stat fails
+        }
+      }
+      if (safeLogPath) {
+        const cmd = isRunning
+          ? `tail -n 200 -f ${shellQuote(safeLogPath)}`
+          : `less +G ${shellQuote(safeLogPath)}`
+        args.push('--command', cmd)
+      }
+      try {
+        const res = await execFileAsync('orca', args, { timeout: 10000 })
+        const parsed = res.stdout ? JSON.parse(String(res.stdout)) : null
+        const handle = parsed?.result?.terminal?.handle || parsed?.result?.handle || null
+        return { ok: true, terminalId: handle, logPath: safeLogPath || null }
+      } catch (err) {
+        return { ok: false, error: `打开 CLI 终端失败：${String(err?.message || err).slice(0, 180)}` }
       }
     })
   )

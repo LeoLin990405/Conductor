@@ -141,7 +141,10 @@ function parseArgs(argv) {
     context: null,
     subagents: 'auto',
     parallelCount: null,
-    backend: process.env.SA_EXECUTION_BACKEND || 'auto',
+    // Default to silent direct headless CLI so background workers never pop visible
+    // Orca Chat tabs or orange completion bells; opt in explicitly via `--backend orca`
+    // or `SA_EXECUTION_BACKEND=auto|orca`.
+    backend: process.env.SA_EXECUTION_BACKEND || 'direct',
     allowGlobalMcp: false,
     mcpConfigPath: null,
     mcpProfiles: [],

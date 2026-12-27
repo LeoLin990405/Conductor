@@ -76,7 +76,36 @@
   font-size: 11px;
 }
 .fd-seg-btn:hover { color: var(--ink-1); background: var(--bg-hover); }
-.fd-seg-btn:active { transform: scale(0.98); }
+.fd-seg-btn:active { transform: scale(0.97); }
+.fd-ticket-dispatch-bar {
+  display: flex; align-items: center; gap: 7px; padding: 8px;
+  border-radius: var(--radius-md); border: 1px solid var(--line-2);
+  background: var(--bg-surface); box-shadow: var(--shadow-sm); margin-bottom: 12px;
+}
+.fd-ticket-mode-select {
+  height: 30px; padding: 0 8px; border-radius: var(--radius-xs);
+  border: 1px solid var(--line-1); background: var(--bg-recessed);
+  color: var(--ink-1); font-size: 12px; font-weight: 500; flex-shrink: 0; outline: none;
+}
+.fd-ticket-dispatch-input {
+  flex: 1; min-width: 0; height: 30px; padding: 0 9px;
+  border-radius: var(--radius-xs); border: 1px solid var(--line-1);
+  background: var(--bg-canvas); color: var(--ink-1); font-size: 12.5px; outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.fd-ticket-dispatch-input:focus { border-color: var(--line-focus); background: var(--bg-surface); }
+.fd-ticket-dispatch-input::placeholder { color: var(--ink-3); }
+.fd-ticket-dispatch-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px;
+  border: 0; border-radius: var(--radius-xs); background: var(--accent-solid); color: var(--accent-on);
+  font-size: 12px; font-weight: 600; cursor: pointer; flex-shrink: 0;
+  transition: transform var(--dur-press) var(--ease-out), background-color 120ms ease, opacity 120ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .fd-ticket-dispatch-btn:hover:not(:disabled) { background: var(--accent-solid-hover); }
+}
+.fd-ticket-dispatch-btn:active:not(:disabled) { transform: scale(0.97); }
+.fd-ticket-dispatch-btn:disabled { opacity: 0.45; cursor: default; }
 .fd-seg-btn.is-active {
   background: var(--bg-recessed);
   color: var(--ink-1);

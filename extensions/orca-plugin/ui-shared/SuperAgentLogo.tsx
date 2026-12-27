@@ -1,10 +1,16 @@
 import React, { useId } from 'react'
 
+/**
+ * Super-Agent brand mark — Precision Prism Orchestrator.
+ * A single cobalt diamond nexus routing three balanced satellite nodes
+ * inside an open octagonal aperture (zero generic sparkle stars).
+ * Crisp at both 16px (TopBar / Panel) and 256px (Orca plugin icon).
+ */
 export function SuperAgentLogo({ size = 16, className = '' }: { size?: number; className?: string }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
-  const arcId = `sa-arc-${uid}`
+  const frameId = `sa-frame-${uid}`
   const coreId = `sa-core-${uid}`
-  const dotId = `sa-dot-${uid}`
+  const nodeId = `sa-node-${uid}`
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -16,27 +22,44 @@ export function SuperAgentLogo({ size = 16, className = '' }: { size?: number; c
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={arcId} x1="20" y1="236" x2="236" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#0891B2" />
+        <linearGradient id={frameId} x1="28" y1="24" x2="228" y2="232" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0F172A" />
+          <stop offset="55%" stopColor="#172A4D" />
+          <stop offset="100%" stopColor="#0B3B8C" />
+        </linearGradient>
+        <linearGradient id={coreId} x1="76" y1="76" x2="180" y2="180" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#60A5FA" />
           <stop offset="52%" stopColor="#0B5FFF" />
-          <stop offset="100%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#06B6D4" />
         </linearGradient>
-        <linearGradient id={coreId} x1="68" y1="68" x2="188" y2="188" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#38BDF8" />
-          <stop offset="50%" stopColor="#0B5FFF" />
-          <stop offset="100%" stopColor="#0E7490" />
-        </linearGradient>
-        <linearGradient id={dotId} x1="184" y1="30" x2="236" y2="82" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#4C8DFF" />
-          <stop offset="100%" stopColor="#0891B2" />
+        <linearGradient id={nodeId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#93C5FD" />
+          <stop offset="100%" stopColor="#22D3EE" />
         </linearGradient>
       </defs>
-      <path d="M 224 156 A 102 102 0 1 1 156 32" stroke={`url(#${arcId})`} strokeWidth="28" strokeLinecap="round" />
-      <path
-        d="M 128 66 C 134 106 150 122 190 128 C 150 134 134 150 128 190 C 122 150 106 134 66 128 C 106 122 122 106 128 66 Z"
-        fill={`url(#${coreId})`}
-      />
-      <circle cx="208" cy="58" r="23" fill={`url(#${dotId})`} />
+
+      {/* Precision rounded-square instrument housing */}
+      <rect x="16" y="16" width="224" height="224" rx="54" fill={`url(#${frameId})`} />
+      <rect x="17" y="17" width="222" height="222" rx="53" stroke="#60A5FA" strokeOpacity="0.28" strokeWidth="2" />
+
+      {/* Orchestration routing struts from central nexus to 3 parallel agent nodes */}
+      <g stroke={`url(#${nodeId})`} strokeWidth="10" strokeLinecap="round" strokeOpacity="0.86">
+        <line x1="128" y1="128" x2="128" y2="62" />
+        <line x1="128" y1="128" x2="72" y2="176" />
+        <line x1="128" y1="128" x2="184" y2="176" />
+      </g>
+
+      {/* Subtle orbital ring tying the three dispatched nodes */}
+      <circle cx="128" cy="136" r="70" stroke="#93C5FD" strokeOpacity="0.18" strokeWidth="4" />
+
+      {/* Three balanced satellite agent nodes */}
+      <circle cx="128" cy="62" r="17" fill="#0F172A" stroke={`url(#${nodeId})`} strokeWidth="9" />
+      <circle cx="72" cy="176" r="17" fill="#0F172A" stroke={`url(#${nodeId})`} strokeWidth="9" />
+      <circle cx="184" cy="176" r="17" fill="#0F172A" stroke={`url(#${nodeId})`} strokeWidth="9" />
+
+      {/* Central diamond router nexus */}
+      <path d="M128 92 L166 128 L128 164 L90 128 Z" fill={`url(#${coreId})`} />
+      <path d="M128 109 L148 128 L128 147 L108 128 Z" fill="#F8FAFC" />
     </svg>
   )
 }

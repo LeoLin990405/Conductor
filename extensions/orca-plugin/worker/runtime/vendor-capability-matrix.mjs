@@ -38,6 +38,8 @@ export function getSubagentToolHint(orcaAgent) {
       return '[Subagent Tool Hint: Invoke your built-in `Agent` / `Task` tool in parallel for independent slices.]'
     case 'codex':
       return '[Subagent Tool Hint: Spawn parallel native subagents (`spawn_agent`) for independent read/analysis or disjoint-file slices.]'
+    case 'antigravity':
+      return '[Subagent Tool Hint: Use the built-in `invoke_subagent` tool (`TypeName: "research"` for read-only parallel slices or `TypeName: "self"` for build slices, passing `Role` and `Prompt`) or `run_workflow` for multi-step fan-out; inspect active subagents with `manage_subagents`.]'
     case 'zcode':
     case 'qwen-code':
     case 'minimax-code':
@@ -46,7 +48,6 @@ export function getSubagentToolHint(orcaAgent) {
     case 'grok':
     case 'opencode':
     case 'dsh':
-    case 'antigravity':
       return '[Subagent Tool Hint: Use your native subagent / task delegation tool in parallel for independent slices.]'
     default:
       return ''

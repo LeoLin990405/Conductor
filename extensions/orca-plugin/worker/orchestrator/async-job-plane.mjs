@@ -146,23 +146,42 @@ export function createAsyncJobPlane({
 
       const backlog = loadMetaBacklog(scratchDir)
       if (backlog && backlog.status === 'active') {
-        const comp = {
-          chunkId: job?.act?._chunkId || undefined, jobId: job.id,
-          status: isStallWakeup ? 'stalled' : job.status || (res?.ok ? 'done' : 'failed'),
-          ...(tailVerdict ? { verdict: tailVerdict } : {}),
-          ...(p.outputFilePath ? { outputFile: p.outputFilePath } : {}),
-          ...(p.error ? { error: p.error } : {})
+        const compChunkId = job?.act?._chunkId || undefined
+        const chunkKnown = Boolean(compChunkId && (backlog.chunks || []).some((c) => c?.id === compChunkId))
+        const alreadyExhausted =
+          Number(backlog.iteration || 0) >= Math.max(1, Number(backlog.maxIterations || 24)) ||
+          (Number(backlog.maxWallClockMs || 0) > 0 && now - Number(backlog.createdAt || now) >= Number(backlog.maxWallClockMs))
+        if (alreadyExhausted && !chunkKnown) {
+          backlog.status = 'failed'
+          saveMetaBacklog(scratchDir, backlog, { nowMs: now, force: true })
+          th.metaBacklog = backlog
+          recordThreadEvent(th.id, {
+            turnId: job.turnId || null, worktreePath: worktreeInfo?.path || th.worktreePath || null, worktreeName: worktreeInfo?.displayName || th.worktreeName || '',
+            type: 'sqcq.backlog_retired',
+            payload: { goalId: backlog.goalId || '', reason: 'exhausted_unrelated_job', jobId: job.id }
+          })
+        } else {
+          const comp = {
+            chunkId: compChunkId, jobId: job.id,
+            status: isStallWakeup ? 'stalled' : job.status || (res?.ok ? 'done' : 'failed'),
+            ...(tailVerdict ? { verdict: tailVerdict } : {}),
+            ...(p.outputFilePath ? { outputFile: p.outputFilePath } : {}),
+            ...(p.error ? { error: p.error } : {})
+          }
+          const cq = harvestCompletionBatch({ backlog, completions: [comp], nowMs: now })
+          if (cq.action === 'halt_circuit_breaker' && (cq.reason === 'max_iterations_reached' || cq.reason === 'max_wall_clock_reached')) {
+            backlog.status = 'failed'
+          }
+          saveMetaBacklog(scratchDir, backlog, { nowMs: now })
+          th.metaBacklog = backlog
+          recordThreadEvent(th.id, {
+            turnId: job.turnId || null, worktreePath: worktreeInfo?.path || th.worktreePath || null, worktreeName: worktreeInfo?.displayName || th.worktreeName || '',
+            type: 'sqcq.harvested',
+            payload: { jobId: job.id, action: cq.action, reason: cq.reason, readyCount: cq.nextReadyChunks?.length || 0, summary: cq.summary }
+          })
+          writeCraqManifestFile(craqStore, scratchDir, { backlogL0: formatMetaBacklogL0Summary(backlog), role: 'implement', nowMs: now })
+          notes.push(`[3FS CQ HARVEST] ${cq.summary}`)
         }
-        const cq = harvestCompletionBatch({ backlog, completions: [comp], nowMs: now })
-        saveMetaBacklog(scratchDir, backlog, { nowMs: now })
-        th.metaBacklog = backlog
-        recordThreadEvent(th.id, {
-          turnId: job.turnId || null, worktreePath: worktreeInfo?.path || th.worktreePath || null, worktreeName: worktreeInfo?.displayName || th.worktreeName || '',
-          type: 'sqcq.harvested',
-          payload: { jobId: job.id, action: cq.action, reason: cq.reason, readyCount: cq.nextReadyChunks?.length || 0, summary: cq.summary }
-        })
-        writeCraqManifestFile(craqStore, scratchDir, { backlogL0: formatMetaBacklogL0Summary(backlog), role: 'implement', nowMs: now })
-        notes.push(`[3FS CQ HARVEST] ${cq.summary}`)
       } else if (craqMutated) {
         writeCraqManifestFile(craqStore, scratchDir, { role: 'implement', nowMs: now })
       }

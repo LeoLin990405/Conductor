@@ -1,19 +1,22 @@
 <div align="center">
 
+<img src="extensions/orca-plugin/images/super-agent-icon.png" width="72" height="72" alt="Conductor Super-Agent logo">
+
 # Conductor
 
 **Event-driven, verification-engineered multi-agent orchestrator suite for [Orca Desktop](https://github.com/stablyai/orca)**
 
-Coordinate parallel coding agents across isolated git worktrees, route tasks with evidence-calibrated model selection, and enforce independent 4-layer verification — with zero runtime npm dependencies.
+Coordinate parallel coding agents silently across isolated git worktrees, inspect live CLI consoles inside one focused workbench, route tasks with calibrated local semantic decisions, and enforce independent 4-layer verification — with zero runtime npm dependencies.
 
 **English** · [**简体中文**](README.zh-CN.md)
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v16.0.0"><img src="https://img.shields.io/badge/release-v16.0.0-0B5FFF?style=flat-square" alt="Release v16.0.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v17.0.0"><img src="https://img.shields.io/badge/release-v17.0.0-0B5FFF?style=flat-square" alt="Release v17.0.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#included-plugins"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 Orca Plugins"></a>
   <a href="#3-verification-engineering-and-anti-entropy"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 4 layers"></a>
+  <a href="#repository-layout--development"><img src="https://img.shields.io/badge/tests-745_passing-0E8A57?style=flat-square" alt="745 tests passing"></a>
 </p>
 
 <p>
@@ -293,7 +296,16 @@ npm run validate:all                       # Validate all 3 Orca plugin manifest
 
 ---
 
+## What's New in v16.1–v17.0
+
+- **Single-Pane Silent CLI Default (`v17.0.0`)**: `sa-worker` defaults to `--backend direct` so background workers never pop visible Orca Chat tabs or spam orange completion bells (`--backend orca` remains explicit opt-in). Clicking any task card opens an embedded obsidian **Live CLI Console** (`#0D1117`, line filter, `跟随` auto-follow) with an on-demand **终端** launcher (`supervisor.openWorkerCli`, path-contained to `~/.conductor/` and symlink-safe) plus fixed `orca terminal switch --terminal <handle>`.
+- **Ticket Quick-Dispatch & Prism Brand Mark (`v17.0.0`)**: Upgraded `工单` (`ExecutionView`) with a top quick-dispatch bar (auto / build / plan / review + Enter to launch straight into the task CLI drawer), live filter counts, and inline acknowledge controls. Redesigned `SuperAgentLogo` and `super-agent-icon.png` (256×256) as a Signal Cobalt **Precision Prism Orchestrator**.
+- **Batch-Before-Ask & Exhausted Backlog Recovery (`v16.4.0`)**: Split immediate hard blockers from cutover/data-loss checks so scope questions wait for in-flight probe jobs and low-risk reversible steps settle autonomously; automatically retires exhausted legacy `metaBacklog` entries and caps `iteration` at `maxIterations`; aligns `antigravity` subagent hints to native `invoke_subagent` / `run_workflow` / `manage_subagents`.
+- **Semantic Decision Migration & Auto-Mount Skills (`v16.1–v16.3`)**: Zero-config skill auto-mount via atomic `0600` `_active_skills.md` (`SA_ACTIVE_SKILLS_FILE`), 8 natural-language classifiers migrated to local `SenseNova-Decision-4B` (`18/18` live accuracy), adaptive idle/liveness watchdog without hard per-role wall-clock ceilings, cross-root skill symlink validation, and tightened domain scoping.
+
+---
+
 ## Changelog & License
 
-- **Changelog**: Full version-by-version release history (`v6.0.0` → `v13.5.1`) is maintained in [CHANGELOG.md](CHANGELOG.md).
+- **Changelog**: Full version-by-version release history (`v6.0.0` → `v17.0.0`) is maintained in [CHANGELOG.md](CHANGELOG.md).
 - **License**: [MIT License](LICENSE) · Third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

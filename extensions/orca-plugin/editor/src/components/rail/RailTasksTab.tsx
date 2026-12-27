@@ -451,11 +451,29 @@ export function RailTasksTab({
                   onClick={() => onInspectorTabChange('raw')}
                 >
                   <Terminal size={11} />
-                  <span>日志</span>
+                  <span>CLI</span>
                 </button>
               </div>
 
               <div className="fd-row-gap">
+                <button
+                  type="button"
+                  className="fd-btn-ghost fd-btn-xs"
+                  title={isSelectedRunning ? '在 Orca 独立终端中实时 tail 查看 CLI 输出' : '在 Orca 独立终端中打开该任务日志'}
+                  onClick={async () => {
+                    const logPath = detail?.logPath || detail?.metaLogPath || null
+                    const res = await supervisorApi.openWorkerCli({
+                      worktreePath: snap.activeThread?.worktreePath || null,
+                      logPath,
+                      title: selectedJob.title || selectedJob.agentLabel || 'Worker CLI',
+                      running: isSelectedRunning
+                    })
+                    onToast(res?.ok ? '已在 Orca 终端打开 CLI' : res?.error || '打开 CLI 终端失败')
+                  }}
+                >
+                  <Terminal size={10} />
+                  <span>终端</span>
+                </button>
                 {selectedOrcaSessionId && (
                   <button
                     type="button"

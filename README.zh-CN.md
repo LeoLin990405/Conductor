@@ -1,19 +1,22 @@
 <div align="center">
 
+<img src="extensions/orca-plugin/images/super-agent-icon.png" width="72" height="72" alt="Conductor Super-Agent 图标">
+
 # Conductor
 
 **面向 [Orca Desktop](https://github.com/stablyai/orca) 的事件驱动、验证工程化多 Agent 编排插件套件**
 
-在隔离的 Git Worktree 中并行调度多厂商编程 Agent，以证据校准的统一决策平面自动路由模型，并执行独立四层验证工程——零运行时 npm 依赖。
+在隔离的 Git Worktree 中静默并行调度多厂商编程 Agent，在单一工作台内直接点进黑底实时 CLI 控制台，以本地语义决策模型校准路由并执行独立四层验证工程——零运行时 npm 依赖。
 
 [**English**](README.md) · **简体中文**
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v16.0.0"><img src="https://img.shields.io/badge/release-v16.0.0-0B5FFF?style=flat-square" alt="Release v16.0.0"></a>
+  <a href="https://github.com/LeoLin990405/Conductor/releases/tag/v17.0.0"><img src="https://img.shields.io/badge/release-v17.0.0-0B5FFF?style=flat-square" alt="Release v17.0.0"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-20%2B_(zero_runtime_deps)-10B981?style=flat-square" alt="Node 20+"></a>
   <a href="#包含的插件"><img src="https://img.shields.io/badge/orca_plugins-3-8B5CF6?style=flat-square" alt="3 个 Orca 插件"></a>
   <a href="#3-独立验证工程与反熵治理"><img src="https://img.shields.io/badge/sa--verify-4_layers_(L1--L4)-0EA5E9?style=flat-square" alt="sa-verify 四层验证"></a>
+  <a href="#仓库目录与开发"><img src="https://img.shields.io/badge/tests-745_passing-0E8A57?style=flat-square" alt="745 项测试全绿"></a>
 </p>
 
 <p>
@@ -293,7 +296,16 @@ npm run validate:all                        # 校验全部 3 个 Orca 插件清�
 
 ---
 
+## v16.1–v17.0 核心更新
+
+- **单窗口静默直连 CLI 默认通道（`v17.0.0`）**：`sa-worker` 默认 `--backend direct`，后台任务不再弹出 Orca 原生 Chat 标签或橙色 `🔔` 提醒（如需原生 Chat 可显式传 `--backend orca`）；点击任务卡直接打开内嵌黑底 **实时 CLI 控制台**（`#0D1117`、行筛选、`跟随` 自动滚底），并提供按需 **`终端`** 按钮（`supervisor.openWorkerCli`，严格限制 `~/.conductor/` 并拒绝符号链接），同时修复 `orca terminal switch --terminal <handle>` 参数 bug。
+- **工单快捷派发台与全新棱镜 Logo（`v17.0.0`）**：`工单` 页新增顶部快捷派发条（自动/实现/规划/审查 + 回车新建并直达任务 CLI）、筛选实时计数与一键「已知悉」；重绘 `SuperAgentLogo` 与 `super-agent-icon.png`（256×256）为 Signal Cobalt **精密棱镜调度枢纽**。
+- **Batch-Before-Ask 与过期目标自动退休（`v16.4.0`）**：拆分“在飞期间即放行硬阻塞”与“任务收齐后再问的生产/数据丢失决策”，低风险可逆工程决定自主闭环；自动退休耗尽的旧 `metaBacklog` 并将 `iteration` 封顶 `maxIterations`，彻底消除永久 `halt_circuit_breaker`；将 `antigravity` 子代理提示对齐至原生 `invoke_subagent` / `run_workflow` / `manage_subagents`。
+- **本地决策模型语义迁移与技能自动挂载（`v16.1–v16.3`）**：通过原子 `0600` `_active_skills.md`（`SA_ACTIVE_SKILLS_FILE`）实现无感按角色挂载；8 项自然语言语义判定迁移至 `SenseNova-Decision-4B`（实测 `18/18`）；移除按角色硬超时上限仅保留活性/空闲看门狗；修复跨根 Skill 符号链接与 `DESTRUCTIVE_FS_CMD` 误报并收紧自动挂载域匹配。
+
+---
+
 ## 变更记录与许可证
 
-- **变更记录**：完整版本演进（`v6.0.0` → `v13.5.1`）请见 [CHANGELOG.md](CHANGELOG.md)。
+- **变更记录**：完整版本演进（`v6.0.0` → `v17.0.0`）请见 [CHANGELOG.md](CHANGELOG.md)。
 - **许可证**：[MIT License](LICENSE) · 第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -382,6 +382,22 @@ export function detectContinuousGoalRequest(text, thread = null, semanticGoalKin
 }
 
 /**
+ * Detect whether an active backlog has already hit a hard exhaustion ceiling
+ * (`maxIterations` or `maxWallClockMs`) and should be retired instead of staying
+ * permanently latched in `halt_circuit_breaker`.
+ */
+export function isMetaBacklogExhausted(backlog, nowMs = Date.now()) {
+  if (!backlog || typeof backlog !== 'object' || backlog.status !== 'active') return false
+  const iter = Number(backlog.iteration || 0)
+  const maxIter = Math.max(1, Number(backlog.maxIterations ?? DEFAULT_MAX_ITERATIONS))
+  if (iter >= maxIter) return true
+  const createdAt = Number(backlog.createdAt || nowMs)
+  const maxWall = Number(backlog.maxWallClockMs ?? DEFAULT_MAX_WALL_CLOCK_MS)
+  if (Number.isFinite(maxWall) && maxWall > 0 && nowMs - createdAt >= maxWall) return true
+  return false
+}
+
+/**
  * Detect multi-step / iterative / continuous engineering goals (even without `dispatch_planner`)
  * and initialize or update `<scratchDir>/meta-backlog.json`. Never hijacks trivial/read-only queries.
  */
@@ -399,16 +415,29 @@ export function autoSeedGoalBacklog({
   semanticGoalKind = null
 } = {}) {
   const existing = scratchDir ? loadMetaBacklog(scratchDir) : (thread?.metaBacklog || null)
+  const cls = classifyMultiStepGoalText(userText, thread, semanticGoalKind)
+
   if (existing && existing.status === 'active') {
-    const cleanHead = String(mainHead || '').trim()
-    const updated = Boolean(cleanHead && cleanHead !== existing.mainHead)
-    if (updated) existing.mainHead = cleanHead
-    const saved = updated && scratchDir ? saveMetaBacklog(scratchDir, existing, { nowMs }) : existing
-    if (thread && typeof thread === 'object') thread.metaBacklog = saved
-    return { seeded: false, updated, backlog: saved, reason: 'existing_active_backlog' }
+    const exhausted = isMetaBacklogExhausted(existing, nowMs)
+    if (!exhausted) {
+      const cleanHead = String(mainHead || '').trim()
+      const updated = Boolean(cleanHead && cleanHead !== existing.mainHead)
+      if (updated) existing.mainHead = cleanHead
+      const saved = updated && scratchDir ? saveMetaBacklog(scratchDir, existing, { nowMs }) : existing
+      if (thread && typeof thread === 'object') thread.metaBacklog = saved
+      return { seeded: false, updated, backlog: saved, reason: 'existing_active_backlog' }
+    }
+    // Exhausted legacy backlog: retire it cleanly so it stops permanently latching
+    // `halt_circuit_breaker` on unrelated follow-up turns or blocking new multi-step goals.
+    const term = evaluateGoalTerminationContract({ backlog: existing, nowMs })
+    existing.status = term.remainingCount === 0 ? 'completed' : 'failed'
+    const retired = scratchDir ? saveMetaBacklog(scratchDir, existing, { nowMs, force: true }) : existing
+    if (thread && typeof thread === 'object') thread.metaBacklog = retired
+    if (!cls.isGoal) {
+      return { seeded: false, updated: true, retired: true, backlog: retired, reason: 'retired_exhausted_backlog' }
+    }
   }
 
-  const cls = classifyMultiStepGoalText(userText, thread, semanticGoalKind)
   if (!cls.isGoal) return { seeded: false, updated: false, backlog: existing || null, reason: cls.reason }
 
   const cleanText = String(userText || '').trim()

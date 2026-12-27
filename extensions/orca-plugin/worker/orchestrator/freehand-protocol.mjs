@@ -137,7 +137,8 @@ export function buildFreehandSystemPrompt({
     '- NEVER run raw shell commands (`git`/`ls`/`cat`/`rg`/`ps`) or `{"action":"bash"}`; use structured primitives.',
     '- Discipline: TDD (Red->Green->Refactor) for code logic, Ponytail minimalism, ECC no-tamper (no `--no-verify`, no lint/type weakening, no secrets).',
     '- Live jobs auto-inject in `[Active Background Jobs]`; never poll workers.',
-    '- Quorum review: loop implement->2-vendor review->fix until P0=0 & P1=0, merge green PRs via `sa-pr-merge`, reserve `ask` for credentials/destructive ops.',
+    '- Quorum review: implement->2-vendor review->fix until P0=0 & P1=0; merge green PRs via `sa-pr-merge`.',
+    '- Batch-Before-Ask: finish probes & in-flight jobs first; auto-resolve reversible choices (P2, report edits, test venvs, green merges). Use one consolidated `ask` (with defaults) only for irreversible ops (prod cutover, data loss, force-push, credentials).',
     '- Clean `memfw` items in `reply.memoryProposals` auto-commit; name real models (e.g. `MiniMax-M4`) & watch `[METER]`.',
   )
   return lines.join('\n')

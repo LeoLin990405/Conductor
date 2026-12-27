@@ -11,6 +11,7 @@ import { ExecutionView, OverviewView } from './components/Views'
 import { useDispatchActions } from './hooks/useDispatchActions'
 import { useSupervisorSession } from './hooks/useSupervisorSession'
 import { useWorkbenchShortcuts } from './hooks/useWorkbenchShortcuts'
+import { supervisorApi } from './lib/supervisorApi'
 import { SupervisorSnapshot, ThreadJob } from './lib/types'
 
 export default function App() {
@@ -281,6 +282,22 @@ export default function App() {
                 currentWorkspacePath={currentWorkspacePath}
                 initialFilter={execFilter}
                 onSelectThread={handleSelectThread}
+                onAcknowledgeThread={actions.handleAcknowledgeThread}
+                onQuickDispatch={async (text) => {
+                  const created = await supervisorApi.send({
+                    threadId: null,
+                    newThread: true,
+                    text,
+                    worktreeSelector: session.worktree,
+                    brainId: session.brainId,
+                    targetHost: session.targetHost
+                  })
+                  if (created?.threadId) session.setActiveThreadId(created.threadId)
+                  if (created?.snapshot) session.applyIncomingSnapshot(created.snapshot)
+                  setView('chat')
+                  setShowRail(true)
+                  setRailTab('tasks')
+                }}
               />
             ) : (
               <>

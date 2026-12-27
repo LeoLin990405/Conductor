@@ -352,9 +352,18 @@ test('v13.7: runHeadlessWorker routes native harness, transparently falls back t
     fs.writeFileSync(policyFile, JSON.stringify({ disabledVendors: [], quotaHardStopPct: 95 }), 'utf8')
     const baseEnv = { ...process.env, SA_ROSTER_JSON: rosterFile, SA_ROUTING_POLICY: policyFile }
 
-    const stepDry = await execFileAsync(
+    const stepDryDefault = await execFileAsync(
       process.execPath,
       [SA_WORKER_BIN, '--dry-run', '--agent', 'step-5', '--role', 'research', '--effort', 'high', '--cwd', tmpDir, 'scan'],
+      { env: baseEnv, cwd: tmpDir }
+    )
+    const stepDefaultJson = JSON.parse(stepDryDefault.stdout)
+    assert.equal(stepDefaultJson.orcaNativeHarness, false, 'default backend must be silent direct-cli to avoid Orca popup tabs')
+    assert.equal(stepDefaultJson.orcaNativeTransport, 'direct-cli')
+
+    const stepDry = await execFileAsync(
+      process.execPath,
+      [SA_WORKER_BIN, '--dry-run', '--backend', 'orca', '--agent', 'step-5', '--role', 'research', '--effort', 'high', '--cwd', tmpDir, 'scan'],
       { env: baseEnv, cwd: tmpDir }
     )
     const stepJson = JSON.parse(stepDry.stdout)
@@ -363,7 +372,7 @@ test('v13.7: runHeadlessWorker routes native harness, transparently falls back t
 
     const glmDry = await execFileAsync(
       process.execPath,
-      [SA_WORKER_BIN, '--dry-run', '--agent', 'glm-53', '--role', 'research', '--effort', 'high', '--cwd', tmpDir, 'scan'],
+      [SA_WORKER_BIN, '--dry-run', '--backend', 'orca', '--agent', 'glm-53', '--role', 'research', '--effort', 'high', '--cwd', tmpDir, 'scan'],
       { env: baseEnv, cwd: tmpDir }
     )
     const glmJson = JSON.parse(glmDry.stdout)

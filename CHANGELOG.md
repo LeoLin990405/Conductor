@@ -2,6 +2,23 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [17.0.0] — 2026-12-26
+
+### Added & Changed (Silent Single-Pane CLI Console, Ticket Quick-Dispatch & Prism Logo)
+- **Silent Direct-CLI Default (`bin/sa-worker`, `tests/v137-orca-native-harness.test.mjs`)**: Switched default `--backend` from `auto` to `direct` so background workers run silently without popping visible Orca Chat tabs or spamming orange completion bells. Explicit `--backend orca` / `SA_EXECUTION_BACKEND=auto|orca` remains available as opt-in.
+- **On-Demand Terminal Launcher & `terminal switch` Fix (`worker/orchestrator/rpc-registry.mjs`, `editor/src/lib/supervisorApi.ts`)**: Fixed `supervisor.focusOrcaTerminal` to pass `--terminal <handle>` (matching Orca CLI contract) and added `supervisor.openWorkerCli`, which opens an Orca terminal running `tail -n 200 -f` (live) or `less +G` (settled) strictly contained within `~/.conductor/` (symlink-safe, single-quoted).
+- **Obsidian Live CLI Console (`RailTasksTab.tsx`, `RailLiveLogsTab.tsx`, `DelegationList.tsx`, `rail.css`)**: Upgraded the right-rail log pane to a dark `#0D1117` `CLI` console with `CLI · LIVE` / `CLI · LOG` indicator, line counter, `跟随` auto-follow toggle, line filter, and one-click `终端` launcher button.
+- **Ticket Quick-Dispatch Desk (`Views.tsx`, `App.tsx`, `layout.css`)**: Upgraded `工单` (`ExecutionView`) with a top quick-dispatch bar (`自动调度 / 直接实现 / 只读规划 / 跨厂审查` + Enter to create a new thread and jump straight into the task CLI drawer), live filter counts (`全部 / 需介入 / 执行中 / 空闲`), and inline `已知悉` acknowledge buttons.
+- **Redesigned Super-Agent Brand Mark (`ui-shared/SuperAgentLogo.tsx`, `images/super-agent-icon.png`)**: Replaced the generic spark-arc mark with the Signal Cobalt **Precision Prism Orchestrator** (dark navy squircle chassis, central diamond router nexus, and 3 satellite agent nodes), rendered cleanly at 256×256 8-bit RGBA PNG.
+
+## [16.4.0] — 2026-12-26
+
+### Fixed (Batch-Before-Ask, Exhausted Backlog Recovery & AGY Subagent Alignment)
+- **Batch-Before-Ask Autonomous Gate (`worker/orchestrator/peer-review-loop.mjs`, `worker/orchestrator/freehand-protocol.mjs`)**: Split immediate hard blockers (`HARD_BLOCKER_EVEN_INFLIGHT_RE`) from post-drain cutover/data-loss checks (`CRITICAL_HUMAN_ASK_RE`) so bare `授权` or option text no longer bypasses `in_flight_siblings`; expanded `ROUTINE_DELIVERY_WORKFLOW_ASK_RE` to cover low-risk reversible engineering decisions (P2 fixes, report wording, isolated test venvs); tightened `buildFreehandSystemPrompt` to stay within the 260-word cap.
+- **Stale Exhausted `metaBacklog` Auto-Retirement (`worker/orchestrator/meta-backlog-store.mjs`, `worker/orchestrator/sq-cq-loop.mjs`, `worker/orchestrator/async-job-plane.mjs`)**: Added `isMetaBacklogExhausted()` to retire exhausted legacy backlogs cleanly on follow-up turns or unrelated job settlements (`sqcq.backlog_retired`), reset `iteration: 0` when seeding new multi-step goals, and capped `backlog.iteration` at `maxIterations` so it never drifts to `66/24`.
+- **Antigravity (`agy`) Native Subagent Tool Hints (`worker/runtime/vendor-capability-matrix.mjs`, `worker/runtime/orca-native-harness.mjs`)**: Verified live `agy` CLI tools (`invoke_subagent`, `define_subagent`, `manage_subagents`, `run_workflow`, `swarm`) and updated hints to name `invoke_subagent` with `TypeName: "research"` (plan) / `"self"` (build).
+- **Tests (`tests/v164-batch-ask-backlog-agy.test.mjs`)**: Added regression coverage for all three fixes (full suite **745/745 PASS**).
+
 ## [16.3.0] — 2026-12-26
 
 ### Fixed (Production Log & Trajectory Hardening)

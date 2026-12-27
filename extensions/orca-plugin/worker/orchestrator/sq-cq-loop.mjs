@@ -302,7 +302,10 @@ export function harvestCompletionBatch({
   }
 
   const expired = expireStaleLeases(backlog, nowMs)
-  backlog.iteration = (Number(backlog.iteration) || 0) + 1
+  const maxIter = Math.max(1, Number(backlog.maxIterations) || 24)
+  if ((Number(backlog.iteration) || 0) < maxIter) {
+    backlog.iteration = (Number(backlog.iteration) || 0) + 1
+  }
   backlog.updatedAt = nowMs
 
   const fingerprint = computeProgressFingerprint(backlog)
