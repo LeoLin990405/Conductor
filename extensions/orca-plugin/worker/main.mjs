@@ -39,6 +39,8 @@ import {
   syncSkillHubPacks,
   syncSuperStatusIntoState
 } from './orchestrator/index.mjs'
+import { startCodexBarStatusBar } from './orchestrator/codexbar-statusbar.mjs'
+import { registerToolkitUtilityCommands } from './orchestrator/toolkit-commands.mjs'
 
 export {
   computeStatusBarPayload,
@@ -493,6 +495,8 @@ export function createWorkerRuntime(orca, options = {}) {
       harnessProfileOpt
     })
     registerCommands()
+    registerToolkitUtilityCommands(orca, { trackDisposable })
+    startCodexBarStatusBar(orca, { trackDisposable, disablePoller: Boolean(options.disablePoller) })
     registerEvents()
     registerHooks()
 

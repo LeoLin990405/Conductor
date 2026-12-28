@@ -45,7 +45,68 @@
         "template": "templates/empty.superagent"
       }
     ],
+    "fonts": [
+      {
+        "family": "CodexBar Logos",
+        "faces": [
+          {
+            "path": "fonts/CodexBarLogos.woff2",
+            "weight": "100 900",
+            "style": "normal"
+          }
+        ]
+      }
+    ],
     "statusBarItems": [
+      {
+        "id": "cb-step",
+        "text": "\uE001 …",
+        "alignment": "left",
+        "tooltip": "StepFun 阶跃星辰 (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-kimi",
+        "text": "\uE002 …",
+        "alignment": "left",
+        "tooltip": "Kimi (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-cursor",
+        "text": "\uE003 …",
+        "alignment": "left",
+        "tooltip": "Cursor (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-manus",
+        "text": "\uE004 …",
+        "alignment": "left",
+        "tooltip": "Manus (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-mimo",
+        "text": "\uE005 …",
+        "alignment": "left",
+        "tooltip": "MiMo 小米 (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-doubao",
+        "text": "\uE006 …",
+        "alignment": "left",
+        "tooltip": "豆包 / 火山方舟 (CodexBar)",
+        "command": "codexbar.summary"
+      },
+      {
+        "id": "cb-qwen",
+        "text": "\uE007 …",
+        "alignment": "left",
+        "tooltip": "千问 Qwen / 阿里 Token Plan (CodexBar)",
+        "command": "codexbar.summary"
+      },
       {
         "id": "cond-status",
         "text": "Super-Agent",
@@ -75,6 +136,26 @@
       {
         "id": "conductor.brief.refresh",
         "title": "Super-Agent: 异步刷新当前项目简报",
+        "when": "global"
+      },
+      {
+        "id": "codexbar.refresh",
+        "title": "Super-Agent: 刷新 CodexBar 额度快照",
+        "when": "global"
+      },
+      {
+        "id": "codexbar.summary",
+        "title": "Super-Agent: 查看 CodexBar 额度摘要",
+        "when": "global"
+      },
+      {
+        "id": "conductor.cli.check",
+        "title": "Super-Agent: 检测本机 Agent CLI 版本",
+        "when": "global"
+      },
+      {
+        "id": "conductor.blurt.record",
+        "title": "Super-Agent: 打开 Blurt 录屏/语音捕获",
         "when": "global"
       }
     ],

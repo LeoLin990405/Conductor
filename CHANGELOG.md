@@ -2,6 +2,14 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [19.1.0] — 2026-12-28
+
+### Changed (Single-Plugin Consolidation)
+- **Absorbed CodexBar Status Bar (`worker/orchestrator/codexbar-statusbar.mjs`, `fonts/CodexBarLogos.woff2`, `scripts/codexbar_snapshot.py`)**: Embeds all 7 vendor brand quota logo items (`cb-step..cb-qwen`, paired with `cond-status` = 8 `statusBarItems`, Orca's per-plugin schema limit) and `codexbar.refresh` / `codexbar.summary` commands directly inside `local.conductor`, making the plugin self-contained inside Orca's content-hash install directory. The standalone `cb-refresh` status bar icon is retired in favor of the command palette action.
+- **Absorbed Utility Commands (`worker/orchestrator/toolkit-commands.mjs`)**: Consolidates `conductor.cli.check` and `conductor.blurt.record` (non-HomeLab OS utilities) into `local.conductor`.
+- **Manifest & Lifecycle (`orca-plugin.json`, `worker/main.mjs`)**: Registers the `CodexBar Logos` font face, 4 absorbed commands, and 7 brand status bar items (zero new host capabilities) behind `options.disablePoller`. Enables retiring `local.codexbar-status`, `local.agent-toolkit`, and `local.host-resource-board` in favor of a lean `local.conductor` + `local.codegraph` runtime.
+- **Tests (`tests/v191-single-plugin-consolidation.test.mjs`)**: Verifies manifest item cap, self-contained asset paths, status bar formatting, and absorbed command registrations.
+
 ## [19.0.1] — 2026-12-28
 
 ### Fixed
