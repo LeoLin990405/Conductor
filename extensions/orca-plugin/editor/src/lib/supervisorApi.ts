@@ -4,6 +4,7 @@ import {
   LogSearchMatch,
   MemoryLifecycleProcessResponse,
   MemoryLifecycleStatusResponse,
+  PluginKernelStatusSnapshot,
   PromptRefineResponse,
   PromptRefinementDraft,
   StepDetailData,
@@ -56,6 +57,7 @@ export const RPC_METHODS = {
   KNOWLEDGE_VECTOR_RUN: 'supervisor.knowledgeVectorRun',
   MEMORY_LIFECYCLE_STATUS: 'supervisor.memoryLifecycleStatus',
   MEMORY_LIFECYCLE_PROCESS: 'supervisor.memoryLifecycleProcess',
+  PLUGIN_STATUS: 'supervisor.pluginStatus',
   // supervisor.* — attention, HITL interrupts, advisor & dispatch approval
   ANSWER_ATTENTION: 'supervisor.answerAttention',
   DISMISS_ATTENTION: 'supervisor.dismissAttention',
@@ -409,6 +411,9 @@ export const supervisorApi = {
       { dryRun: true, ...params },
       20000
     ),
+
+  getPluginKernelStatus: () =>
+    callWorker<PluginKernelStatusSnapshot>(RPC_METHODS.PLUGIN_STATUS, {}, 10000),
 
   // --- attention & dispatch approval ---
   answerAttention: (params: {

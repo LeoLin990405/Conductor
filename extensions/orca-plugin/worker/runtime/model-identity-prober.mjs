@@ -177,23 +177,38 @@ function sessionCandidates(sessionId) {
 }
 
 function findSessionLog({ sessionId, cwd = '', dshHome = '' } = {}) {
-  const root = path.join(dshHome || process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'sessions')
   const ids = sessionCandidates(sessionId)
-  if (ids.length === 0 || !fs.existsSync(root)) return null
-  const projectDirs = cwd ? [path.join(root, projectKey(cwd))] : fs.readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-    .map((entry) => path.join(root, entry.name))
-  for (const projectDir of projectDirs) {
-    for (const id of ids) {
-      const dir = path.join(projectDir, id)
-      for (const name of ['session.v4.jsonl.zstd', 'session.v4.jsonl']) {
-        const file = path.join(dir, name)
-        try {
-          const stat = fs.lstatSync(file)
-          if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_SESSION_LOG_BYTES) continue
-          return file
-        } catch {
-          // Try the next supported artifact name/path.
+  if (ids.length === 0) return null
+  const homeCandidates = Array.from(
+    new Set(
+      [
+        dshHome,
+        process.env.DSH_HOME,
+        path.join(os.homedir(), '.conductor', 'cli-homes', 'dsh'),
+        path.join(os.homedir(), '.dsh')
+      ].filter(Boolean)
+    )
+  )
+  for (const home of homeCandidates) {
+    const root = path.join(home, 'sessions')
+    if (!fs.existsSync(root)) continue
+    const projectDirs = cwd
+      ? [path.join(root, projectKey(cwd))]
+      : fs.readdirSync(root, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
+          .map((entry) => path.join(root, entry.name))
+    for (const projectDir of projectDirs) {
+      for (const id of ids) {
+        const dir = path.join(projectDir, id)
+        for (const name of ['session.v4.jsonl.zstd', 'session.v4.jsonl']) {
+          const file = path.join(dir, name)
+          try {
+            const stat = fs.lstatSync(file)
+            if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_SESSION_LOG_BYTES) continue
+            return file
+          } catch {
+            // Try the next supported artifact name/path.
+          }
         }
       }
     }

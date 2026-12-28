@@ -1,3 +1,8 @@
+/**
+ * @deprecated Superseded by HomeLab OS v3.0.0 MCP (`local.conductor` v18–v19) memory/knowledge workflows.
+ * Retained temporarily for compatibility; scheduled for retirement once toolkit consolidation completes.
+ */
+
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BrainCircuit, ChevronDown, ChevronRight, Database, RefreshCw } from 'lucide-react'
+import { BrainCircuit, ChevronDown, ChevronRight, Cpu, Database, Layers, RefreshCw } from 'lucide-react'
 import { supervisorApi } from '../../lib/supervisorApi'
 import {
   FleetHostItem,
@@ -8,8 +8,13 @@ import {
   LanceDbHealthSnapshot,
   MemoryLifecycleProcessResponse,
   MemoryLifecycleStatusResponse,
-  SupervisorSnapshot
+  PluginKernelBundleStatus,
+  PluginKernelStatusSnapshot,
+  PowerModeSnapshot,
+  SupervisorSnapshot,
+  TaskQueueSnapshot
 } from '../../lib/types'
+import { VectorPipelineCard } from './VectorPipelineCard'
 
 export interface FleetHomelabPanelProps {
   snap: SupervisorSnapshot
@@ -38,52 +43,207 @@ function formatMemPair(used: number | null | undefined, total: number | null | u
   return u === null ? `${fmt(t)}G` : `${fmt(u)}/${fmt(t)}G`
 }
 
+function formatVersion(raw: unknown): string | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const s = String(raw).trim()
+  if (!s) return null
+  return s.startsWith('v') ? s : `v${s}`
+}
+
 function pickOverviewKpis(overview: HomelabOverviewSnapshot | null | undefined, fleetAlertCount?: number | null) {
   if (!overview) {
     return { wanLatencyMs: null, wanMbps: null, alerts: toNum(fleetAlertCount), tsPeers: null }
   }
-  const gw = overview.n100 || (overview as any).gateway || {}
-  const wanLatencyMs = toNum(gw.wanLatencyMs ?? gw.latencyMs ?? overview.wanLatencyMs ?? (overview as any).wan?.latencyMs)
+  const nested = (overview as any).overview || {}
+  const gw = overview.n100 || (overview as any).gateway || nested.n100 || {}
+  const wanLatencyMs = toNum(
+    gw.wanLatencyMs ?? gw.latencyMs ?? overview.wanLatencyMs ?? nested.wanLatencyMs ?? (overview as any).wan?.latencyMs
+  )
   const wanMbps = toNum(
-    gw.wanMbps ?? gw.throughputMbps ?? gw.wanDownMbps ?? gw.downMbps ?? overview.wanMbps ?? overview.wanDownMbps ?? (overview as any).wan?.downMbps
+    gw.wanMbps ??
+      gw.throughputMbps ??
+      gw.wanDownMbps ??
+      gw.downMbps ??
+      overview.wanMbps ??
+      overview.wanDownMbps ??
+      nested.wanMbps ??
+      (overview as any).wan?.downMbps
   )
   const alertsRaw =
-    overview.alertCount ?? overview.alertsCount ?? (Array.isArray(overview.alerts) ? overview.alerts.length : undefined) ?? fleetAlertCount
+    overview.alertCount ??
+    overview.alertsCount ??
+    (Array.isArray(overview.alerts) ? overview.alerts.length : undefined) ??
+    fleetAlertCount
   const tsPeers = toNum(
-    overview.tsPeers ?? overview.tailscalePeers ?? overview.peersOnline ?? (overview as any).tailscale?.onlinePeers ?? (overview as any).tailscale?.peers
+    overview.tsPeers ??
+      overview.tailscalePeers ??
+      overview.peersOnline ??
+      nested.tsPeers ??
+      (overview as any).tailscale?.onlinePeers ??
+      (overview as any).tailscale?.peers
   )
   return { wanLatencyMs, wanMbps, alerts: toNum(alertsRaw), tsPeers }
 }
 
-function extractLanceDbPill(memStatus: MemoryLifecycleStatusResponse | null, nasServices: HomelabNasService[]) {
-  const health: LanceDbHealthSnapshot | null = memStatus?.lancedb || memStatus?.lanceDb || null
-  const nasMatch = nasServices.find((s) => /lancedb/i.test(`${s.name || ''} ${s.url || ''}`) || s.host === 'ha500')
-  const ok = Boolean(health?.ok === true || (health === null && nasMatch?.ok === true))
-  if (!ok) {
-    return { online: false, label: 'ha500 · LanceDB', detail: health?.error ? '未连接' : '离线' }
+function extractPowerModePill(pm: PowerModeSnapshot | null | undefined) {
+  if (!pm || typeof pm !== 'object') return null
+  const modeRaw = pm.mode ?? pm.currentMode ?? (pm as any).current_mode ?? (pm as any).state ?? ''
+  const mode = String(modeRaw || '').trim().toLowerCase()
+  const watts = toNum(
+    pm.watts ?? pm.powerWatts ?? pm.totalWatts ?? (pm as any).power_watts ?? (pm as any).total_watts ?? (pm as any).current_watts
+  )
+  const elasticNodes = Array.isArray(pm.elastic?.nodes) ? pm.elastic.nodes : null
+  const elasticOnline = toNum(
+    pm.elasticOnline ??
+      (pm as any).elastic_online ??
+      pm.elastic?.online ??
+      (pm as any).online_count ??
+      (elasticNodes ? elasticNodes.filter((n: any) => n?.online === true).length : null)
+  )
+  const elasticTotal = toNum(
+    pm.elasticTotal ??
+      (pm as any).elastic_total ??
+      pm.elastic?.total ??
+      (pm as any).total_count ??
+      (elasticNodes ? elasticNodes.length : null)
+  )
+  if (!mode && watts === null && elasticOnline === null) return null
+  const tone = mode === 'full' ? 'tone-ok' : mode === 'low-power' || mode === 'low_power' ? 'tone-warn' : 'tone-neutral'
+  const parts: string[] = []
+  if (mode) parts.push(mode === 'low_power' ? 'low-power' : mode)
+  if (watts !== null) parts.push(`${watts.toFixed(1)}W`)
+  if (elasticOnline !== null && elasticTotal !== null && elasticTotal > 0) {
+    parts.push(`${Math.round(elasticOnline)}/${Math.round(elasticTotal)}`)
+  } else if (elasticOnline !== null) {
+    parts.push(`${Math.round(elasticOnline)} online`)
   }
-  const d = nasMatch?.details || {}
-  const verRaw = health?.lanceDbVersion || health?.version || d.lancedb_version || d.lanceDbVersion || d.version
-  const ver = verRaw ? (String(verRaw).startsWith('v') ? String(verRaw) : `v${verRaw}`) : null
-  const model = health?.embeddingModel || health?.model || d.embedding_model || d.embeddingModel || d.model || null
-  const chunks = toNum(health?.chunks ?? health?.chunkCount ?? d.chunks ?? d.chunk_count)
-  const parts = [ver, model, chunks !== null ? `chunks ${chunks}` : null].filter(Boolean)
-  return { online: true, label: 'ha500 · LanceDB', detail: parts.length > 0 ? parts.join(' · ') : '在线' }
+  return { tone, text: parts.join(' · ') }
 }
 
-function extractMinioPill(nasServices: HomelabNasService[]) {
-  const match = nasServices.find((s) => /minio/i.test(`${s.name || ''} ${s.url || ''}`) || s.host === 'gen8')
-  if (!match || match.ok !== true) {
-    return { online: false, label: 'gen8 · MinIO', detail: match?.ok === false ? '离线' : '未探测' }
+function normalizeNasServiceRow(svc: HomelabNasService, memStatus: MemoryLifecycleStatusResponse | null) {
+  const host = String(svc.host || '').trim()
+  const name = String(svc.name || '').trim() || 'service'
+  const label = host ? `${host} · ${name}` : name
+  const isLance = /lancedb/i.test(`${name} ${svc.url || ''}`)
+  const lanceHealth: LanceDbHealthSnapshot | null = isLance ? memStatus?.lancedb || memStatus?.lanceDb || null : null
+  const online = svc.ok === true
+  if (!online) {
+    return {
+      key: `${label}:${svc.url || ''}`,
+      label,
+      online: false,
+      detail: svc.ok === false ? '离线' : '未探测'
+    }
   }
-  const ms = toNum(match.latencyMs)
-  return { online: true, label: 'gen8 · MinIO', detail: ms !== null ? `在线 · ${Math.round(ms)}ms` : '在线' }
+  const d = svc.details || {}
+  const ver = formatVersion(
+    d.lancedb_version ?? d.lanceDbVersion ?? d.version ?? (lanceHealth?.ok ? lanceHealth.lanceDbVersion || lanceHealth.version : null)
+  )
+  const chunks = toNum(
+    d.chunks ??
+      d.chunk_count ??
+      d.points ??
+      d.points_count ??
+      (lanceHealth?.ok ? lanceHealth.chunks ?? lanceHealth.chunkCount : null)
+  )
+  const ms = toNum(svc.latencyMs)
+  const parts = [ver, chunks !== null ? `${Math.round(chunks)}块` : null, ms !== null ? `${Math.round(ms)}ms` : null].filter(
+    Boolean
+  )
+  return {
+    key: `${label}:${svc.url || ''}`,
+    label,
+    online: true,
+    detail: parts.length > 0 ? parts.join(' · ') : '在线'
+  }
+}
+
+function summarizeTaskQueue(tq: TaskQueueSnapshot | null | undefined, blockedSet: Set<string>) {
+  if (!tq || typeof tq !== 'object') return null
+  const rawNodes = Array.isArray(tq.nodes) ? tq.nodes : []
+  const allowedNodes = rawNodes.filter((n) => {
+    const id = String(n?.id || n?.host || n?.name || '').trim().toLowerCase()
+    return !id || !blockedSet.has(id)
+  })
+  const onlineNodes =
+    toNum(tq.onlineNodes ?? (tq as any).online_nodes ?? (tq as any).online) ??
+    (allowedNodes.length > 0 ? allowedNodes.filter((n) => n.online !== false && n.status !== 'offline').length : null)
+  const idleNodes =
+    toNum(tq.idleNodes ?? (tq as any).idle_nodes ?? (tq as any).idle) ??
+    (allowedNodes.length > 0
+      ? allowedNodes.filter((n) => n.online !== false && (n.idle === true || n.status === 'idle' || toNum(n.activeLeases) === 0)).length
+      : null)
+  const activeLeases =
+    toNum(tq.activeLeases ?? (tq as any).active_leases ?? (Array.isArray(tq.leases) ? tq.leases.length : null)) ?? 0
+  const queued =
+    toNum(tq.queued ?? tq.queuedTasks ?? (tq as any).queued_tasks ?? (Array.isArray(tq.queue) ? tq.queue.length : null)) ?? 0
+
+  let recommended: string | null = null
+  const directRec = String(tq.recommendedNode ?? (tq as any).recommended_node ?? (tq as any).topIdleNode ?? '').trim()
+  if (directRec && !blockedSet.has(directRec.toLowerCase())) {
+    recommended = directRec
+  } else if (allowedNodes.length > 0) {
+    const candidates = allowedNodes
+      .filter((n) => {
+        const id = String(n?.id || n?.host || n?.name || '').trim().toLowerCase()
+        if (!id || blockedSet.has(id)) return false
+        return n.online !== false && n.status !== 'offline' && (n.idle === true || n.status === 'idle' || toNum(n.activeLeases) === 0)
+      })
+      .sort((a, b) => {
+        const aFlash = Boolean(a.isFlash || a.storage === 'flash' || String(a.id || '').toLowerCase() === 'flash') ? 0 : 1
+        const bFlash = Boolean(b.isFlash || b.storage === 'flash' || String(b.id || '').toLowerCase() === 'flash') ? 0 : 1
+        if (aFlash !== bFlash) return aFlash - bFlash
+        return (toNum(a.load1) ?? 999) - (toNum(b.load1) ?? 999)
+      })
+    const top = candidates[0]
+    if (top) recommended = String(top.id || top.host || top.name || '').trim() || null
+  }
+  return { onlineNodes, idleNodes, activeLeases, queued, recommended }
+}
+
+function normalizeKernelBundles(ps: PluginKernelStatusSnapshot | null): {
+  activeCount: number
+  totalCount: number
+  bundles: PluginKernelBundleStatus[]
+} | null {
+  if (!ps || ps.ok === false) return null
+  let bundles: PluginKernelBundleStatus[] = []
+  if (Array.isArray(ps.bundles) && ps.bundles.length > 0) {
+    bundles = ps.bundles
+  } else if (Array.isArray(ps.plugins) && ps.plugins.length > 0) {
+    bundles = ps.plugins
+  } else if (Array.isArray(ps.ordered) || Array.isArray(ps.disabled)) {
+    const ordered = Array.isArray(ps.ordered) ? ps.ordered : []
+    const disabled = Array.isArray(ps.disabled) ? ps.disabled : []
+    const layersMap = ps.layers && !Array.isArray(ps.layers) ? ps.layers : {}
+    bundles = [
+      ...ordered.map((id) => ({
+        id: String(id),
+        state: 'active',
+        enabled: true,
+        sourceLayer: typeof layersMap[id] === 'string' ? layersMap[id] : layersMap[id]?.sourceLayer || 'shipped'
+      })),
+      ...disabled.map((id) => ({
+        id: String(id),
+        state: 'disabled',
+        enabled: false,
+        sourceLayer: typeof layersMap[id] === 'string' ? layersMap[id] : layersMap[id]?.sourceLayer || 'profile'
+      }))
+    ]
+  }
+  const activeComputed = bundles.filter((b) => (b.state || (b.enabled === false ? 'disabled' : 'active')) === 'active').length
+  const totalCount = toNum(ps.totalCount) ?? bundles.length
+  const activeCount = toNum(ps.activeCount) ?? activeComputed
+  if (totalCount === 0 && bundles.length === 0) return null
+  return { activeCount: Math.round(activeCount), totalCount: Math.round(totalCount), bundles }
 }
 
 export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHomelabPanelProps) {
   const [overview, setOverview] = useState<HomelabOverviewSnapshot | null>(snap.fleet?.overview ?? null)
   const [memStatus, setMemStatus] = useState<MemoryLifecycleStatusResponse | null>(null)
   const [memOffline, setMemOffline] = useState(false)
+  const [pluginStatus, setPluginStatus] = useState<PluginKernelStatusSnapshot | null>(null)
+  const [showKernel, setShowKernel] = useState(false)
   const [dryRunLoading, setDryRunLoading] = useState(false)
   const [dryRunResult, setDryRunResult] = useState<MemoryLifecycleProcessResponse | null>(null)
   const [dryRunError, setDryRunError] = useState<string | null>(null)
@@ -105,25 +265,23 @@ export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHome
   }, [snap.fleet?.overview])
 
   const loadAuxStatus = useCallback(async (force = false) => {
-    try {
-      const ov = await supervisorApi.getHomelabOverview(force ? { force: true } : {})
-      if (mountedRef.current && ov) {
-        setOverview(ov.ok !== false ? ov : null)
-      }
-    } catch {
-      // Fail-open quietly when HomeLab OS RPC is offline or not yet loaded.
+    const [ovRes, stRes, pkRes] = await Promise.allSettled([
+      supervisorApi.getHomelabOverview(force ? { force: true } : {}),
+      supervisorApi.getMemoryLifecycleStatus(),
+      supervisorApi.getPluginKernelStatus()
+    ])
+    if (!mountedRef.current) return
+    if (ovRes.status === 'fulfilled' && ovRes.value) {
+      setOverview(ovRes.value.ok !== false ? ovRes.value : null)
     }
-    try {
-      const st = await supervisorApi.getMemoryLifecycleStatus()
-      if (!mountedRef.current) return
-      if (st && st.ok !== false) {
-        setMemStatus(st)
-        setMemOffline(false)
-      } else {
-        setMemOffline(true)
-      }
-    } catch {
-      if (mountedRef.current) setMemOffline(true)
+    if (stRes.status === 'fulfilled' && stRes.value && stRes.value.ok !== false) {
+      setMemStatus(stRes.value)
+      setMemOffline(false)
+    } else {
+      setMemOffline(true)
+    }
+    if (pkRes.status === 'fulfilled' && pkRes.value && pkRes.value.ok !== false) {
+      setPluginStatus(pkRes.value)
     }
   }, [])
 
@@ -188,11 +346,15 @@ export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHome
     }
   }
 
-  const hosts = useMemo<FleetHostItem[]>(() => {
+  const blockedSet = useMemo(() => {
     const blocked = new Set((snap.fleet?.blockedHosts || []).map((id) => String(id).toLowerCase()))
     blocked.add('m2')
-    return (snap.fleet?.hosts || []).filter((h) => !blocked.has(String(h.id || '').toLowerCase()))
-  }, [snap.fleet?.blockedHosts, snap.fleet?.hosts])
+    return blocked
+  }, [snap.fleet?.blockedHosts])
+
+  const hosts = useMemo<FleetHostItem[]>(() => {
+    return (snap.fleet?.hosts || []).filter((h) => !blockedSet.has(String(h.id || '').toLowerCase()))
+  }, [blockedSet, snap.fleet?.hosts])
 
   const onlineCount = hosts.filter((h) => h.online === true).length
   const hasAnyOnline = onlineCount > 0 || hosts.some((h) => h.isLocal === true)
@@ -214,18 +376,37 @@ export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHome
     return fromOv.length > 0 ? fromOv : fromFleet
   }, [overview?.nasServices, snap.fleet?.nasServices])
 
+  const nasRows = useMemo(
+    () => nasServices.map((svc) => normalizeNasServiceRow(svc, memStatus)),
+    [nasServices, memStatus]
+  )
+  const nasOnlineCount = nasRows.filter((s) => s.online).length
+  const nasBadge =
+    nasRows.length === 0
+      ? { text: '待连接', tone: 'tone-neutral' }
+      : nasOnlineCount === nasRows.length
+        ? { text: '健康', tone: 'tone-ok' }
+        : nasOnlineCount > 0
+          ? { text: '部分在线', tone: 'tone-neutral' }
+          : { text: '离线', tone: 'tone-neutral' }
+
   const kpis = pickOverviewKpis(overview, snap.fleet?.alertCount)
-  const hasKpis = kpis.wanLatencyMs !== null || kpis.wanMbps !== null || kpis.alerts !== null || kpis.tsPeers !== null
-  const lancePill = extractLanceDbPill(memStatus, nasServices)
-  const minioPill = extractMinioPill(nasServices)
-  const ks = overview?.knowledgeStack || null
-  const vw = ks?.vectorWorkflow || null
-  const vwSources = Array.isArray(vw?.sources) ? vw!.sources! : []
-  const embedder = vw?.embedder || null
-  const vwEmbedders =
-    Array.isArray(vw?.embedders) && vw!.embedders!.length > 0 ? vw!.embedders! : embedder ? [embedder] : []
-  const vwRunning = Boolean(vw?.running || vw?.status === 'running')
-  const onlineEmbeddersCount = vwEmbedders.filter((e) => e.online !== false && e.tunnelActive !== false).length
+  const powerMode = overview?.powerMode ?? (overview as any)?.overview?.powerMode ?? null
+  const powerPill = extractPowerModePill(powerMode)
+  const hasKpis =
+    kpis.wanLatencyMs !== null || kpis.wanMbps !== null || kpis.alerts !== null || kpis.tsPeers !== null || powerPill !== null
+
+  const taskQueue = overview?.taskQueue ?? (overview as any)?.overview?.taskQueue ?? null
+  const queueSummary = useMemo(() => summarizeTaskQueue(taskQueue, blockedSet), [taskQueue, blockedSet])
+
+  const ks = overview?.knowledgeStack ?? (overview as any)?.overview?.knowledgeStack ?? null
+  const semanticNode =
+    (typeof ks?.vectorWorkflow?.nodeId === 'string' && ks.vectorWorkflow.nodeId.trim()) ||
+    nasServices.find((s) => s.ok === true && /lancedb/i.test(`${s.name || ''} ${s.url || ''}`))?.host ||
+    'LanceDB'
+
+  const kernelSummary = useMemo(() => normalizeKernelBundles(pluginStatus), [pluginStatus])
+
   const queuePending = pickCount(
     memStatus?.queue?.pending ?? memStatus?.queue?.count ?? memStatus?.pendingCount ?? memStatus?.queueCount
   )
@@ -250,6 +431,12 @@ export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHome
 
       {hasKpis && (
         <div className="fd-hl-kpi-strip">
+          {powerPill && (
+            <span className={`fd-hl-kpi mono tnum ${powerPill.tone}`}>
+              <span>power</span>
+              <strong>{powerPill.text}</strong>
+            </span>
+          )}
           {(kpis.wanLatencyMs !== null || kpis.wanMbps !== null) && (
             <span className="fd-hl-kpi mono tnum">
               <span>N100</span>
@@ -275,143 +462,71 @@ export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHome
         </div>
       )}
 
+      {queueSummary && (
+        <div className="fd-hl-card fd-hl-queue-card">
+          <div className="fd-hl-card-head">
+            <span className="fd-hl-card-title">
+              <Cpu size={11} />
+              <span>算力队列</span>
+            </span>
+            {queueSummary.recommended && (
+              <span className="fd-hl-src-pill tone-ok mono" title={`推荐空闲节点: ${queueSummary.recommended}`}>
+                推荐 {queueSummary.recommended}
+              </span>
+            )}
+          </div>
+          <div className="fd-hl-mem-grid">
+            <div className="fd-hl-mem-cell">
+              <span className="fd-subtle-meta">在线 / 空闲节点</span>
+              <strong className="fd-hl-mem-val mono tnum">
+                {queueSummary.onlineNodes ?? '—'} / {queueSummary.idleNodes ?? '—'}
+              </strong>
+            </div>
+            <div className="fd-hl-mem-cell">
+              <span className="fd-subtle-meta">租约 / 排队</span>
+              <strong className="fd-hl-mem-val mono tnum">
+                {queueSummary.activeLeases} / {queueSummary.queued}
+              </strong>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="fd-hl-card">
         <div className="fd-hl-card-head">
           <span className="fd-hl-card-title">
             <Database size={11} />
             <span>NAS 与向量存储</span>
           </span>
-          <span className={`fd-hl-src-pill ${lancePill.online && minioPill.online ? 'tone-ok' : 'tone-neutral'}`}>
-            {lancePill.online && minioPill.online ? '健康' : lancePill.online || minioPill.online ? '部分在线' : '待连接'}
-          </span>
+          <span className={`fd-hl-src-pill ${nasBadge.tone}`}>{nasBadge.text}</span>
         </div>
         <div className="fd-hl-svc-list">
-          {[lancePill, minioPill].map((svc) => (
-            <div key={svc.label} className="fd-hl-svc-row">
-              <span className="fd-hl-svc-name">
-                <span className={`fd-live-dot ${svc.online ? 'tone-ok' : 'tone-neutral'}`} />
-                <span className="mono">{svc.label}</span>
-              </span>
-              <span className={`fd-hl-svc-meta mono tnum ${svc.online ? 'tone-ok' : 'tone-neutral'}`} title={svc.detail}>
-                {svc.detail}
-              </span>
+          {nasRows.length > 0 ? (
+            nasRows.map((svc) => (
+              <div key={svc.key} className="fd-hl-svc-row">
+                <span className="fd-hl-svc-name">
+                  <span className={`fd-live-dot ${svc.online ? 'tone-ok' : 'tone-neutral'}`} />
+                  <span className="mono">{svc.label}</span>
+                </span>
+                <span className={`fd-hl-svc-meta mono tnum ${svc.online ? 'tone-ok' : 'tone-neutral'}`} title={svc.detail}>
+                  {svc.detail}
+                </span>
+              </div>
+            ))
+          ) : (
+            <div className="fd-hl-svc-row">
+              <span className="fd-hl-svc-name fd-subtle-meta">暂无已注册 NAS 服务</span>
             </div>
-          ))}
+          )}
         </div>
         {ks && (
-          <div className="fd-hl-vec-card">
-            <div className="fd-hl-card-head">
-              <span className="fd-hl-card-title">
-                <span>向量算力池</span>
-              </span>
-              <span
-                className={`fd-hl-src-pill ${
-                  onlineEmbeddersCount >= 2 ? 'tone-ok' : onlineEmbeddersCount === 1 ? 'tone-accent' : 'tone-danger'
-                }`}
-              >
-                {vwRunning
-                  ? '运行中'
-                  : onlineEmbeddersCount >= 2
-                    ? `并行 ${onlineEmbeddersCount}`
-                    : onlineEmbeddersCount === 1
-                      ? '单机'
-                      : '离线'}
-              </span>
-            </div>
-            {vwEmbedders.map((emb, idx) => {
-              const isBurst = emb.role === 'burst'
-              const isOnline = emb.online !== false && emb.tunnelActive !== false
-              const tone = isOnline ? 'tone-ok' : isBurst ? 'tone-neutral' : 'tone-danger'
-              const chunks = toNum(emb.chunksLastRun)
-              const ms = toNum(emb.latencyMs)
-              const meta = isOnline
-                ? [ms !== null ? `${ms.toFixed(ms >= 10 ? 0 : 1)}ms` : '在线', chunks !== null ? `${chunks}块` : null]
-                    .filter(Boolean)
-                    .join(' · ')
-                : isBurst
-                  ? '待机'
-                  : '断开'
-              return (
-                <div key={emb.id || `emb-${idx}`} className="fd-hl-svc-row">
-                  <span className="fd-hl-svc-name" title={emb.label || emb.id || ''}>
-                    <span className={`fd-live-dot ${tone}`} />
-                    <span className="mono">{emb.label || emb.id || 'embedder'}</span>
-                  </span>
-                  <span className={`fd-hl-svc-meta mono tnum ${tone}`}>{meta}</span>
-                </div>
-              )
-            })}
-            {vwSources.map((src) => {
-              const total = Math.max(0, Number(src.total) || 0)
-              const indexed = Math.max(0, Number(src.indexed) || 0)
-              const pct = total > 0 ? Math.min(100, Math.round((indexed / total) * 1000) / 10) : 0
-              const label = src.domain === 'memory' ? '记忆库 (memfw)' : src.domain === 'knowledge' ? '知识库 (Obsidian)' : src.id
-              return (
-                <div key={src.id} className="fd-hl-vec-src">
-                  <div className="fd-hl-vec-src-head">
-                    <span>{label}</span>
-                    <span className="mono tnum">
-                      {indexed}/{total} ({pct}%)
-                    </span>
-                  </div>
-                  <div className="fd-hl-vec-bar" aria-label={label}>
-                    <div
-                      className={`fd-hl-vec-fill${pct >= 99 ? ' is-ok' : vwRunning ? '' : ' is-warn'}`}
-                      style={{ width: `${Math.max(pct > 0 ? 2 : 0, pct)}%` }}
-                    />
-                  </div>
-                </div>
-              )
-            })}
-            <div className="fd-hl-kpi-strip">
-              {ks.lancedb && (
-                <span className="fd-hl-kpi mono tnum">
-                  <span>LanceDB</span>
-                  <strong>{ks.lancedb.sources ?? 0}源 / {ks.lancedb.chunks ?? 0}块</strong>
-                </span>
-              )}
-              {ks.qmd?.coveragePct != null && (
-                <span className="fd-hl-kpi mono tnum">
-                  <span>QMD</span>
-                  <strong>{Number(ks.qmd.coveragePct).toFixed(1)}%</strong>
-                </span>
-              )}
-              {ks.qdrant?.points != null && (
-                <span className={`fd-hl-kpi mono tnum ${ks.qdrant.online ? 'tone-ok' : 'tone-neutral'}`}>
-                  <span>Qdrant</span>
-                  <strong>{ks.qdrant.points}</strong>
-                </span>
-              )}
-            </div>
-            <div className="fd-hl-vec-actions">
-              <button
-                type="button"
-                className="fd-btn-ghost fd-btn-xs"
-                disabled={Boolean(vecAction) || vwRunning}
-                onClick={() => handleVectorAction('mem', '补嵌记忆', 'lancedb', 'memory')}
-              >
-                {vecAction === 'mem' ? '触发中…' : '补嵌记忆'}
-              </button>
-              <button
-                type="button"
-                className="fd-btn-ghost fd-btn-xs"
-                disabled={Boolean(vecAction) || vwRunning}
-                onClick={() => handleVectorAction('kn', '补嵌知识', 'lancedb', 'knowledge')}
-              >
-                {vecAction === 'kn' ? '触发中…' : '补嵌知识'}
-              </button>
-              <button
-                type="button"
-                className="fd-btn-ghost fd-btn-xs"
-                disabled={Boolean(vecAction)}
-                onClick={() => handleVectorAction('tunnel', '重连隧道', 'tunnel_reconnect')}
-              >
-                {vecAction === 'tunnel' ? '重连中…' : '重连隧道'}
-              </button>
-            </div>
-            {vecError && <div className="fd-hl-vec-err">{vecError}</div>}
-            {vecNote && <div className="fd-hl-dryrun-box">{vecNote}</div>}
-          </div>
+          <VectorPipelineCard
+            knowledgeStack={ks}
+            vecAction={vecAction}
+            vecError={vecError}
+            vecNote={vecNote}
+            onRunAction={handleVectorAction}
+          />
         )}
       </div>
 
@@ -446,7 +561,7 @@ export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHome
                 {dryRunResult.counts?.supersede ?? 0} · ADD {dryRunResult.counts?.add ?? 0}
               </span>
             </div>
-            <span className="fd-subtle-meta">语义召回: {dryRunResult.semanticUsed ? 'ha500' : '本地3-gram'}</span>
+            <span className="fd-subtle-meta">语义召回: {dryRunResult.semanticUsed ? semanticNode : '本地3-gram'}</span>
           </div>
         )}
       </div>
@@ -502,7 +617,47 @@ export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHome
           <span>{showAllHosts ? `收起其余/离线 (${secondaryHosts.length})` : `显示其余/离线 (${secondaryHosts.length})`}</span>
         </button>
       )}
+
+      {kernelSummary && (
+        <div className="fd-hl-card fd-hl-plugin-card">
+          <button
+            type="button"
+            className="fd-hl-plugin-head"
+            onClick={() => setShowKernel((prev) => !prev)}
+            aria-expanded={showKernel}
+          >
+            <span className="fd-hl-card-title">
+              {showKernel ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              <Layers size={11} />
+              <span>
+                插件内核 ({kernelSummary.activeCount}/{kernelSummary.totalCount})
+              </span>
+            </span>
+            {pluginStatus?.profile && (
+              <span className="fd-hl-src-pill tone-neutral mono">{pluginStatus.profile}</span>
+            )}
+          </button>
+          {showKernel && (
+            <div className="fd-hl-svc-list">
+              {kernelSummary.bundles.map((bundle) => {
+                const state = String(bundle.state || (bundle.enabled === false ? 'disabled' : 'active')).toLowerCase()
+                const dotTone = state === 'active' ? 'tone-ok' : state === 'failed' ? 'tone-danger' : 'tone-neutral'
+                const layer = String(bundle.sourceLayer || 'shipped').toLowerCase()
+                const layerTone = layer === 'patch' ? 'tone-warn' : layer === 'profile' ? 'tone-accent' : 'tone-neutral'
+                return (
+                  <div key={bundle.id} className="fd-hl-svc-row" title={bundle.error || `${bundle.id} (${state})`}>
+                    <span className="fd-hl-svc-name">
+                      <span className={`fd-live-dot ${dotTone}`} />
+                      <span className="mono">{bundle.id}</span>
+                    </span>
+                    <span className={`fd-hl-src-pill ${layerTone}`}>{layer}</span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
-

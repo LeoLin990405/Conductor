@@ -1,3 +1,9 @@
+/**
+ * @deprecated Superseded by HomeLab OS v3.0.0 MCP (`local.conductor` v18–v19,
+ * `extensions/orca-plugin/worker/runtime/homelab-os-client.mjs` and `homelab-compute-offload.mjs`).
+ * Retained temporarily for compatibility; scheduled for retirement once toolkit consolidation completes.
+ */
+
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import os from 'node:os'

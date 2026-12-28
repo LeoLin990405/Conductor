@@ -14,6 +14,7 @@ import path from 'node:path'
 
 import {
   buildHeadlessCommandSpec,
+  ensureIsolatedDshHome,
   loadDeepSeekEnvKey,
   parseModelIdentity,
   readDshRuntimeModel,
@@ -567,9 +568,14 @@ export async function runHeadlessWorker({
     // Ensure pi/omp never pick up stray DEEPSEEK_API_KEY
     if (spec.cmd === 'pi' || spec.cmd === 'omp') {
       delete childEnv.DEEPSEEK_API_KEY
-    } else if (spec.cmd === 'dsh' && !childEnv.DEEPSEEK_API_KEY) {
-      const dsKey = loadDeepSeekEnvKey()
-      if (dsKey) childEnv.DEEPSEEK_API_KEY = dsKey
+    } else if (spec.cmd === 'dsh') {
+      if (spec.isolateDshHome) {
+        ensureIsolatedDshHome({ isolatedHome: spec.isolateDshHome })
+      }
+      if (!childEnv.DEEPSEEK_API_KEY) {
+        const dsKey = loadDeepSeekEnvKey()
+        if (dsKey) childEnv.DEEPSEEK_API_KEY = dsKey
+      }
     }
 
     const wantsStdin = spec.stdinText !== null && spec.stdinText !== undefined

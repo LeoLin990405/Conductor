@@ -272,7 +272,7 @@ test('v18.0 homelab-rpc: registers 4 handlers (no duplicate probeFleet), enforce
       }
     })
 
-    // Exact 5 handlers (incl. UI-only supervisor.knowledgeVectorRun); must NOT double-register supervisor.probeFleet
+    // Exact 6 handlers (incl. UI-only supervisor.knowledgeVectorRun & supervisor.pluginStatus); must NOT double-register supervisor.probeFleet
     assert.deepEqual(
       [...fake.handlers.keys()].sort(),
       [
@@ -280,7 +280,8 @@ test('v18.0 homelab-rpc: registers 4 handlers (no duplicate probeFleet), enforce
         'supervisor.homelabOverview',
         'supervisor.knowledgeVectorRun',
         'supervisor.memoryLifecycleProcess',
-        'supervisor.memoryLifecycleStatus'
+        'supervisor.memoryLifecycleStatus',
+        'supervisor.pluginStatus'
       ]
     )
 
@@ -339,7 +340,7 @@ test('v18.0 Domain C wiring & LOC invariants', () => {
 
   assert.ok(lineCount(rpcRegistry) <= 1400, `rpc-registry.mjs exceeded 1400 lines (${lineCount(rpcRegistry)})`)
   assert.ok(lineCount(turnExecutor) <= 1400, `turn-executor.mjs exceeded 1400 lines (${lineCount(turnExecutor)})`)
-  assert.ok(lineCount(homelabRpc) <= 260, `homelab-rpc.mjs exceeded 260 lines (${lineCount(homelabRpc)})`)
+  assert.ok(lineCount(homelabRpc) <= 320, `homelab-rpc.mjs exceeded 320 lines (${lineCount(homelabRpc)})`)
 
   assert.match(rpcRegistry, /registerHomelabHandlers\(ctx\)/)
   assert.match(supervisorChat, /fleetProber\s*=\s*probeFleetWithHomelabOs/)

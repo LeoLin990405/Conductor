@@ -7,6 +7,7 @@
  *   - `supervisor.homelabCall`           → strict read-only allowlisted MCP tool call
  *   - `supervisor.memoryLifecycleStatus` → queue pending count + LanceDB health + decay preview
  *   - `supervisor.memoryLifecycleProcess`→ consolidation batch (defaults `dryRun: true`)
+ *   - `supervisor.pluginStatus`          → DSH-style capability kernel config & mount status snapshot
  *
  * Note: `supervisor.probeFleet` is already registered in `rpc-registry.mjs` and upgraded
  * transparently by switching `supervisor-chat.mjs` default `fleetProber = probeFleetWithHomelabOs`.
@@ -27,6 +28,7 @@ import {
   isHomelabToolAllowed,
   triggerKnowledgeVectorRun
 } from '../runtime/index.mjs'
+import { buildDefaultKernelStatus } from './plugin-bundles.mjs'
 
 function safeErrorText(err) {
   return redactSecretTokens(String(err?.message || err || 'Unknown error')).slice(0, 260)
@@ -65,6 +67,8 @@ export function registerHomelabHandlers(ctx) {
           alerts: Array.isArray(res?.alerts) ? res.alerts : [],
           knowledgeStack: res?.knowledgeStack ?? null,
           nasServices: Array.isArray(res?.nasServices) ? res.nasServices : [],
+          taskQueue: res?.taskQueue ?? null,
+          powerMode: res?.powerMode ?? null,
           checkedAt: typeof res?.checkedAt === 'number' ? res.checkedAt : Date.now(),
           error: res?.error ? safeErrorText(res.error) : null
         }
@@ -76,7 +80,40 @@ export function registerHomelabHandlers(ctx) {
           alerts: [],
           knowledgeStack: null,
           nasServices: [],
+          taskQueue: null,
+          powerMode: null,
           checkedAt: Date.now(),
+          error: safeErrorText(err)
+        }
+      }
+    })
+  )
+
+  trackDisposable(
+    orca.panels.handle('supervisor.pluginStatus', async (input) => {
+      try {
+        const status =
+          ctx?.agentKernel && typeof ctx.agentKernel.getStatus === 'function'
+            ? {
+                ...ctx.agentKernel.getStatus(),
+                ...(typeof ctx.agentKernel.dumpConfig === 'function'
+                  ? { config: ctx.agentKernel.dumpConfig() }
+                  : {})
+              }
+            : await buildDefaultKernelStatus({
+                profile: input?.profile,
+                patchPath: ctx?.pluginPatchPath
+              })
+        return {
+          ok: true,
+          ...status
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          profile: typeof input?.profile === 'string' ? input.profile : 'default',
+          counts: { active: 0, disabled: 0, failed: 0, total: 0 },
+          bundles: [],
           error: safeErrorText(err)
         }
       }

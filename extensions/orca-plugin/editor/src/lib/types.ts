@@ -616,6 +616,84 @@ export interface KnowledgeStackSnapshot {
   updatedAt?: number | null
 }
 
+export interface PowerModeSnapshot {
+  mode?: 'low-power' | 'full' | string | null
+  currentMode?: string | null
+  watts?: number | null
+  powerWatts?: number | null
+  totalWatts?: number | null
+  elasticOnline?: number | null
+  elasticTotal?: number | null
+  elastic?: {
+    online?: number | null
+    total?: number | null
+    nodes?: any[]
+    [key: string]: any
+  } | null
+  updatedAt?: number | string | null
+  [key: string]: any
+}
+
+export interface TaskQueueNodeSnapshot {
+  id?: string
+  host?: string
+  name?: string
+  online?: boolean
+  idle?: boolean
+  status?: string
+  role?: string
+  storage?: string
+  isFlash?: boolean
+  load1?: number | null
+  activeLeases?: number | null
+  [key: string]: any
+}
+
+export interface TaskQueueSnapshot {
+  onlineNodes?: number | null
+  idleNodes?: number | null
+  totalNodes?: number | null
+  activeLeases?: number | null
+  queued?: number | null
+  queuedTasks?: number | null
+  recommendedNode?: string | null
+  nodes?: TaskQueueNodeSnapshot[]
+  leases?: any[]
+  queue?: any[]
+  updatedAt?: number | string | null
+  [key: string]: any
+}
+
+export interface PluginKernelBundleStatus {
+  id: string
+  version?: string | null
+  state?: 'active' | 'disabled' | 'failed' | 'pending' | string
+  enabled?: boolean
+  sourceLayer?: 'shipped' | 'profile' | 'patch' | 'override' | string
+  provides?: string[]
+  requires?: string[]
+  error?: string | null
+  [key: string]: any
+}
+
+export interface PluginKernelStatusSnapshot {
+  ok?: boolean
+  profile?: string | null
+  activeCount?: number | null
+  totalCount?: number | null
+  disabledCount?: number | null
+  failedCount?: number | null
+  bundles?: PluginKernelBundleStatus[]
+  plugins?: PluginKernelBundleStatus[]
+  ordered?: string[]
+  disabled?: string[]
+  layers?: Record<string, any> | any[]
+  errors?: any[]
+  checkedAt?: number | null
+  error?: string | null
+  [key: string]: any
+}
+
 export interface HomelabOverviewSnapshot {
   ok?: boolean
   source?: 'homelab-os' | 'local-cli' | 'fallback' | string
@@ -641,6 +719,8 @@ export interface HomelabOverviewSnapshot {
   peersOnline?: number | null
   knowledgeStack?: KnowledgeStackSnapshot | null
   nasServices?: HomelabNasService[]
+  powerMode?: PowerModeSnapshot | null
+  taskQueue?: TaskQueueSnapshot | null
   checkedAt?: number | null
   error?: string | null
   [key: string]: any

@@ -175,6 +175,91 @@ export const CLI_CAPABILITIES = Object.freeze({
   }
 })
 
+export const DEFAULT_ISOLATED_DSH_HOME = path.join(os.homedir(), '.conductor', 'cli-homes', 'dsh')
+
+const DSH_SHARED_CONFIG_ENTRIES = Object.freeze([
+  '.credentials.yaml',
+  '.anonymous-user-id',
+  'cordis.patch.yml',
+  'profiles',
+  'llm-deepseek',
+  'dsh-runtimes',
+  'AGENTS.md',
+  'skills',
+  'office-kit'
+])
+
+const DSH_ISOLATED_SUBDIRS = Object.freeze(['sessions', 'storages', 'logs', 'cache', 'attachments'])
+
+export function shouldKeepCliSessions(env = process.env) {
+  const raw = String(env?.SA_KEEP_CLI_SESSIONS || '').trim().toLowerCase()
+  return raw === '1' || raw === 'true'
+}
+
+/**
+ * Prepare an isolated `DSH_HOME` for headless workers so Orca/Super-Agent runs never write
+ * into the desktop App's `~/.dsh/sessions` or `~/.dsh/storages`. Symlinks auth/config entries
+ * read-only by reference while keeping sessions, storages, logs, cache, and attachments isolated.
+ */
+export function ensureIsolatedDshHome({
+  sourceHome = path.join(os.homedir(), '.dsh'),
+  isolatedHome = DEFAULT_ISOLATED_DSH_HOME
+} = {}) {
+  const srcRoot = path.resolve(String(sourceHome || ''))
+  const dstRoot = path.resolve(String(isolatedHome || ''))
+  if (!dstRoot || dstRoot === srcRoot) return { ok: false, path: dstRoot, error: 'invalid isolatedHome' }
+
+  try {
+    const existingRoot = fs.lstatSync(dstRoot)
+    if (existingRoot.isSymbolicLink() || !existingRoot.isDirectory()) {
+      return { ok: false, path: dstRoot, error: 'isolatedHome must not be a symlink' }
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return { ok: false, path: dstRoot, error: String(err?.message || err) }
+    fs.mkdirSync(dstRoot, { recursive: true, mode: 0o700 })
+  }
+
+  for (const sub of DSH_ISOLATED_SUBDIRS) {
+    const subPath = path.join(dstRoot, sub)
+    try {
+      const st = fs.lstatSync(subPath)
+      if (st.isSymbolicLink()) return { ok: false, path: dstRoot, error: `refusing symlinked subdir: ${sub}` }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return { ok: false, path: dstRoot, error: String(err?.message || err) }
+      fs.mkdirSync(subPath, { recursive: true, mode: 0o700 })
+    }
+  }
+
+  const linked = []
+  for (const name of DSH_SHARED_CONFIG_ENTRIES) {
+    const src = path.join(srcRoot, name)
+    const dst = path.join(dstRoot, name)
+    if (!fs.existsSync(src)) continue
+    try {
+      const st = fs.lstatSync(dst)
+      if (st.isSymbolicLink()) {
+        if (fs.readlinkSync(dst) === src) {
+          linked.push(name)
+          continue
+        }
+        fs.unlinkSync(dst)
+      } else {
+        continue
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') continue
+    }
+    try {
+      fs.symlinkSync(src, dst)
+      linked.push(name)
+    } catch {
+      // Best-effort link; missing optional entries must not block launch.
+    }
+  }
+
+  return { ok: true, path: dstRoot, linked }
+}
+
 const VALID_MODES = new Set(['plan', 'build'])
 export const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
 const VALID_TIERS = new Set(['fast', 'balanced', 'deep'])
@@ -368,10 +453,12 @@ export function buildHeadlessCommandSpec(
         : 0
   const effectiveSubagents = Number.isFinite(rawSub) && rawSub > 0 ? Math.min(6, Math.floor(rawSub)) : 0
   const subagentDepth = Number.isFinite(Number(env?.SA_SUBAGENT_DEPTH)) ? Math.max(0, Math.floor(Number(env.SA_SUBAGENT_DEPTH))) : 0
+  const keepSessions = shouldKeepCliSessions(env)
 
   switch (orcaAgent) {
     case 'codex': {
       const args = ['exec', '--json']
+      if (!keepSessions) args.push('--ephemeral')
       if (cleanMode === 'plan') {
         args.push('-s', 'read-only', '-c', 'approval_policy="never"')
       } else {
@@ -391,6 +478,7 @@ export function buildHeadlessCommandSpec(
     }
     case 'claude': {
       const args = ['-p']
+      if (!keepSessions) args.push('--no-session-persistence')
       if (cleanMode === 'plan') {
         args.push('--permission-mode', 'plan')
       } else {
@@ -545,13 +633,16 @@ export function buildHeadlessCommandSpec(
         args.push('--permission-mode', 'read-only')
       }
       args.push(text)
+      const isolateDsh = !keepSessions
       return {
         cmd: 'dsh',
         args,
         stdinText: null,
         cwd: workDir,
+        ...(isolateDsh ? { isolateDshHome: DEFAULT_ISOLATED_DSH_HOME } : {}),
         envPatch: {
-          DSH_PERMISSION_MODE: cleanMode === 'plan' ? 'read-only' : 'danger-full-access'
+          DSH_PERMISSION_MODE: cleanMode === 'plan' ? 'read-only' : 'danger-full-access',
+          ...(isolateDsh ? { DSH_HOME: DEFAULT_ISOLATED_DSH_HOME } : {})
         },
         streamProtocol: 'dsh-jsonl'
       }

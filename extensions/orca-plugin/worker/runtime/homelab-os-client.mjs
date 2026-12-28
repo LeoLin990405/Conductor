@@ -29,7 +29,8 @@ export const HOMELAB_READONLY_TOOLS = Object.freeze([
   'machine_services', 'machine_memory_inspect', 'machine_storage_inspect', 'machine_os_inspect',
   'router_overview',
   'compute_k3s_overview', 'compute_k3s_pods', 'compute_k3s_events',
-  'compute_longhorn_status', 'compute_velero_status', 'compute_workloads'
+  'compute_longhorn_status', 'compute_velero_status', 'compute_workloads',
+  'homelab_task_queue', 'homelab_jobs_get', 'homelab_power_mode_status'
 ])
 
 const READONLY_TOOL_SET = new Set(HOMELAB_READONLY_TOOLS)
@@ -264,6 +265,31 @@ export async function callHomelabMcpTool(
 }
 
 /**
+ * Controlled write-path gateway for explicit L1 domain modules only.
+ * Enforces an explicit caller-supplied `Set` allowlist and reuses `invokeHomelabMcpTool`
+ * (URL allowlist, `redirect: 'error'`, timeout, and token scrubbing).
+ */
+export async function invokeAllowlistedHomelabWrite(
+  toolName,
+  args = {},
+  allowedSet = null,
+  opts = {}
+) {
+  const cleanTool = typeof toolName === 'string' ? toolName.trim() : ''
+  if (!cleanTool || !(allowedSet instanceof Set) || !allowedSet.has(cleanTool)) {
+    return {
+      ok: false,
+      tool: cleanTool,
+      data: null,
+      latencyMs: 0,
+      errorCode: 'TOOL_NOT_ALLOWLISTED',
+      error: `Tool "${cleanTool}" is not in the caller allowlist`
+    }
+  }
+  return invokeHomelabMcpTool(cleanTool, args, opts)
+}
+
+/**
  * UI-only controlled L1 trigger for HomeLab OS `knowledge_vector_run` (tool #60).
  * Intentionally NOT added to `HOMELAB_READONLY_TOOLS` so autonomous Brain loops cannot invoke it.
  */
@@ -348,13 +374,15 @@ function extractAlertCount(overviewData, alertsArray = null) {
 
 export async function fetchHomelabSummary({ envPath, env, fetchFn = globalThis.fetch, timeoutMs = 8000, nasTimeoutMs = 4000 } = {}) {
   const { nasProbes } = loadHomelabEnv({ envPath, env })
-  const [overviewRes, alertsRes, knowledgeRes, nasServices] = await Promise.all([
+  const [overviewRes, alertsRes, knowledgeRes, taskQueueRes, powerModeRes, nasServices] = await Promise.all([
     callHomelabMcpTool('homelab_overview', {}, { envPath, env, fetchFn, timeoutMs }),
     callHomelabMcpTool('homelab_fleet_alerts', {}, { envPath, env, fetchFn, timeoutMs }),
     callHomelabMcpTool('knowledge_stack_status', {}, { envPath, env, fetchFn, timeoutMs }),
+    callHomelabMcpTool('homelab_task_queue', {}, { envPath, env, fetchFn, timeoutMs }),
+    callHomelabMcpTool('homelab_power_mode_status', {}, { envPath, env, fetchFn, timeoutMs }),
     probeNasServices(nasProbes, { fetchFn, timeoutMs: nasTimeoutMs })
   ])
-  const mcpOk = overviewRes.ok || alertsRes.ok || knowledgeRes.ok
+  const mcpOk = overviewRes.ok || alertsRes.ok || knowledgeRes.ok || taskQueueRes.ok || powerModeRes.ok
   const errors = []
   if (!overviewRes.ok && overviewRes.error) errors.push(`overview: ${overviewRes.error}`)
   if (!alertsRes.ok && alertsRes.error) errors.push(`alerts: ${alertsRes.error}`)
@@ -364,6 +392,8 @@ export async function fetchHomelabSummary({ envPath, env, fetchFn = globalThis.f
     overview: overviewRes.ok ? overviewRes.data : null,
     alerts: alertsRes.ok ? extractAlertsArray(alertsRes.data) : [],
     knowledgeStack: knowledgeRes.ok ? knowledgeRes.data : null,
+    taskQueue: taskQueueRes.ok ? taskQueueRes.data : null,
+    powerMode: powerModeRes.ok ? powerModeRes.data : null,
     nasServices,
     checkedAt: Date.now(),
     error: errors.length > 0 ? errors.join('; ') : null

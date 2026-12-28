@@ -2512,6 +2512,24 @@ html.dark {
   border: 1px solid var(--danger-border); background: var(--danger-soft);
 }
 
+/* ---------- v19 Power Mode, Compute Queue & DSH Plugin Kernel ---------- */
+.fd-rail-scroll > .fd-hl-card,
+.fd-rail-scroll > .fd-fleet-list,
+.fd-rail-scroll > .fd-hl-kpi-strip,
+.fd-rail-scroll > .fd-hl-toggle-btn {
+  flex-shrink: 0;
+}
+.fd-hl-queue-card,
+.fd-hl-plugin-card {
+  flex-shrink: 0;
+}
+.fd-hl-plugin-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; padding: 0; border: 0; background: transparent; color: inherit;
+  cursor: pointer; text-align: left; min-width: 0;
+}
+.fd-hl-plugin-head:hover .fd-hl-card-title { color: var(--accent); }
+
 /* @import ./styles/sheets.css */
 /* ---------- Slide-Over Memory Sheet (Radix Dialog) ---------- */
 .fd-sheet-overlay {

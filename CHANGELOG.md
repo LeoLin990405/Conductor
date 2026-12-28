@@ -2,6 +2,25 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [19.0.1] — 2026-12-28
+
+### Fixed
+- **`plugin-bundles.mjs` & `homelab-rpc.mjs`**: Awaits `kernel.mount({})` inside `buildDefaultKernelStatus()` so `supervisor.pluginStatus` accurately reports `{ active: 9, disabled: 0, failed: 0, total: 9 }` instead of `0/9`.
+
+## [19.0.0] — 2026-12-28
+
+### Added & Changed (DSH-Style Capability Kernel, HomeLab OS `flash`/Queue/Power Sync & Toolkit Deprecation)
+- **Spec (`docs/V19-SPEC.md`)**: Documented capability bundle layers, HomeLab OS v3.0.0 sync, offload client, and plugin consolidation invariants.
+- **DSH-Style Capability Kernel (`worker/orchestrator/plugin-kernel.mjs`, `plugin-bundles.mjs`)**: Zero-dependency pure Node.js ordered patch-layer kernel (`shipped → profile (minimal|default|full) → ~/.conductor/plugins.patch.json (0o600/symlink-safe) → overrides`), topological dependency sort with cycle/missing detection, fault-isolated optional mounts, fail-loud required mounts, strict reverse-order `dispose()`, secret-redacted `dumpConfig()`, and `supervisor.pluginStatus` across 9 canonical bundles.
+- **HomeLab OS v3.0.0 Sync (`worker/runtime/homelab-os-client.mjs`, `homelab-compute-offload.mjs`)**: Expands `HOMELAB_READONLY_TOOLS` (`37 → 40`) with `homelab_task_queue`, `homelab_jobs_get`, and `homelab_power_mode_status` while keeping all task-write & power-switch tools blocked; fetches `taskQueue` and `powerMode` in parallel; adds dry-run-by-default `homelab_task_*` offload client (`rankComputeNodes` prefers all-flash idle nodes and excludes blocked hosts).
+- **Dynamic Frontend (`VectorPipelineCard.tsx`, `FleetHomelabPanel.tsx`, `types.ts`, `supervisorApi.ts`, `rail.css`)**: Removes all hardcoded `ha500`/`gen8` labels in favor of live `nasServices` (`flash · LanceDB`, `flash · Qdrant`) and `vectorWorkflow.nodeId`; adds `powerMode` badge, compute queue card, and collapsible DSH plugin kernel status strip.
+- **Plugin Consolidation Prep**: Added `@deprecated` notices to `orca-toolkit/worker/{homelab-service,candidates-service}.mjs` (superseded by HomeLab OS v3.0.0 MCP).
+
+## [18.2.0] — 2026-12-28
+
+### Added (Headless CLI Session Isolation)
+- **`cli-command-builders.mjs`, `cli-runner.mjs`, `model-identity-prober.mjs`**: Isolates headless worker sessions from desktop apps by default (`codex exec --ephemeral`, `claude -p --no-session-persistence`, `dsh headless` isolated `DSH_HOME=~/.conductor/cli-homes/dsh` symlinking config/auth only and keeping `sessions/` + `storages/` separate). Added `SA_KEEP_CLI_SESSIONS=1` debug escape hatch and updated `readDshRuntimeModel()` to probe the isolated directory.
+
 ## [18.1.1] — 2026-12-27
 
 ### Changed (M4a + M5 Parallel Embedder Pool Sync)
