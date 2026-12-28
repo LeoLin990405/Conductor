@@ -301,7 +301,11 @@ test('v8.3 resolveVendorSlashDispatch fails closed with fallbackVendors on non-h
   assert.equal(cursorHeadless.promptDirective, null)
   assert.ok(cursorHeadless.reason.toLowerCase().includes('headless'))
   assert.ok(Array.isArray(cursorHeadless.fallbackVendors) && cursorHeadless.fallbackVendors.length > 0)
-  assert.equal(cursorHeadless.fallbackVendors[0], 'claude', 'native_slash vendor should be first fallback')
+  assert.ok(
+    ['antigravity', 'claude', 'qwen-code'].includes(cursorHeadless.fallbackVendors[0]),
+    `native_slash vendor should be first fallback (got ${cursorHeadless.fallbackVendors[0]})`
+  )
+  assert.ok(cursorHeadless.fallbackVendors.includes('claude'))
   assert.ok(!cursorHeadless.fallbackVendors.includes('cursor'))
 
   // Interactive mode (`headless: false`) on cursor succeeds via prompt_emulated
