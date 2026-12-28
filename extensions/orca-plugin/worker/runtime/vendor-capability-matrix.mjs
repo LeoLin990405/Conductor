@@ -54,6 +54,69 @@ export function getSubagentToolHint(orcaAgent) {
   }
 }
 
+export const BLOCKED_HEADLESS_SLASH_COMMANDS = Object.freeze(new Set([
+  '/login', '/logout', '/clear', '/model', '/exit', '/quit', '/help', '/settings', '/config', '/auth', '/theme'
+]))
+
+/**
+ * Return a concise, CLI-specific hint telling an L1 worker which of its own
+ * native slash commands and mounted skills it may invoke in headless mode.
+ */
+export function getSlashToolHint(orcaAgent) {
+  const key = String(orcaAgent || '').trim().toLowerCase()
+  switch (key) {
+    case 'claude':
+      return '[Native Slash Hint: Your CLI natively supports `/review`, `/plan`, `/compact`, `/security`, `/status`, and `/skill-name` in `-p` mode. Never run interactive auth/UI commands (`/login`, `/clear`, `/model`).]'
+    case 'antigravity':
+      return '[Native Slash Hint: Your CLI expands native `/slash` commands and skills by default in `-p` print mode (e.g. `/plan`, `/review`, `/fix`, `/test`, `/explain`). Never invoke interactive auth/UI commands.]'
+    case 'qwen-code':
+      return '[Native Slash Hint: Your CLI supports native `qwen review` (`/review` skill), `/autofix-pr`, and mounted extensions/skills. Never invoke interactive auth/UI commands.]'
+    case 'zcode':
+      return '[Native Slash Hint: Your CLI supports installed plugin commands (`zcode commands list`, e.g. `/site-*`) and local skills (`zcode skills list`). Use them directly when relevant; skip interactive auth commands.]'
+    case 'codex':
+    case 'dsh':
+    case 'pi':
+    case 'omp':
+    case 'kimi':
+    case 'grok':
+    case 'opencode':
+    case 'mimo-code':
+      return '[Native Slash Hint: Reuse any relevant mounted skills/plugins natively exposed by your CLI; skip interactive-only commands (`/login`, `/clear`, `/model`).]'
+    default:
+      return ''
+  }
+}
+
+/**
+ * Resolve a requested headless slash command for the chosen vendor:
+ * - Blocks interactive/auth commands strictly (`BLOCKED_HEADLESS_SLASH_COMMANDS`).
+ * - Preserves leading `/cmd` when the vendor supports `native_slash`.
+ * - Falls back to canonical `prompt_emulated` directive header otherwise.
+ */
+export function resolveHeadlessSlashForVendor({ orcaAgent = '', slashCommand = '', prompt = '' } = {}) {
+  const rawCmd = String(slashCommand || '').trim()
+  if (!rawCmd) return { ok: true, mode: 'none', prompt: String(prompt || ''), command: null }
+  const normalized = rawCmd.startsWith('/') ? rawCmd : `/${rawCmd}`
+  const lower = normalized.toLowerCase()
+  if (!/^\/[a-zA-Z][a-zA-Z0-9_:-]{0,31}$/.test(normalized)) {
+    return { ok: false, blocked: true, command: normalized, error: `invalid slash command "${rawCmd}"` }
+  }
+  if (BLOCKED_HEADLESS_SLASH_COMMANDS.has(lower)) {
+    return { ok: false, blocked: true, command: lower, error: `interactive slash command "${lower}" is blocked in headless worker mode` }
+  }
+  const dispatch = resolveVendorSlashDispatch({ agentId: orcaAgent, slashCommand: lower, headless: true })
+  const basePrompt = String(prompt || '').trim()
+  if (dispatch?.mode === 'native_slash') {
+    const prefixed = basePrompt.startsWith(`${lower} `) || basePrompt === lower ? basePrompt : `${lower} ${basePrompt}`.trim()
+    return { ok: true, mode: 'native_slash', command: lower, prompt: prefixed }
+  }
+  const spec = SLASH_COMMAND_CATALOG[lower]
+  if (spec?.directiveHeader) {
+    return { ok: true, mode: 'prompt_emulated', command: lower, prompt: `[${lower}] ${spec.directiveHeader}\n\n${basePrompt}`.trim() }
+  }
+  return { ok: true, mode: 'passthrough', command: lower, prompt: `${lower} ${basePrompt}`.trim() }
+}
+
 /**
  * Canonical definitions for core engineering slash commands.
  */
@@ -256,10 +319,10 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     orcaNativeTransport: 'acp',
     supportsSubagents: true,
     maxParallelSubagents: 3,
-    nativeSlashCommands: [],
+    nativeSlashCommands: ['/review', '/fix'],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Supports Orca native ACP harness (`qwen --acp`) + direct headless `qwen -p --yolo --max-subagent-depth 1`.'
+    notes: 'Supports Orca native ACP harness (`qwen --acp`) + direct headless `qwen -p --yolo --max-subagent-depth 1` and native `qwen review` / `/autofix-pr` skills.'
   }),
   'step-5': freezeProfile({
     id: 'step-5',
@@ -384,10 +447,10 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     orcaNativeTransport: 'acp',
     supportsSubagents: true,
     maxParallelSubagents: 4,
-    nativeSlashCommands: [],
+    nativeSlashCommands: ['/plan', '/review', '/fix', '/test', '/explain'],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'Supports Orca native ACP harness (`agy acp`) + direct headless `agy --mode plan|auto -p=<prompt>` with full subagent capability.'
+    notes: 'Supports Orca native ACP harness (`agy acp`) + direct headless `agy --mode plan|auto -p=<prompt>` with native print-mode slash/skill expansion enabled by default.'
   }),
   'manus-research': freezeProfile({
     id: 'manus-research',

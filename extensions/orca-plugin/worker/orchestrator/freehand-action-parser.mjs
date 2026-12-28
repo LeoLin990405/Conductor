@@ -336,6 +336,10 @@ function normalizeFreehandActionObject(obj) {
     const subagents = validated.fields.subagents
     const skills = validated.fields.skills
     const mcps = validated.fields.mcps
+    const rawSlash = obj.slash_command ?? obj.slashCommand
+    const slashCommand = typeof rawSlash === 'string' && /^\/[a-zA-Z][a-zA-Z0-9_:-]{0,31}$/.test(rawSlash.trim())
+      ? rawSlash.trim().toLowerCase()
+      : ''
     const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 72) : ''
     return {
       action: 'dispatch_worker',
@@ -351,6 +355,7 @@ function normalizeFreehandActionObject(obj) {
       ...(subagents !== undefined ? { subagents } : {}),
       ...(skills !== undefined ? { skills } : {}),
       ...(mcps !== undefined ? { mcps } : {}),
+      ...(slashCommand ? { slashCommand } : {}),
       excludeVendors,
       outputFile,
       withMemory,

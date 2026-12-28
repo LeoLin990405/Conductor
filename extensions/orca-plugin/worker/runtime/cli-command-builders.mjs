@@ -35,12 +35,15 @@ export {
 } from './model-identity-prober.mjs'
 
 export {
+  BLOCKED_HEADLESS_SLASH_COMMANDS,
   SLASH_COMMAND_CATALOG,
   VENDOR_CAPABILITY_PROFILES,
   buildCapabilityMatrix,
   expandSlashCommandPrompt,
+  getSlashToolHint,
   getSubagentToolHint,
   parseSlashInput,
+  resolveHeadlessSlashForVendor,
   resolveProfile,
   resolveVendorSlashDispatch,
   selectBestVendorForSlash

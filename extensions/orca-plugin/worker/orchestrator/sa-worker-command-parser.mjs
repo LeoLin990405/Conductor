@@ -276,6 +276,20 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '', parallel
         ? Math.max(batchCount, overrideCount)
         : overrideCount ?? batchCount
 
+    const rawSlashCmd = act.slashCommand ?? act.slash_command
+    let slashCmd = ''
+    if (rawSlashCmd !== undefined && rawSlashCmd !== null && String(rawSlashCmd).trim() !== '') {
+      if (typeof rawSlashCmd !== 'string') return fail('Invalid dispatch_worker slash_command (must be a string)')
+      const normSlash = rawSlashCmd.trim().toLowerCase()
+      if (!/^\/[a-zA-Z][a-zA-Z0-9_:-]{0,31}$/.test(normSlash)) {
+        return fail(`Invalid dispatch_worker slash_command "${rawSlashCmd}"`)
+      }
+      if (['/login', '/logout', '/clear', '/model', '/exit', '/quit', '/help', '/settings', '/config', '/auth', '/theme'].includes(normSlash)) {
+        return fail(`Interactive slash command "${normSlash}" is blocked in headless worker dispatch`)
+      }
+      slashCmd = normSlash
+    }
+
     const withMemory = Boolean(act.withMemory)
     const parts = ['sa-worker', '--agent', agent, '--role', role]
     if (mode) parts.push('--mode', mode)
@@ -283,6 +297,7 @@ export function compileStructuredDispatchToBash(act, { scratchDir = '', parallel
     if (tier) parts.push('--tier', tier)
     if (model) parts.push('--model', shellSingleQuote(model))
     if (context) parts.push('--context', context)
+    if (slashCmd) parts.push('--slash-cmd', shellSingleQuote(slashCmd))
     if (subagents !== null) parts.push('--subagents', subagents)
     if (parallelCount !== null) parts.push('--parallel-count', String(parallelCount))
     for (const ex of excludeVendors) {

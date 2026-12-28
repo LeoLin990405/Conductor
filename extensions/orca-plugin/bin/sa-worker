@@ -49,6 +49,7 @@ import {
   computeSubagentBudget,
   ensurePiNativeSubagentExtension,
   expandSlashCommandPrompt,
+  getSlashToolHint,
   getSubagentToolHint,
   isAgentExcluded,
   isAgentInVendorCooldown,
@@ -59,6 +60,7 @@ import {
   resolveClaudeMcpArgs,
   resolveClaudeMcpIsolationMode,
   resolveEffectiveModelLabel,
+  resolveHeadlessSlashForVendor,
   resolveOrcaNativeHarnessEligibility,
   resolveProfile,
   resolveWorkerExecutionProfile,
@@ -158,6 +160,7 @@ function parseArgs(argv) {
     idleTimeoutSec: null,
     promptFile: null,
     outputFile: null,
+    slashCmd: null,
     withMemory: false,
     promptParts: []
   }
@@ -188,6 +191,15 @@ function parseArgs(argv) {
     else if (a === '--tier') opts.tier = argv[++i] || null
     else if (a === '--model' || a === '-m') opts.model = argv[++i] || null
     else if (a === '--context') opts.context = argv[++i] || null
+    else if (a === '--slash-cmd' || a.startsWith('--slash-cmd=')) {
+      const rawSc = a === '--slash-cmd' ? argv[++i] : a.slice('--slash-cmd='.length)
+      const checkSc = resolveHeadlessSlashForVendor({ slashCommand: rawSc, prompt: '' })
+      if (!checkSc.ok) {
+        console.error(`[sa-worker] error: ${checkSc.error}`)
+        process.exit(2)
+      }
+      opts.slashCmd = checkSc.command
+    }
     else if (a === '--subagents' || a.startsWith('--subagents=')) {
       const rawVal = a === '--subagents' ? argv[++i] : a.slice('--subagents='.length)
       const parsedSub = parseSubagentsFlag(rawVal)
@@ -967,7 +979,11 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
       executionBackend: opts.backend
     })
     const dryRunToolHint = subagentBudget.maxSubagents > 0 ? getSubagentToolHint(chosen.orcaAgent) : ''
-    const dryRunPrompt = dryRunToolHint ? `${prompt}\n\n${dryRunToolHint}` : prompt
+    const dryRunSlashHint = getSlashToolHint(chosen.orcaAgent)
+    const dryRunSlashApplied = opts.slashCmd
+      ? resolveHeadlessSlashForVendor({ orcaAgent: chosen.orcaAgent, slashCommand: opts.slashCmd, prompt })
+      : { ok: true, mode: 'none', command: null, prompt }
+    const dryRunPrompt = [dryRunSlashApplied.prompt, dryRunToolHint, dryRunSlashHint].filter(Boolean).join('\n\n')
     const modelTag = dryRunModel ? `, model=${dryRunModel}${effModel.isDefault && dryRunModel === effModel.model ? '·默认' : ''}` : ''
     const providerTag = effModel.provider ? `, provider=${effModel.provider}` : ''
     const subagentTag = subagentBudget.maxSubagents > 0 ? `, subagents=${subagentBudget.maxSubagents}` : ''
@@ -997,6 +1013,7 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
         effectiveMcpProfiles: agentSupportsMcpConfigGrant(chosen) ? assignedMcpProfiles : [],
         parallelL1Count,
         subagentBudget,
+        ...(opts.slashCmd ? { slashCommand: opts.slashCmd, slashMode: dryRunSlashApplied.mode } : {}),
         ...(subagentBudget.maxSubagents > 0 && chosen.orcaAgent === 'pi' ? { piSubagentExt: PI_SUBAGENT_EXT_PATH } : {}),
         env: subagentBudget.maxSubagents > 0 ? { SA_MAX_SUBAGENTS: String(subagentBudget.maxSubagents) } : {},
         prompt: dryRunPrompt
@@ -1007,12 +1024,18 @@ function formatCleanErrorSummary(rawErr, maxLen = 240, fallback = 'unknown error
   }
 
   const runOnce = async (agent, { isFailover = false, promptOverride = null } = {}) => {
-    const baseActivePrompt = promptOverride || prompt
+    const slashApplied = opts.slashCmd && !promptOverride
+      ? resolveHeadlessSlashForVendor({ orcaAgent: agent?.orcaAgent, slashCommand: opts.slashCmd, prompt })
+      : { ok: true, mode: 'none', prompt: promptOverride || prompt }
+    const baseActivePrompt = slashApplied.prompt
     const agentToolHint = subagentBudget.maxSubagents > 0 ? getSubagentToolHint(agent?.orcaAgent) : ''
-    const activePrompt =
-      agentToolHint && !baseActivePrompt.includes('[Subagent Tool Hint:')
-        ? `${baseActivePrompt}\n\n${agentToolHint}`
-        : baseActivePrompt
+    const agentSlashHint = getSlashToolHint(agent?.orcaAgent)
+    const withSub = agentToolHint && !baseActivePrompt.includes('[Subagent Tool Hint:')
+      ? `${baseActivePrompt}\n\n${agentToolHint}`
+      : baseActivePrompt
+    const activePrompt = agentSlashHint && !withSub.includes('[Native Slash Hint:')
+      ? `${withSub}\n\n${agentSlashHint}`
+      : withSub
     const profile = resolveWorkerExecutionProfile({
       agent,
       role: opts.role,

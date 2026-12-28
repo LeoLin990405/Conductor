@@ -2,6 +2,13 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [19.4.0] — 2026-12-28
+
+### Added (Verified Native Slash Matrix, `dispatch_worker` `slash_command` Forwarding & `getSlashToolHint`)
+- **Capability Matrix & Hints (`worker/runtime/vendor-capability-matrix.mjs`, `cli-command-builders.mjs`)**: Populates verified headless `nativeSlashCommands` for `antigravity` (`/plan`, `/review`, `/fix`, `/test`, `/explain` via print-mode expansion) and `qwen-code` (`/review`, `/fix`) alongside `claude`; adds `BLOCKED_HEADLESS_SLASH_COMMANDS` (blocks interactive/auth commands such as `/login`, `/clear`, `/model`, `/logout`, `/exit`), `getSlashToolHint(orcaAgent)` (vendor-tailored native slash/skill hints including `zcode` plugin commands & local skills), and `resolveHeadlessSlashForVendor()`.
+- **Structured Forwarding (`freehand-action-parser.mjs`, `sa-worker-command-parser.mjs`, `bin/sa-worker`)**: Accepts optional `slash_command` on `dispatch_worker`, rejects blocked/injected values, single-quotes to `--slash-cmd '/xxx'`, resolves `native_slash` vs `prompt_emulated` per target vendor in `sa-worker`, and appends `[Native Slash Hint: ...]` in both dry-run and live execution.
+- **Tests (`tests/v194-agent-slash-commands.test.mjs`)**: Verifies native command matrices, blocked interactive commands, native vs `prompt_emulated` fallback, vendor hints, safe compilation, and `bin/sa-worker --dry-run --slash-cmd /review`.
+
 ## [19.3.1] — 2026-12-28
 
 ### Added & Changed (HomeLab OS Incident Bus Watchdog Fusion & HDD-Sleep Offload Guard)
