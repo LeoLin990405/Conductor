@@ -23,6 +23,7 @@ const SECRET_CONFIG_KEY_RE =
 
 const OPTIONAL_BUNDLE_IDS = Object.freeze([
   'homelab-os',
+  'homelab-watchdog',
   'memory-lifecycle',
   'skill-hub',
   'harness-profiles',

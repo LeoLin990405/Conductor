@@ -35,9 +35,9 @@ function makeRpcResponse(id, payload, status = 200) {
   }
 }
 
-test('v19.0: HOMELAB_READONLY_TOOLS expands 37 -> 40 and keeps write/power tools strictly outside', () => {
-  assert.equal(HOMELAB_READONLY_TOOLS.length, 40)
-  for (const tool of ['homelab_task_queue', 'homelab_jobs_get', 'homelab_power_mode_status']) {
+test('v19.0+: HOMELAB_READONLY_TOOLS includes incidents_list (41 total) and keeps write/power/incident-ops tools strictly outside', () => {
+  assert.equal(HOMELAB_READONLY_TOOLS.length, 41)
+  for (const tool of ['homelab_task_queue', 'homelab_jobs_get', 'homelab_power_mode_status', 'homelab_incidents_list']) {
     assert.equal(isHomelabToolAllowed(tool), true, `expected ${tool} to be read-only allowed`)
   }
   for (const writeTool of [
@@ -45,7 +45,11 @@ test('v19.0: HOMELAB_READONLY_TOOLS expands 37 -> 40 and keeps write/power tools
     'homelab_task_claim',
     'homelab_task_heartbeat',
     'homelab_task_complete',
-    'homelab_power_mode_switch'
+    'homelab_power_mode_switch',
+    'homelab_incident_report',
+    'homelab_incident_claim',
+    'homelab_incident_update',
+    'homelab_incident_resolve'
   ]) {
     assert.equal(isHomelabToolAllowed(writeTool), false, `expected ${writeTool} to stay outside read-only list`)
     assert.equal(HOMELAB_READONLY_TOOLS.includes(writeTool), false)
@@ -201,7 +205,7 @@ test('v19.0: rankComputeNodes filters offline, blockedHosts (case/prefix), missi
   assert.equal(best.tempC, 42)
   assert.ok(Array.isArray(best.reasons) && best.reasons.length > 0)
   assert.deepEqual(Object.keys(best).sort(), [
-    'freeSlots', 'id', 'idleScore', 'memAvailGb', 'name', 'reasons', 'role', 'spinningHdds', 'tempC', 'tools'
+    'freeSlots', 'id', 'idleScore', 'memAvailGb', 'name', 'os', 'reasons', 'role', 'runner', 'sleepingHdd', 'spinningHdds', 'tempC', 'tools'
   ])
 
   // With avoidSpinningHdds: false, high idleScore + free slots spinning HDD ranks ahead

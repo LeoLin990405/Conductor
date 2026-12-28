@@ -2,6 +2,20 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [19.3.1] — 2026-12-28
+
+### Added & Changed (HomeLab OS Incident Bus Watchdog Fusion & HDD-Sleep Offload Guard)
+- **Watchdog Service & Scheduler (`worker/orchestrator/homelab-watchdog-service.mjs`, `worker/main.mjs`)**: Bridges `homelab-watchdog.mjs` into the worker runtime with non-blocking 5-min periodic polling (90s initial delay, single-instance lock) and quota-aware agent selection (`pickWatchdogAgent` routes around depleted quota among `agy` / `claude` / `codex`). Strictly enforces Option A defaults (`mode: 'plan'`, daily cap 5, 30m per-fingerprint cooldown, storm breaker, `m2`/`q2c` hard-isolated); keeps `worker/main.mjs` at `598` lines (`<= 600` guard).
+- **Capability Kernel & RPC Parity (`plugin-bundles.mjs`, `plugin-kernel.mjs`, `homelab-rpc.mjs`, `supervisorApi.ts`)**: Adds 10th canonical bundle `homelab-watchdog` (optional, requires `super-core` + `homelab-os`, disabled cleanly under `minimal` profile); registers `supervisor.watchdogStatus` and `supervisor.watchdogTick` (manual default `dryRun: true`, `mode: 'plan'`) inside `homelab-rpc.mjs` (`314/320` lines) with 1:1 `RPC_METHODS` parity.
+- **Incident Watchdog Card (`editor/src/components/rail/IncidentWatchdogCard.tsx`, `FleetHomelabPanel.tsx`)**: Displays `plan` badge, active incident count, storm breaker status, daily wakeup budget (`x / 5`), selected agent, compact incident rows, and `预演巡检` / `只读诊断唤醒` controls.
+- **Compute Offload HDD-Sleep Guard (`worker/runtime/homelab-compute-offload.mjs`)**: `rankComputeNodes()` skips sleeping HDD NASes (`hddSleeping` / `standby`) by default and exposes `os` / `runner` (`powershell-tar` for Windows vs `rsync`).
+- **Tests (`tests/v193-watchdog-fusion.test.mjs`, `tests/v180-homelab-brain-rpc.test.mjs`, `tests/v190-plugin-kernel.test.mjs`, `tests/v190-homelab-p0p1.test.mjs`)**: Verifies quota routing, status snapshot, pause/disable & Option A guardrails, 10 bundles, 10 `homelab-rpc` handlers, HDD sleep filtering, and runner tagging.
+
+## [19.3.0] — 2026-12-28
+
+### Added (HomeLab OS Incident Bus Watchdog Runtime)
+- **`worker/runtime/homelab-watchdog.mjs` & `homelab-os-client.mjs`**: Adds read-only `homelab_incidents_list` to `HOMELAB_READONLY_TOOLS` (`40 → 41`), isolates write tools (`homelab_incident_claim`, `homelab_incident_update`, `homelab_incident_resolve`) inside `WATCHDOG_ALLOWED_TOOLS`, and implements Option A read-only `plan` escalation with storm circuit-breaker, `blockedHosts` (`m2`/`q2c`), 30m cooldown, and `0o600` daily budget ledger (`~/.conductor/homelab-watchdog-budget.json`).
+
 ## [19.2.0] — 2026-12-28
 
 ### Added & Changed (Interactive Ponytail Switcher & Automated Memory Self-Management → `memfw` Handoff)

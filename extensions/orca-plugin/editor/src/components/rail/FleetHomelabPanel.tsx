@@ -15,6 +15,7 @@ import {
   TaskQueueSnapshot
 } from '../../lib/types'
 import { VectorPipelineCard } from './VectorPipelineCard'
+import { IncidentWatchdogCard } from './IncidentWatchdogCard'
 
 export interface FleetHomelabPanelProps {
   snap: SupervisorSnapshot
@@ -491,6 +492,8 @@ export function FleetHomelabPanel({ snap, probing, onProbe, onToast }: FleetHome
           </div>
         </div>
       )}
+
+      <IncidentWatchdogCard onToast={onToast} />
 
       <div className="fd-hl-card">
         <div className="fd-hl-card-head">

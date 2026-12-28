@@ -99,7 +99,7 @@ function validateTaskId(tool, rawTaskId) {
  */
 export function rankComputeNodes(
   taskQueue,
-  { avoidSpinningHdds = true, blockedHosts = DEFAULT_BLOCKED_HOSTS, requiredTools = [] } = {}
+  { avoidSpinningHdds = true, avoidSleepingHdds = true, blockedHosts = DEFAULT_BLOCKED_HOSTS, requiredTools = [] } = {}
 ) {
   const blockedSet = normalizeBlockedSet(blockedHosts)
   const reqTools = normalizeToolsList(requiredTools).map((t) => t.toLowerCase())
@@ -132,6 +132,14 @@ export function rankComputeNodes(
     const spinningHdds = Boolean(
       node.spinningHdds ?? node.spinning_hdds ?? node.hasSpinningHdd ?? node.has_spinning_hdd ?? (storageType === 'hdd')
     )
+    const hddPowerState = String(node.hddPowerState ?? node.hdd_power_state ?? node.diskPowerState ?? '').trim().toLowerCase()
+    const sleepingHdd = Boolean(
+      node.hddSleeping ?? node.hdd_sleeping ?? node.sleepingHdd ?? node.sleeping_hdd ??
+      node.standby ?? (spinningHdds && hddPowerState === 'standby')
+    )
+    if (avoidSleepingHdds && sleepingHdd) continue
+    const osName = String(node.os ?? node.platform ?? '').trim().toLowerCase()
+    const runner = String(node.runner ?? (osName.startsWith('win') ? 'powershell-tar' : 'rsync')).trim().toLowerCase()
     const load1 = finiteNum(node.load1 ?? node.load_1m ?? node.load?.['1m'])
     const cores = finiteNum(node.cores ?? node.cpuCores ?? node.cpu_cores)
     const loadRatio =
@@ -149,7 +157,7 @@ export function rankComputeNodes(
 
     candidates.push({
       id, name: String(node.name ?? node.label ?? id).trim(), role: String(node.role ?? '').trim(),
-      idleScore, freeSlots, memAvailGb, tempC, spinningHdds, tools, reasons, _loadRatio: loadRatio
+      idleScore, freeSlots, memAvailGb, tempC, spinningHdds, sleepingHdd, os: osName || undefined, runner, tools, reasons, _loadRatio: loadRatio
     })
   }
 

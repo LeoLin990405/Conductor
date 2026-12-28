@@ -59,6 +59,8 @@ export const RPC_METHODS = {
   MEMORY_LIFECYCLE_PROCESS: 'supervisor.memoryLifecycleProcess',
   MEMORY_HANDOFF_STATUS: 'supervisor.memoryHandoffStatus',
   MEMORY_HANDOFF_RUN: 'supervisor.memoryHandoffRun',
+  WATCHDOG_STATUS: 'supervisor.watchdogStatus',
+  WATCHDOG_TICK: 'supervisor.watchdogTick',
   PLUGIN_STATUS: 'supervisor.pluginStatus',
   // supervisor.* — attention, HITL interrupts, advisor & dispatch approval
   ANSWER_ATTENTION: 'supervisor.answerAttention',
@@ -433,6 +435,12 @@ export const supervisorApi = {
       summary: Record<string, any>
       error: string | null
     }>(RPC_METHODS.MEMORY_HANDOFF_RUN, params, 30000),
+
+  getWatchdogStatus: () =>
+    callWorker<Record<string, any>>(RPC_METHODS.WATCHDOG_STATUS, {}, 12000),
+
+  runWatchdogTick: (params: { dryRun?: boolean; agent?: string } = {}) =>
+    callWorker<Record<string, any>>(RPC_METHODS.WATCHDOG_TICK, { dryRun: true, ...params }, 130000),
 
   getPluginKernelStatus: () =>
     callWorker<PluginKernelStatusSnapshot>(RPC_METHODS.PLUGIN_STATUS, {}, 10000),

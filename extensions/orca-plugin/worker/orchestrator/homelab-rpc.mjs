@@ -30,6 +30,8 @@ import {
 } from '../runtime/index.mjs'
 import { buildDefaultKernelStatus } from './plugin-bundles.mjs'
 import { readMemoryHandoffStatus, runAutoMemoryHandoffCycle } from './auto-memory-handoff.mjs'
+import { getWatchdogStatusSnapshot, pickWatchdogAgent } from './homelab-watchdog-service.mjs'
+import { runWatchdogTick } from '../runtime/index.mjs'
 
 function safeErrorText(err) {
   return redactSecretTokens(String(err?.message || err || 'Unknown error')).slice(0, 260)
@@ -288,6 +290,24 @@ export function registerHomelabHandlers(ctx) {
       dreamCheck: Boolean(input?.dreamCheck),
       vaultRoot: typeof ctx?.memfwVaultRoot === 'string' ? ctx.memfwVaultRoot : undefined,
       threadsBaseDir: typeof ctx?.threadsBaseDir === 'string' ? ctx.threadsBaseDir : undefined
+    })
+  )))
+
+  trackDisposable(orca.panels.handle('supervisor.watchdogStatus', async () => (
+    getWatchdogStatusSnapshot({
+      callTool: d.callTool,
+      policy: ctx?.getPolicy?.() || {},
+      roster: ctx?.getRoster?.() || [],
+      lastTick: ctx?.getWatchdogLastTick?.() || null
+    })
+  )))
+
+  trackDisposable(orca.panels.handle('supervisor.watchdogTick', async (input) => (
+    runWatchdogTick({
+      dryRun: input?.dryRun !== false,
+      mode: 'plan',
+      agent: pickWatchdogAgent(ctx?.getRoster?.() || [], input?.agent),
+      callTool: d.callTool
     })
   )))
 }

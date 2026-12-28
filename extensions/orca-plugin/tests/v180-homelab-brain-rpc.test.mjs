@@ -272,7 +272,7 @@ test('v18.0 homelab-rpc: registers 4 handlers (no duplicate probeFleet), enforce
       }
     })
 
-    // Exact 8 handlers (incl. knowledgeVectorRun, pluginStatus & v19.2 memoryHandoff*); must NOT double-register supervisor.probeFleet
+    // Exact 10 handlers (incl. knowledgeVectorRun, pluginStatus, memoryHandoff* & v19.3 watchdog*); must NOT double-register supervisor.probeFleet
     assert.deepEqual(
       [...fake.handlers.keys()].sort(),
       [
@@ -283,7 +283,9 @@ test('v18.0 homelab-rpc: registers 4 handlers (no duplicate probeFleet), enforce
         'supervisor.memoryHandoffStatus',
         'supervisor.memoryLifecycleProcess',
         'supervisor.memoryLifecycleStatus',
-        'supervisor.pluginStatus'
+        'supervisor.pluginStatus',
+        'supervisor.watchdogStatus',
+        'supervisor.watchdogTick'
       ]
     )
 

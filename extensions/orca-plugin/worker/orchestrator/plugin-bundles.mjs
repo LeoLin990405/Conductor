@@ -41,6 +41,17 @@ const BUNDLE_SPECS = Object.freeze([
     handlerKey: 'registerHomelabHandlers'
   }),
   Object.freeze({
+    id: 'homelab-watchdog',
+    optional: true,
+    defaultEnabled: true,
+    requires: Object.freeze(['super-core', 'homelab-os']),
+    provides: Object.freeze([
+      'supervisor.watchdogStatus',
+      'supervisor.watchdogTick'
+    ]),
+    handlerKey: 'registerWatchdogHandlers'
+  }),
+  Object.freeze({
     id: 'memory-lifecycle',
     optional: true,
     defaultEnabled: true,

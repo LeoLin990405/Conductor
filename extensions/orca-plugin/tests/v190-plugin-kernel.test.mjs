@@ -339,12 +339,13 @@ test('createAgentKernel.dumpConfig returns deterministic secret-free snapshot', 
   assert.doesNotMatch(text, /fake-bearer-value-666/)
 })
 
-test('createConductorBundles & buildDefaultKernelStatus stay read-only and cover all 9 bundles', async () => {
+test('createConductorBundles & buildDefaultKernelStatus stay read-only and cover all 10 bundles', async () => {
   const bundles = createConductorBundles()
   const expectedIds = [
     'super-core',
     'supervisor-chat',
     'homelab-os',
+    'homelab-watchdog',
     'memory-lifecycle',
     'skill-hub',
     'harness-profiles',
@@ -356,7 +357,7 @@ test('createConductorBundles & buildDefaultKernelStatus stay read-only and cover
 
   const comp = resolvePluginComposition({ bundles, profile: 'default' })
   assert.equal(comp.ok, true)
-  assert.equal(comp.ordered.length, 9)
+  assert.equal(comp.ordered.length, 10)
 
   const minComp = resolvePluginComposition({ bundles, profile: 'minimal' })
   assert.equal(minComp.ok, true)
@@ -374,8 +375,8 @@ test('createConductorBundles & buildDefaultKernelStatus stay read-only and cover
   assert.equal(snapshot.ok, true)
   assert.equal(snapshot.profile, 'minimal')
   assert.equal(snapshot.counts.active, 2)
-  assert.equal(snapshot.counts.total, 9)
-  assert.equal(snapshot.counts.disabled, 7)
+  assert.equal(snapshot.counts.total, 10)
+  assert.equal(snapshot.counts.disabled, 8)
   assert.equal(snapshot.config.profile, 'minimal')
 })
 
@@ -412,8 +413,8 @@ test('homelab-rpc forwards taskQueue & powerMode and registers supervisor.plugin
   const pluginStatus = await fake.call('supervisor.pluginStatus', { profile: 'minimal' })
   assert.equal(pluginStatus.ok, true)
   assert.equal(pluginStatus.profile, 'minimal')
-  assert.equal(pluginStatus.counts.total, 9)
-  assert.equal(pluginStatus.counts.disabled, 7)
+  assert.equal(pluginStatus.counts.total, 10)
+  assert.equal(pluginStatus.counts.disabled, 8)
 
   // Live attached agentKernel takes precedence
   const liveFake = makeFakeOrca()

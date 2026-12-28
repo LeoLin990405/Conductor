@@ -30,7 +30,7 @@ export const HOMELAB_READONLY_TOOLS = Object.freeze([
   'router_overview',
   'compute_k3s_overview', 'compute_k3s_pods', 'compute_k3s_events',
   'compute_longhorn_status', 'compute_velero_status', 'compute_workloads',
-  'homelab_task_queue', 'homelab_jobs_get', 'homelab_power_mode_status'
+  'homelab_task_queue', 'homelab_jobs_get', 'homelab_power_mode_status', 'homelab_incidents_list'
 ])
 
 const READONLY_TOOL_SET = new Set(HOMELAB_READONLY_TOOLS)

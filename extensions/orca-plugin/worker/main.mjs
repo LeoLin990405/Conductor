@@ -42,6 +42,7 @@ import {
 import { startCodexBarStatusBar } from './orchestrator/codexbar-statusbar.mjs'
 import { registerToolkitUtilityCommands } from './orchestrator/toolkit-commands.mjs'
 import { startAutoMemoryHandoff } from './orchestrator/auto-memory-handoff.mjs'
+import { startHomelabWatchdogScheduler } from './orchestrator/homelab-watchdog-service.mjs'
 
 export {
   computeStatusBarPayload,
@@ -499,6 +500,7 @@ export function createWorkerRuntime(orca, options = {}) {
     registerToolkitUtilityCommands(orca, { trackDisposable })
     startCodexBarStatusBar(orca, { trackDisposable, disablePoller: Boolean(options.disablePoller) })
     startAutoMemoryHandoff({ trackDisposable, disablePoller: Boolean(options.disablePoller), getPolicy: () => superAgent.getSnapshot()?.policy || {}, isPaused: () => Boolean(autoScheduler.getSnapshot()?.paused), threadsBaseDir: options.supervisorChatOptions?.threadsBaseDir, vaultRoot: options.memfwVaultRoot })
+    startHomelabWatchdogScheduler({ trackDisposable, disablePoller: Boolean(options.disablePoller), getPolicy: () => superAgent.getSnapshot()?.policy || {}, getRoster: () => superAgent.getSnapshot()?.roster || [], isPaused: () => Boolean(autoScheduler.getSnapshot()?.paused) })
     registerEvents()
     registerHooks()
 
