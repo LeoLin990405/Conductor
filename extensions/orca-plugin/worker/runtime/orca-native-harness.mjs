@@ -47,15 +47,14 @@ function sleepMs(ms, signal = null) {
   if (!ms || ms <= 0) return Promise.resolve()
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve()
-    const timer = setTimeout(() => {
-      if (signal) signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    timer.unref?.()
     const onAbort = () => {
       clearTimeout(timer)
       resolve()
     }
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
     if (signal) signal.addEventListener('abort', onAbort, { once: true })
   })
 }

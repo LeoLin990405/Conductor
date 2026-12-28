@@ -31,18 +31,18 @@ import {
   openWorkspaceCustomEditor,
   refreshOrcaContext as refreshOrcaContextHelper,
   registerPanelHandlers,
+  registerToolkitUtilityCommands,
   resolveFocusedProjectId as resolveFocusedProjectIdHelper,
   resolveWorkbenchTarget,
   sanitizeErrorText,
   slimSnapshotForTransport,
+  startAutoMemoryHandoff,
+  startCodexBarStatusBar,
+  startHomelabWatchdogScheduler,
   startSupervisorControlSocket,
   syncSkillHubPacks,
   syncSuperStatusIntoState
 } from './orchestrator/index.mjs'
-import { startCodexBarStatusBar } from './orchestrator/codexbar-statusbar.mjs'
-import { registerToolkitUtilityCommands } from './orchestrator/toolkit-commands.mjs'
-import { startAutoMemoryHandoff } from './orchestrator/auto-memory-handoff.mjs'
-import { startHomelabWatchdogScheduler } from './orchestrator/homelab-watchdog-service.mjs'
 
 export {
   computeStatusBarPayload,
