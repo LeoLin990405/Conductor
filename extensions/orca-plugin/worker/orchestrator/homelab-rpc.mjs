@@ -29,6 +29,7 @@ import {
   triggerKnowledgeVectorRun
 } from '../runtime/index.mjs'
 import { buildDefaultKernelStatus } from './plugin-bundles.mjs'
+import { readMemoryHandoffStatus, runAutoMemoryHandoffCycle } from './auto-memory-handoff.mjs'
 
 function safeErrorText(err) {
   return redactSecretTokens(String(err?.message || err || 'Unknown error')).slice(0, 260)
@@ -275,4 +276,18 @@ export function registerHomelabHandlers(ctx) {
       }
     })
   )
+
+  trackDisposable(orca.panels.handle('supervisor.memoryHandoffStatus', async () => (
+    readMemoryHandoffStatus({ memoryBaseDir: d.baseDir })
+  )))
+
+  trackDisposable(orca.panels.handle('supervisor.memoryHandoffRun', async (input) => (
+    runAutoMemoryHandoffCycle({
+      memoryBaseDir: d.baseDir,
+      dryRun: input?.dryRun === true,
+      dreamCheck: Boolean(input?.dreamCheck),
+      vaultRoot: typeof ctx?.memfwVaultRoot === 'string' ? ctx.memfwVaultRoot : undefined,
+      threadsBaseDir: typeof ctx?.threadsBaseDir === 'string' ? ctx.threadsBaseDir : undefined
+    })
+  )))
 }

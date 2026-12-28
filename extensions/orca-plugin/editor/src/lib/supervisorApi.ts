@@ -57,6 +57,8 @@ export const RPC_METHODS = {
   KNOWLEDGE_VECTOR_RUN: 'supervisor.knowledgeVectorRun',
   MEMORY_LIFECYCLE_STATUS: 'supervisor.memoryLifecycleStatus',
   MEMORY_LIFECYCLE_PROCESS: 'supervisor.memoryLifecycleProcess',
+  MEMORY_HANDOFF_STATUS: 'supervisor.memoryHandoffStatus',
+  MEMORY_HANDOFF_RUN: 'supervisor.memoryHandoffRun',
   PLUGIN_STATUS: 'supervisor.pluginStatus',
   // supervisor.* — attention, HITL interrupts, advisor & dispatch approval
   ANSWER_ATTENTION: 'supervisor.answerAttention',
@@ -411,6 +413,26 @@ export const supervisorApi = {
       { dryRun: true, ...params },
       20000
     ),
+
+  getMemoryHandoffStatus: () =>
+    callWorker<{
+      ok: boolean
+      handoffDir: string
+      queuePending: number
+      lastRunAt: number | null
+      lastStatusOk: boolean | null
+      lastSummary: Record<string, any> | null
+      lastError: string | null
+    }>(RPC_METHODS.MEMORY_HANDOFF_STATUS, {}, 10000),
+
+  runMemoryHandoff: (params: { dryRun?: boolean; dreamCheck?: boolean } = {}) =>
+    callWorker<{
+      ok: boolean
+      dryRun: boolean
+      lastRunAt: number
+      summary: Record<string, any>
+      error: string | null
+    }>(RPC_METHODS.MEMORY_HANDOFF_RUN, params, 30000),
 
   getPluginKernelStatus: () =>
     callWorker<PluginKernelStatusSnapshot>(RPC_METHODS.PLUGIN_STATUS, {}, 10000),

@@ -1,6 +1,7 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import { ArrowLeft, Copy, Link2, RefreshCw, Search, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { copyTextToClipboard, formatRelativeTime } from '../../../../ui-shared/ipc'
+import { supervisorApi } from '../../lib/supervisorApi'
 import { MarkdownBody } from '../MarkdownBody'
 
 interface MemoryMemfwTabProps {
@@ -44,9 +45,50 @@ export function MemoryMemfwTab({
 }: MemoryMemfwTabProps) {
   const privacyAudit = memfwHealth?.privacyAudit || null
   const privacyAffected = Number(privacyAudit?.affectedCount || 0)
+  const [handoffStatus, setHandoffStatus] = useState<any>(null)
+  const [handoffRunning, setHandoffRunning] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    supervisorApi.getMemoryHandoffStatus().then((res) => { if (alive) setHandoffStatus(res) }).catch(() => {})
+    return () => { alive = false }
+  }, [])
+
+  const triggerHandoff = async () => {
+    if (handoffRunning) return
+    setHandoffRunning(true)
+    try {
+      const res = await supervisorApi.runMemoryHandoff({ dryRun: false })
+      const s = res?.summary || {}
+      onToast(res?.ok ? `已沉淀交接：整理 ${s.consolidated ?? 0} 条 · 导出 ${s.exportedSignals ?? 0} 条信号` : `交接部分异常：${res?.error || '未知错误'}`)
+      const next = await supervisorApi.getMemoryHandoffStatus()
+      setHandoffStatus(next)
+    } catch (err: any) {
+      onToast(`交接失败：${err?.message || err}`)
+    } finally {
+      setHandoffRunning(false)
+    }
+  }
 
   return (
     <>
+      {handoffStatus && (
+        <div className="fd-memfw-health">
+          <div className="fd-row-gap">
+            <span className={`fd-status-pill ${handoffStatus.lastError ? 'tone-warn' : 'tone-ok'}`}>
+              自动交接
+            </span>
+            <span className="fd-subtle-meta tnum">
+              队列 {handoffStatus.queuePending ?? 0} · {handoffStatus.lastRunAt ? `上次 ${formatRelativeTime(handoffStatus.lastRunAt)}` : '每 30m 自动'}
+              {handoffStatus.lastSummary?.distillReadyCount ? ` · 待沉淀 ${handoffStatus.lastSummary.distillReadyCount}` : ''}
+            </span>
+          </div>
+          <button type="button" className="fd-btn-ghost fd-btn-xs" disabled={handoffRunning} onClick={triggerHandoff}>
+            <RefreshCw size={11} className={handoffRunning ? 'fd-spin' : ''} />
+            <span>{handoffRunning ? '交接中…' : '立即交接'}</span>
+          </button>
+        </div>
+      )}
       {memfwHealth && (
         <div className="fd-memfw-health">
           <div className="fd-row-gap">

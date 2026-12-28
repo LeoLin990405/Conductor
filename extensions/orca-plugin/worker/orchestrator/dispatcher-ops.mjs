@@ -25,7 +25,9 @@ import path from 'node:path'
 
 import {
   checkLanceDbHealth,
+  classifyTaskMemoryAdmission,
   compileBlackboardBrief,
+  enqueueMemoryCandidate,
   readSessionBlackboard,
   recallHydratedMemories,
   redactSecretTokens,
@@ -663,12 +665,97 @@ export async function executeInProcessDispatcherOp(
       }
     }
 
+    if (op === 'status') {
+      const readStatus =
+        typeof homelabDeps?.readMemoryHandoffStatus === 'function'
+          ? homelabDeps.readMemoryHandoffStatus
+          : (await import('./auto-memory-handoff.mjs')).readMemoryHandoffStatus
+      const st = readStatus({ memoryBaseDir: homelabDeps?.memoryBaseDir })
+      const last = st.lastSummary || {}
+      return {
+        ok: true,
+        op: 'status',
+        output: JSON.stringify({
+          queuePending: st.queuePending,
+          lastRunAt: st.lastRunAt,
+          exportedTurns: last.exportedTurns ?? 0,
+          exportedSignals: last.exportedSignals ?? 0,
+          withheldCount: last.withheldCount ?? 0,
+          distillReadyCount: last.distillReadyCount ?? 0,
+          lancedbOnline: last.lancedbOnline ?? false,
+          handoffDir: st.handoffDir
+        }, null, 2),
+        summary: `记忆队列 ${st.queuePending} 条待处理 · 交接 ${st.lastRunAt ? '已运行' : '待首次运行'}`
+      }
+    }
+
+    if (op === 'enqueue') {
+      const text = redactSecretTokens(String(act.content || act.text || '').trim())
+      if (!text) {
+        return { ok: false, op: 'enqueue', output: '', summary: '入队记忆失败', error: 'memory enqueue requires non-empty content' }
+      }
+      const item = {
+        text,
+        title: redactSecretTokens(String(act.title || text.slice(0, 64))).trim(),
+        taskId: effThreadId,
+        source: String(act.source || 'super-agent'),
+        kind: String(act.kind || 'lesson'),
+        anchor: Boolean(act.anchor)
+      }
+      const adm = classifyTaskMemoryAdmission(item)
+      if (!adm?.admit) {
+        return {
+          ok: true,
+          op: 'enqueue',
+          output: `skipped by admission gate (${adm?.reason || 'low_signal'})`,
+          summary: `记忆准入已跳过 (${adm?.reason || 'low_signal'})`
+        }
+      }
+      const qRes = enqueueMemoryCandidate(homelabDeps?.memoryBaseDir, item)
+      return {
+        ok: Boolean(qRes?.ok !== false),
+        op: 'enqueue',
+        output: `enqueued to memory queue (pending=${qRes?.pending ?? '?'})`,
+        summary: '已加入异步记忆队列'
+      }
+    }
+
+    if (op === 'handoff') {
+      const dryRun = act.commit !== true
+      try {
+        const runCycle =
+          typeof homelabDeps?.runAutoMemoryHandoffCycle === 'function'
+            ? homelabDeps.runAutoMemoryHandoffCycle
+            : (await import('./auto-memory-handoff.mjs')).runAutoMemoryHandoffCycle
+        const res = await runCycle({
+          threadsBaseDir: effBaseDir,
+          memoryBaseDir: homelabDeps?.memoryBaseDir,
+          dryRun,
+          dreamCheck: Boolean(act.dreamCheck)
+        })
+        return {
+          ok: Boolean(res?.ok),
+          op: 'handoff',
+          output: redactSecretTokens(JSON.stringify(res?.summary || {})).slice(0, 4000),
+          summary: `${dryRun ? '预演' : '完成'} memfw 沉淀交接 (${res?.summary?.exportedSignals ?? 0} 条信号)`
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          op: 'handoff',
+          output: '',
+          summary: 'memfw 交接异常',
+          error: redactSecretTokens(err instanceof Error ? err.message : String(err)).slice(0, 260)
+        }
+      }
+    }
+
     return {
       ok: false,
       op,
       output: '',
       summary: '不支持的 memory 操作',
-      error: `Unsupported memory op "${op}" (expected read|append|replace|search_memfw)`
+      error: `Unsupported memory op "${op}" (expected read|append|replace|search_memfw|search_lancedb|status|enqueue|handoff)`
     }
   }
 

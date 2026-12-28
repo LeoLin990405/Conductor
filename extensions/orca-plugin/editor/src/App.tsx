@@ -260,6 +260,7 @@ export default function App() {
             setMemoryTab(t)
             setMemoryOpen(true)
           }}
+          onSavePolicy={(patch) => actions.handleSavePolicy(patch)}
           showRail={showRail}
           onToggleRail={() => setShowRail((v) => !v)}
           refreshing={session.refreshing}

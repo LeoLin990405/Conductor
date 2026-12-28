@@ -41,6 +41,7 @@ import {
 } from './orchestrator/index.mjs'
 import { startCodexBarStatusBar } from './orchestrator/codexbar-statusbar.mjs'
 import { registerToolkitUtilityCommands } from './orchestrator/toolkit-commands.mjs'
+import { startAutoMemoryHandoff } from './orchestrator/auto-memory-handoff.mjs'
 
 export {
   computeStatusBarPayload,
@@ -497,26 +498,23 @@ export function createWorkerRuntime(orca, options = {}) {
     registerCommands()
     registerToolkitUtilityCommands(orca, { trackDisposable })
     startCodexBarStatusBar(orca, { trackDisposable, disablePoller: Boolean(options.disablePoller) })
+    startAutoMemoryHandoff({ trackDisposable, disablePoller: Boolean(options.disablePoller), getPolicy: () => superAgent.getSnapshot()?.policy || {}, isPaused: () => Boolean(autoScheduler.getSnapshot()?.paused), threadsBaseDir: options.supervisorChatOptions?.threadsBaseDir, vaultRoot: options.memfwVaultRoot })
     registerEvents()
     registerHooks()
 
-    // Keep StepFun (`pi`) managed subagent extension synced into ~/.pi/agent/extensions/
-    // so Orca native `jsonl-rpc` Chat sessions expose the bounded `subagent` tool too.
-    try {
-      ensurePiNativeSubagentExtension()
-    } catch {
-      // non-fatal best-effort
-    }
+    // Keep StepFun (`pi`) managed subagent extension synced for native jsonl-rpc sessions.
+    try { ensurePiNativeSubagentExtension() } catch { /* non-fatal */ }
 
     await syncSettings()
-    await refreshOrcaContext()
-    await superAgent.refreshEnvironment(true).catch(() => {})
-    if (!options.disablePoller) {
-      superAgent.startAsyncBriefScheduler()
-      autoScheduler.start(30_000)
-      void runDrainHandoffInbox()
-      handoffInboxTimer = setInterval(() => void runDrainHandoffInbox(), 3000)
-      handoffInboxTimer.unref?.()
+    const warmEnv = async () => {
+      await refreshOrcaContext().catch(() => {})
+      if (disposed) return
+      await superAgent.refreshEnvironment(true).catch(() => {})
+      if (!disposed) { syncSuperStatus(superAgent.getSnapshot(), autoScheduler.getSnapshot()); await updateStatusBar().catch(() => {}) }
+    }
+    if (options.disablePoller) { await warmEnv() } else {
+      void warmEnv(); superAgent.startAsyncBriefScheduler(); autoScheduler.start(30_000)
+      void runDrainHandoffInbox(); handoffInboxTimer = setInterval(() => void runDrainHandoffInbox(), 3000); handoffInboxTimer.unref?.()
     }
     if (resolvedControlSocketPath) {
       try {
@@ -539,7 +537,6 @@ export function createWorkerRuntime(orca, options = {}) {
       }
     }
     syncSuperStatus(superAgent.getSnapshot(), autoScheduler.getSnapshot())
-    await updateStatusBar()
   }
 
   const stop = async () => {

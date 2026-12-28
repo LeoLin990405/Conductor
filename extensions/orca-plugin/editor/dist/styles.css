@@ -803,6 +803,7 @@ html.dark {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: transform var(--dur-press) var(--ease-out), background-color 120ms ease, color 120ms ease;
 }
 .fd-topbar-ghost:hover { background: var(--bg-hover); color: var(--ink-1); }
@@ -902,10 +903,25 @@ html.dark {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-out), filter 120ms ease;
 }
+.fd-ponytail-pill:hover { filter: brightness(0.96); }
+.fd-ponytail-pill:active { transform: scale(0.97); }
 .fd-ponytail-pill.is-lite { color: var(--signal-info); border-color: var(--signal-info-border); background: var(--signal-info-soft); }
 .fd-ponytail-pill.is-full { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 .fd-ponytail-pill.is-ultra { color: var(--warn); border-color: var(--warn-border); background: var(--warn-soft); }
+.fd-ponytail-popover { width: 256px; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.fd-ponytail-opt {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: var(--ink-1); text-align: left; cursor: pointer;
+}
+.fd-ponytail-opt:hover { background: var(--bg-hover); }
+.fd-ponytail-opt.is-active { background: var(--bg-recessed); }
+.fd-ponytail-opt-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.fd-ponytail-opt-name { font-size: 12px; font-weight: 600; }
+.fd-ponytail-opt-desc { font-size: 10.5px; color: var(--ink-2); }
 
 /* Thread Picker */
 .fd-thread-bar {

@@ -672,7 +672,13 @@ export async function openSuperWorkbenchForRuntime({
     targetWorkspaceId: resolvedWorkspaceId || null,
     fileName: 'super-agent.superagent',
     homeRelativePath: '.conductor/super-agent.superagent',
-    defaultContent: { kind: 'conductor-super-agent', version: 6 }
+    defaultContent: {
+      kind: 'conductor-super-agent',
+      version: 6,
+      _readme: 'Conductor Super-Agent 工作台入口文件。请切回右上角「钢笔尖」图形工作台视图（无需手动编辑本文件）。',
+      _shortcuts: { openWorkbench: 'Cmd+Alt+S / Ctrl+Alt+S' },
+      _tip: '已写入 .git/info/exclude，不会污染 git status。'
+    }
   })
   if (res.opened) {
     await refreshOrcaContextFn().catch(() => {})

@@ -2,6 +2,20 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [19.2.0] — 2026-12-28
+
+### Added & Changed (Interactive Ponytail Switcher & Automated Memory Self-Management → `memfw` Handoff)
+- **Interactive TopBar Ponytail Switcher (`editor/src/components/TopBar.tsx`, `layout.css`, `App.tsx`)**: Converts the static `lite` / `full` / `ultra` indicator into a clickable Radix `Popover` switcher wired directly to `actions.handleSavePolicy({ ponytailLevel })`, and adds `flex-shrink: 0` on `.fd-topbar-ghost` to prevent narrow-pane squishing.
+- **Automated Memory Self-Management & `memfw` Handoff (`worker/orchestrator/auto-memory-handoff.mjs`, `worker/main.mjs`)**: Ties together the `v18.0` async memory queue (`consolidateMemoryBatch` + reversible `evaluateMemoryDecay`, LanceDB semantic slow path when healthy) and `v17.4` 3FS → `memfw` incremental bridge (`exportAllThreadsToBridge` + `writeMemfwBridgeExportFiles`). Stages secret-redacted, taint-checked bundles in `~/.conductor/memfw-handoff/` (`0o700` dir / `0o600` atomic files, symlink-safe, preserves existing non-empty bundles on empty incremental ticks) without mutating the authoritative `memfw` vault; optional `dreamCheck` stays strictly `dryRun: true`. Starts 60s after boot and ticks every 30 min (respects `policy.autoMemoryHandoff !== false` and scheduler pause).
+- **Brain Self-Management & UI Controls (`dispatcher-ops.mjs`, `homelab-rpc.mjs`, `knowledge/index.mjs`, `supervisorApi.ts`, `MemoryMemfwTab.tsx`)**: Extends in-process Brain `memory` action with `status`, `enqueue` (admission-gated & redacted), and `handoff` (dry-run default; dynamic import prevents intra-domain cycles per `INV-SDD-3`); adds `supervisor.memoryHandoffStatus` / `supervisor.memoryHandoffRun` RPCs (8 total in `homelab-rpc.mjs`) and a compact `自动交接` status bar + manual `立即交接` trigger in `MemoryMemfwTab`.
+- **Tests (`tests/v192-auto-memory-handoff.test.mjs`, `tests/v180-homelab-brain-rpc.test.mjs`)**: Covers queue consolidation, non-clobbering empty ticks, `0o600` status perms, policy/pause guards, Brain `memory` ops, RPC handlers, and `TopBar` popover wiring.
+
+## [19.1.1] — 2026-12-28
+
+### Fixed (Non-Blocking Cold Boot & Self-Documenting `.superagent` Stub)
+- **`worker/main.mjs`**: Moves `refreshOrcaContext()` and `superAgent.refreshEnvironment(true)` into a background `warmEnv()` task during live activation (`!options.disablePoller`, guarded by `disposed`) so cold starts finish in `~434ms` instead of tripping Orca's `10000ms` readiness timeout; keeps `main.mjs` at `596` lines (`<= 600` guard).
+- **`worker/orchestrator/workspace-sync.mjs` & `templates/empty.superagent`**: Replaces bare `{"kind":"conductor-super-agent","version":6}` defaults with self-documenting JSON (`_readme`, `_shortcuts`, `_tip`) while keeping per-project `.orca/` + `.git/info/exclude` scoping intact.
+
 ## [19.1.0] — 2026-12-28
 
 ### Changed (Single-Plugin Consolidation)

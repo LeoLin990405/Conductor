@@ -55,6 +55,7 @@ interface TopBarProps {
   onRenameThread?: (id: string, title: string) => void
   onOpenSkillHub?: () => void
   onOpenMemory: (tab?: 'thread' | 'artifacts' | 'events' | 'memfw') => void
+  onSavePolicy?: (patch: Record<string, any>) => Promise<void> | void
   showRail: boolean
   onToggleRail: () => void
   refreshing: boolean
@@ -73,6 +74,7 @@ export function TopBar({
   onRenameThread,
   onOpenSkillHub,
   onOpenMemory,
+  onSavePolicy,
   showRail,
   onToggleRail,
   refreshing,
@@ -389,9 +391,43 @@ export function TopBar({
         )}
 
         {(snap.policy?.ponytailLevel || backlog) && (
-          <span className={`fd-ponytail-pill is-${ponytailLevel}`} title={`Ponytail 极简纪律等级：${ponytailLevel}`}>
-            {ponytailLevel}
-          </span>
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className={`fd-ponytail-pill is-${ponytailLevel}`}
+                title={`Ponytail 极简纪律等级：${ponytailLevel}（点击切换）`}
+                aria-label={`切换 Ponytail 等级（当前 ${ponytailLevel}）`}
+              >
+                {ponytailLevel}
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content className="fd-popover fd-ponytail-popover" align="end" sideOffset={6}>
+                <div className="fd-popover-head">
+                  <span className="fd-rail-section-title">Ponytail 极简纪律</span>
+                </div>
+                {([
+                  ['lite', '基础精简 · 减少冗余注释与抽象'],
+                  ['full', '标准严格 · 最小改动 + YAGNI 优先'],
+                  ['ultra', '极致克制 · 非必要不加新文件/依赖']
+                ] as const).map(([lvl, desc]) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    className={`fd-ponytail-opt${ponytailLevel === lvl ? ' is-active' : ''}`}
+                    onClick={() => { if (ponytailLevel !== lvl) void onSavePolicy?.({ ponytailLevel: lvl }) }}
+                  >
+                    <div className="fd-ponytail-opt-body">
+                      <span className="fd-ponytail-opt-name">{lvl}</span>
+                      <span className="fd-ponytail-opt-desc">{desc}</span>
+                    </div>
+                    {ponytailLevel === lvl && <Check size={12} />}
+                  </button>
+                ))}
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
         )}
 
         <button type="button" className="fd-topbar-ghost" onClick={() => onOpenSkillHub?.()} title="管理 Skill Hub 技能冷仓">
