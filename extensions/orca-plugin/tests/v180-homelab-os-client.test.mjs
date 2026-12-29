@@ -152,7 +152,10 @@ test('HOMELAB_READONLY_TOOLS is immutable and strictly blocks write/exec/power t
     'homelab_task_queue',
     'homelab_jobs_get',
     'homelab_power_mode_status',
-    'homelab_incidents_list'
+    'homelab_incidents_list',
+    'homelab_models_status',
+    'homelab_aps_status',
+    'homelab_switches_status'
   ]
   for (const name of allowed) {
     assert.equal(isHomelabToolAllowed(name), true, `expected ${name} to be allowed`)

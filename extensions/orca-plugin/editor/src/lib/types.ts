@@ -340,6 +340,10 @@ export interface ThreadSummary {
   messageCount?: number
   running?: boolean
   runningJobCount?: number
+  lifecycleStatus?: 'active' | 'superseded' | 'archived'
+  supersededBy?: string | null
+  archivedAt?: number | null
+  inheritedCount?: number
   lastStatus?: string | null
   stage?: StageMeta | null
   attention?: AttentionPayload | null
@@ -402,6 +406,46 @@ export interface WavePipelineSnapshot {
   }>
 }
 
+export interface ThreadHandoffDigest {
+  sourceThreadId: string
+  title: string
+  worktreeName?: string
+  turns: number
+  updatedAt?: number
+  consolidatedAt?: number
+  summary: string
+  keyFiles?: string[]
+  decisionCount?: number
+}
+
+export interface ThreadTidySuggestion {
+  threadId: string
+  title: string
+  turns: number
+  ageDays: number
+  stageLabel: string
+  action: 'supersede_into_latest' | 'archive_done' | 'discard_empty'
+  targetThreadId?: string | null
+  targetTitle?: string | null
+  source?: string
+  confidence?: number | null
+  reason: string
+}
+
+export interface ThreadTidyPlan {
+  ok: boolean
+  groups: Array<{
+    project: string
+    anchorThreadId?: string | null
+    anchorTitle?: string | null
+    totalActive: number
+    suggestions: ThreadTidySuggestion[]
+  }>
+  counts: { supersede: number; archive: number; discard: number }
+  totalSuggestions: number
+  checkedAt?: number
+}
+
 export interface ActiveThread {
   id: string
   title: string
@@ -418,6 +462,9 @@ export interface ActiveThread {
   pendingAttention?: { msgId: string; attention: AttentionPayload; createdAt?: number } | null
   pendingSwarmPlan?: SwarmPlanCardData | null
   wavePipeline?: WavePipelineSnapshot | null
+  lifecycleStatus?: 'active' | 'superseded' | 'archived'
+  supersededBy?: string | null
+  inheritedHandoffs?: ThreadHandoffDigest[]
   messages: ChatMessage[]
 }
 

@@ -10,6 +10,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 import {
+  DEFAULT_PIPELINE_LOCAL_MODELS,
+  resolveModelPipeline,
+  runPipelineTextJson
+} from './model-pipeline.mjs'
+import {
   AUTO_PROMOTE_MIN_SUCCESS_PCT,
   AUTO_PROMOTE_MIN_VERIFIED,
   DEFAULT_EXPERIENCE_PATH,
@@ -522,8 +527,9 @@ function mergeRulesWithPromotionPipeline(existingRules = [], incomingCandidates 
 }
 
 /**
- * Distill Evidence Packets into FuguNano `candidate` rules using local Qwen
- * (primary: Qwen4-35B :8091 -> fallback: Ollama qwen3.5:9b :11434 -> deterministic stats).
+ * Distill Evidence Packets into FuguNano `candidate` rules via the unified model pipeline
+ * (default: local flagship `gemma4:26b` -> `qwen4:35b-a3b` -> deterministic stats; optional
+ * legacy `qwen35bUrl` override or explicit `cloudAssist`).
  * Preserves existing `trusted` rules — never silently overwrites human-promoted rules!
  */
 export async function distillRoutingPlaybookWithLocalQwen({
@@ -531,7 +537,8 @@ export async function distillRoutingPlaybookWithLocalQwen({
   playbookPath = DEFAULT_PLAYBOOK_PATH,
   qwen35bUrl = DEFAULT_LOCAL_QWEN_35B_URL,
   ollamaUrl = DEFAULT_LOCAL_OLLAMA_URL,
-  ollamaModel = DEFAULT_LOCAL_OLLAMA_MODEL,
+  ollamaModel = null,
+  cloudAssist = false,
   timeoutMs = 15_000,
   fetchImpl = globalThis.fetch
 } = {}) {
@@ -613,31 +620,48 @@ export async function distillRoutingPlaybookWithLocalQwen({
   let distilled = null
   let engine = 'heuristic'
 
-  const res35b = await callJson(qwen35bUrl, {
-    model: 'qwen4-35b',
-    temperature: 0.2,
-    max_tokens: 750,
-    chat_template_kwargs: { enable_thinking: false },
-    messages: [{ role: 'user', content: prompt }]
-  })
-  const txt35b = res35b?.choices?.[0]?.message?.content || ''
-  if (txt35b) {
-    distilled = parseLocalQwenCandidates(txt35b, allowedAgentIds, statsByRoleAgent)
-    if (distilled) engine = 'qwen4-35b'
+  if (qwen35bUrl) {
+    const res35b = await callJson(qwen35bUrl, {
+      model: 'qwen4-35b',
+      temperature: 0.2,
+      max_tokens: 750,
+      chat_template_kwargs: { enable_thinking: false },
+      messages: [{ role: 'user', content: prompt }]
+    })
+    const txt35b = res35b?.choices?.[0]?.message?.content || ''
+    if (txt35b) {
+      distilled = parseLocalQwenCandidates(txt35b, allowedAgentIds, statsByRoleAgent)
+      if (distilled) engine = 'qwen4-35b'
+    }
   }
 
   if (!distilled) {
-    const resOl = await callJson(ollamaUrl, {
-      model: ollamaModel,
-      stream: false,
-      think: false,
-      options: { temperature: 0.2, num_predict: 750 },
-      messages: [{ role: 'user', content: prompt }]
+    const basePipeline = resolveModelPipeline()
+    const explicitBase = ollamaUrl && ollamaUrl !== DEFAULT_LOCAL_OLLAMA_URL
+      ? String(ollamaUrl).replace(/\/api\/chat$/, '')
+      : basePipeline.local.baseUrl
+    const pipeline = {
+      ...basePipeline,
+      local: { ...basePipeline.local, baseUrl: explicitBase, chatUrl: ollamaUrl || basePipeline.local.chatUrl }
+    }
+    const localModels = ollamaModel
+      ? [ollamaModel]
+      : (pipeline.local.models?.length ? pipeline.local.models : [...DEFAULT_PIPELINE_LOCAL_MODELS])
+    const run = await runPipelineTextJson({
+      messages: [{ role: 'user', content: prompt }],
+      pipeline,
+      localModels,
+      localOnly: !cloudAssist,
+      cloudAssist,
+      redactFn: cloudAssist ? (s) => String(s || '') : null,
+      temperature: 0.2,
+      maxTokens: 750,
+      localTimeoutMs: timeoutMs,
+      fetchImpl
     })
-    const txtOl = resOl?.message?.content || ''
-    if (txtOl) {
-      distilled = parseLocalQwenCandidates(txtOl, allowedAgentIds, statsByRoleAgent)
-      if (distilled) engine = `ollama:${ollamaModel}`
+    if (run.ok && run.parsed) {
+      distilled = parseLocalQwenCandidates(JSON.stringify(run.parsed), allowedAgentIds, statsByRoleAgent)
+      if (distilled) engine = run.engine
     }
   }
 

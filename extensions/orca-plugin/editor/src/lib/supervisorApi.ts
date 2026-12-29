@@ -71,6 +71,10 @@ export const RPC_METHODS = {
   CONFIRM_DISPATCH: 'supervisor.confirmDispatch',
   REJECT_DISPATCH: 'supervisor.rejectDispatch',
   CONFIRM_SWARM_PLAN: 'supervisor.confirmSwarmPlan',
+  PLAN_THREAD_TIDY: 'supervisor.planThreadTidy',
+  GET_THREAD_TIDY_STATUS: 'supervisor.getThreadTidyStatus',
+  APPLY_THREAD_TIDY: 'supervisor.applyThreadTidy',
+  RESTORE_THREAD: 'supervisor.restoreThread',
   SAVE_ROLE_BINDINGS: 'supervisor.saveRoleBindings',
   // supervisor.* — prompt refiner & blackboard
   REFINE_PROMPT: 'supervisor.refinePrompt',
@@ -715,5 +719,19 @@ export const supervisorApi = {
     planSha256: string
     decision: 'approve' | 'revise' | 'cancel'
     feedback?: string
-  }) => callWorker<MutationResponse>(RPC_METHODS.CONFIRM_SWARM_PLAN, params, 25000)
+  }) => callWorker<MutationResponse>(RPC_METHODS.CONFIRM_SWARM_PLAN, params, 25000),
+
+  planThreadTidy: () => callWorker<any>(RPC_METHODS.PLAN_THREAD_TIDY, {}, 45000),
+
+  getThreadTidyStatus: () => callWorker<any>(RPC_METHODS.GET_THREAD_TIDY_STATUS, {}, 10000),
+
+  applyThreadTidy: (actions: Array<{ threadId: string; action: string; targetThreadId?: string | null }>, background = true) =>
+    callWorker<MutationResponse & { started?: boolean; alreadyRunning?: boolean; status?: any }>(
+      RPC_METHODS.APPLY_THREAD_TIDY,
+      { actions, background },
+      30000
+    ),
+
+  restoreThread: (threadId: string) =>
+    callWorker<MutationResponse>(RPC_METHODS.RESTORE_THREAD, { threadId }, 10000)
 }

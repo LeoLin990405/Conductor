@@ -2,6 +2,21 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [20.0.0] — 2026-12-29
+
+### Added & Changed (Flagship 6-Step Experience Distiller Pipeline: `qwen4:35b-a3b` → `gemma4:26b` → DeepSeek Cloud)
+- **Experience Distiller (`worker/orchestrator/thread-experience-distiller.mjs`)**: Replaces tail truncation with a 6-step pipeline collecting multi-turn corpus (goal, answered human decisions, error→fix recoveries, `changedFiles`, verify commands, review verdicts, mid-thread samples, final summary) with secret redaction *before* any model call. Runs `qwen4:35b-a3b` (local 35B MoE flagship) → `gemma4:26b` (local 26B backup) → optional DeepSeek Cloud (`deepseek-chat` when `DEEPSEEK_API_KEY` is configured and `cloudAssist !== false`) → enhanced deterministic structured extractor (no 9B model).
+- **Anti-Hallucination Grounding & Strict `memfw` Admission**: Verifies every extracted `keyFile`, `verifyCmd`, `decision.evidence`, and `pitfall.evidence` verbatim against real thread text; drops hallucinated paths/commands and promotes **only** `verified: true`, injection-screened decisions/pitfalls into the `memfw` async queue (`selectVerifiedMemfwEntries`).
+- **Brain Context Inheritance & UI (`turn-context-builder.mjs`, `thread-consolidation.mjs`, `InheritedHandoffBanner.tsx`)**: Wires `formatInheritedHandoffsBlock(thread)` into live Brain turn grounding (`groundingParts`), and displays distiller badge, decisions, and pitfalls inside the collapsible chat banner.
+- **Tests (`tests/v200-experience-distiller.test.mjs`, `tests/v199-thread-consolidation.test.mjs`)**: Covers flagship-only model list, secret redaction, grounding hallucination stripping, strict `memfw` admission, and full tier failover.
+
+## [19.9.0] — 2026-12-29
+
+### Added (Project-Aware Thread Consolidation, Archive & Experience Handoff)
+- **Local Decision-Model Lifecycle Classifier (`worker/decision/semantic-classifier.mjs`)**: Adds `classifyThreadLifecycleAction` (`supersede_into_latest` | `archive_done` | `active_distinct` | `discard_empty`) backed by the local SystemOne Decision Model with deterministic empty-shell handling and safe fallback.
+- **Consolidation Engine & Reversible RPCs (`worker/orchestrator/thread-consolidation.mjs`, `thread-tidy-rpc.mjs`, `rpc-registry.mjs`, `supervisor-chat.mjs`, `wakeup-supervision.mjs`)**: Adds 4-state reversible lifecycle (`active` | `superseded` | `archived`), hard protection for running / needs-person / anchor threads, secret-redacted `inheritedHandoffs[]` digests queued to the async `memfw` queue (`enqueueMemoryCandidate(baseDir, item)`), and `supervisor.planThreadTidy` / `supervisor.applyThreadTidy` / `supervisor.restoreThread` RPCs while preserving all LOC and SDD invariants (`INV-SDD-1..6`).
+- **Execution Board & Inherited Experience UI (`editor/src/components/ThreadTidyCard.tsx`, `Views.tsx`, `chat/InheritedHandoffBanner.tsx`, `ChatPane.tsx`, `chat.css`)**: Adds `已归档 N` tab (with 1-click `恢复`), inline `整理建议` card powered by live local decision-model grouping, and collapsible inherited-experience banner inside active chats.
+
 ## [19.8.0] — 2026-12-29
 
 ### Added & Changed (Local Decision-Model Review Verdict & Swarm Plan Gate)

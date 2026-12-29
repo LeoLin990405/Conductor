@@ -599,6 +599,69 @@ export async function classifySwarmPlanGate({
 }
 
 /**
+ * Classify how an older thread in the same project should be tidied relative to its latest main thread.
+ * Mutually exclusive choices:
+ *   - `active_distinct`       : Separate ongoing workstream; keep on main board
+ *   - `supersede_into_latest` : Earlier phase/milestone/audit of the same series; distill experience & merge into latest
+ *   - `archive_done`          : Completed/stopped unrelated old thread; archive out of main view
+ *   - `discard_empty`         : Empty 0-turn placeholder shell; safe to delete
+ */
+export async function classifyThreadLifecycleAction({
+  policy = {},
+  thread = {},
+  latestThread = null,
+  timeoutMs = 5000,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const title = String(thread?.title || '').trim()
+  const turns = Math.max(0, Number(thread?.turns ?? Math.ceil((thread?.messageCount || 0) / 2)))
+  if (turns === 0) {
+    return { action: 'discard_empty', source: 'deterministic_empty', probs: {}, confidence: 1, latencyMs: 0 }
+  }
+  const res = await runSemanticChoice({
+    policy,
+    state: {
+      candidate: {
+        title: title.slice(0, 160),
+        turns,
+        ageDays: Number(thread?.ageDays || 0),
+        stageLabel: String(thread?.stageLabel || ''),
+        summary: String(thread?.summary || '').slice(0, 260)
+      },
+      latestMainThread: latestThread
+        ? {
+            title: String(latestThread.title || '').slice(0, 160),
+            turns: Number(latestThread.turns || 0),
+            ageDays: Number(latestThread.ageDays || 0)
+          }
+        : null
+    },
+    questionId: 'thread_lifecycle_action',
+    prompt:
+      'Decide how to tidy this older workspace thread relative to the newest main thread of the same project so the board stays clean without losing experience.',
+    options: [
+      { id: 'supersede_into_latest', description: 'Earlier milestone, version, research, or audit in the same project evolution as the latest main thread; distill its experience into the latest thread and mark superseded.' },
+      { id: 'archive_done', description: 'Completed, stopped, or older thread unrelated to the latest main thread; move to archive out of the active board.' },
+      { id: 'active_distinct', description: 'Clearly distinct active workstream from the last few days that must stay visible on the main board.' },
+      { id: 'discard_empty', description: 'Empty placeholder or trivial abandoned session with no useful experience.' }
+    ],
+    minProb: 0.58,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: null
+  })
+  return {
+    action: res.value,
+    source: res.source,
+    probs: res.probs,
+    confidence: res.confidence,
+    latencyMs: res.latencyMs
+  }
+}
+
+/**
  * Pure helper pairing `classifyGroundingHonesty` output with deterministic trajectory findings.
  * Kept here (rather than `det-rules.mjs`) so `det-rules.mjs` stays within its v12.2 LOC cap.
  */

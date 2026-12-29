@@ -32,11 +32,12 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { redactSecretTokens } from './event-lesson-distiller.mjs'
 import { DEFAULT_MEMFW_PATH, resolveMemfwBin } from './memfw-cli-adapter.mjs'
+import { DEFAULT_PIPELINE_DECISION_ENDPOINT } from '../decision/index.mjs'
 
 const execFileAsync = promisify(execFile)
 
 export const DEFAULT_MEMFW_DREAM_TIMEOUT_MS = 30_000
-export const DEFAULT_SYSTEMONE_ENDPOINT = 'http://127.0.0.1:8095/v1/systemone'
+export const DEFAULT_SYSTEMONE_ENDPOINT = DEFAULT_PIPELINE_DECISION_ENDPOINT
 export const POLARITIES = Object.freeze(['support', 'contradict', 'neutral'])
 export const SHADOW_ROW_KEYS = Object.freeze([
   'memory_id', 'evidence_ref', 'rule_polarity', 'model_polarity',

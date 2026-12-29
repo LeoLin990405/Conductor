@@ -284,6 +284,8 @@ export default function App() {
                 initialFilter={execFilter}
                 onSelectThread={handleSelectThread}
                 onAcknowledgeThread={actions.handleAcknowledgeThread}
+                onSnapshotUpdate={session.applyIncomingSnapshot}
+                onToast={toast}
                 onQuickDispatch={async (text) => {
                   const created = await supervisorApi.send({
                     threadId: null,

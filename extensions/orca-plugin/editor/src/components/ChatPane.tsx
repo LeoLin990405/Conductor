@@ -11,15 +11,10 @@ import {
 } from 'lucide-react'
 import { SuperAgentLogo } from '../../../ui-shared/SuperAgentLogo'
 import { supervisorApi } from '../lib/supervisorApi'
-import {
-  ChatMessage,
-  LivePillPatch,
-  LiveStreamState,
-  OptimisticTurn,
-  SupervisorSnapshot
-} from '../lib/types'
+import { ChatMessage, LivePillPatch, LiveStreamState, OptimisticTurn, SupervisorSnapshot } from '../lib/types'
 import { AttentionCard } from './chat/AttentionCard'
 import { MessageBubble, renderUserContentWithSlash } from './chat/MessageBubble'
+import { InheritedHandoffBanner } from './chat/InheritedHandoffBanner'
 import { SwarmPlanCard } from './chat/SwarmPlanCard'
 
 const QUICK_STARTS = [
@@ -413,6 +408,7 @@ export function ChatPane({
                 />
               ))}
 
+              {activeThread?.inheritedHandoffs && activeThread.inheritedHandoffs.length > 0 && <InheritedHandoffBanner handoffs={activeThread.inheritedHandoffs} />}
               {activeThread?.pendingSwarmPlan && onConfirmSwarmPlan && (
                 <SwarmPlanCard plan={activeThread.pendingSwarmPlan} pipeline={activeThread.wavePipeline || null} busy={confirmingDispatch} onConfirm={onConfirmSwarmPlan} onFocusJob={(jobId) => onFocusTask({ jobId, tab: 'raw' })} />
               )}

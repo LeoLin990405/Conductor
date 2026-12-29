@@ -50,6 +50,7 @@ import {
 import { createAsyncJobPlane } from './async-job-plane.mjs'
 import { buildPlannerWorkerBrief, handlePlannerJobCompletion } from './plan-compiler.mjs'
 import { createSwarmPlanConfirmer } from './swarm-plan-gate.mjs'
+import { createThreadTidyHandlers } from './thread-consolidation.mjs'
 import {
   USER_AGENT_MENTION_PATTERNS,
   analyzeParallelBatchPlan,
@@ -1042,11 +1043,8 @@ export function createSupervisorChatManager({
     return { ok: true, threadId: th?.id || threadId, snapshot: lifecycle.getSnapshot(th?.id || threadId) }
   }
 
-  const confirmSwarmPlan = createSwarmPlanConfirmer({
-    getThreads: () => threads, setThreads: (next) => { threads = next }, getSnapshot: (tid) => lifecycle.getSnapshot(tid),
-    pickBrain: (id) => SUPERVISOR_BRAINS.find((b) => b.id === id) || SUPERVISOR_BRAINS[0], getDispatchAutoWave: () => turnExecutor.dispatchAutoWave,
-    dirname: path.dirname, activeAborts, buildPlannerWorkerBrief, handlePlannerJobCompletion, recordThreadEvent, persistAndNotify, sendMessage
-  })
+  const confirmSwarmPlan = createSwarmPlanConfirmer({ getThreads: () => threads, setThreads: (next) => { threads = next }, getSnapshot: (tid) => lifecycle.getSnapshot(tid), pickBrain: (id) => SUPERVISOR_BRAINS.find((b) => b.id === id) || SUPERVISOR_BRAINS[0], getDispatchAutoWave: () => turnExecutor.dispatchAutoWave, dirname: path.dirname, activeAborts, buildPlannerWorkerBrief, handlePlannerJobCompletion, recordThreadEvent, persistAndNotify, sendMessage })
+  const tidyHandlers = createThreadTidyHandlers({ getThreads: () => threads, setThreads: (next) => { threads = next }, getSnapshot: (tid) => lifecycle.getSnapshot(tid), getPolicy: () => superAgent.getSnapshot?.()?.policy || {}, activeAborts, activeJobs, recordThreadEvent, persistAndNotify })
 
   async function distillExperience() {
     const res = await distillRoutingPlaybookWithLocalQwen({
@@ -1356,6 +1354,7 @@ export function createSupervisorChatManager({
     confirmDispatch,
     rejectDispatch,
     confirmSwarmPlan,
+    ...tidyHandlers,
     distillExperience,
     promoteRule,
     rejectRule,

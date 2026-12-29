@@ -3,12 +3,17 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import {
+  DEFAULT_PIPELINE_LOCAL_BASE_URL,
+  DEFAULT_PIPELINE_LOCAL_MODELS
+} from './model-pipeline.mjs'
+
 export const DEFAULT_EXPERIENCE_PATH = path.join(os.homedir(), '.conductor', 'routing-experience.jsonl')
 export const DEFAULT_PLAYBOOK_PATH = path.join(os.homedir(), '.conductor', 'routing-playbook.json')
 export const DEFAULT_DATASET_PATH = path.join(os.homedir(), '.conductor', 'fugu-decision-dataset.jsonl')
-export const DEFAULT_LOCAL_QWEN_35B_URL = 'http://127.0.0.1:8091/v1/chat/completions'
-export const DEFAULT_LOCAL_OLLAMA_URL = 'http://127.0.0.1:11434/api/chat'
-export const DEFAULT_LOCAL_OLLAMA_MODEL = 'qwen3.5:9b'
+export const DEFAULT_LOCAL_QWEN_35B_URL = ''
+export const DEFAULT_LOCAL_OLLAMA_URL = `${DEFAULT_PIPELINE_LOCAL_BASE_URL}/api/chat`
+export const DEFAULT_LOCAL_OLLAMA_MODEL = DEFAULT_PIPELINE_LOCAL_MODELS[0]
 
 const MAX_EXPERIENCE_ENTRIES = 500
 const HALF_LIFE_DAYS = 14

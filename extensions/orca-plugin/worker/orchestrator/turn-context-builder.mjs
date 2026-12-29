@@ -14,6 +14,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { formatInheritedHandoffsBlock } from './thread-consolidation.mjs'
 import {
   classifyDomainKind,
   classifyGoalIntent,
@@ -983,6 +984,10 @@ export async function assembleTurnContext({
     })
     if (liveJobsBlock) {
       groundingParts.push(liveJobsBlock)
+    }
+    const inheritedBlock = formatInheritedHandoffsBlock(thread)
+    if (inheritedBlock) {
+      groundingParts.push(inheritedBlock)
     }
     try {
       const orcaRecon = await reconcileThreadOrcaSessions({

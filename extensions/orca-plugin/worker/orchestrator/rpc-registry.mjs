@@ -64,6 +64,7 @@ import {
 } from '../runtime/index.mjs'
 import { CRAQ_CONTEXT_FILENAME, loadCraqContextStore } from './craq-context-store.mjs'
 import { registerHomelabHandlers } from './homelab-rpc.mjs'
+import { registerThreadTidyHandlers } from './thread-tidy-rpc.mjs'
 import { withInterruptResolverSource } from './interrupt-advisor.mjs'
 import { loadMetaBacklog } from './meta-backlog-store.mjs'
 import { sanitizeChunkBudgetMode, sanitizePolicyPonytailLevel } from './roster-quota.mjs'
@@ -1384,6 +1385,7 @@ export function registerPanelHandlers(ctx) {
   registerSchedulerHandlers(ctx)
   registerModelRadarHandlers(ctx)
   registerHomelabHandlers(ctx)
+  registerThreadTidyHandlers(ctx)
 }
 
 export {

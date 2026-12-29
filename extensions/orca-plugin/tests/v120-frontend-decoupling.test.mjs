@@ -63,7 +63,8 @@ test('v12.0.0: supervisorApi RPC_METHODS match worker registered panel handlers 
   const workerFiles = [
     path.join(PLUGIN_ROOT, 'worker', 'main.mjs'),
     path.join(PLUGIN_ROOT, 'worker', 'orchestrator', 'rpc-registry.mjs'),
-    path.join(PLUGIN_ROOT, 'worker', 'orchestrator', 'homelab-rpc.mjs')
+    path.join(PLUGIN_ROOT, 'worker', 'orchestrator', 'homelab-rpc.mjs'),
+    path.join(PLUGIN_ROOT, 'worker', 'orchestrator', 'thread-tidy-rpc.mjs')
   ].filter((p) => fs.existsSync(p))
   const combinedWorkerSrc = workerFiles.map((p) => fs.readFileSync(p, 'utf8')).join('\n')
   const registered = new Set(

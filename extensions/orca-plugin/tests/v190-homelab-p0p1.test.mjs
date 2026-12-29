@@ -35,9 +35,17 @@ function makeRpcResponse(id, payload, status = 200) {
   }
 }
 
-test('v19.0+: HOMELAB_READONLY_TOOLS includes incidents_list (41 total) and keeps write/power/incident-ops tools strictly outside', () => {
-  assert.equal(HOMELAB_READONLY_TOOLS.length, 41)
-  for (const tool of ['homelab_task_queue', 'homelab_jobs_get', 'homelab_power_mode_status', 'homelab_incidents_list']) {
+test('v19.0+: HOMELAB_READONLY_TOOLS includes models/aps/switches status (44 total) and keeps write/power/incident-ops tools strictly outside', () => {
+  assert.equal(HOMELAB_READONLY_TOOLS.length, 44)
+  for (const tool of [
+    'homelab_task_queue',
+    'homelab_jobs_get',
+    'homelab_power_mode_status',
+    'homelab_incidents_list',
+    'homelab_models_status',
+    'homelab_aps_status',
+    'homelab_switches_status'
+  ]) {
     assert.equal(isHomelabToolAllowed(tool), true, `expected ${tool} to be read-only allowed`)
   }
   for (const writeTool of [
@@ -49,7 +57,9 @@ test('v19.0+: HOMELAB_READONLY_TOOLS includes incidents_list (41 total) and keep
     'homelab_incident_report',
     'homelab_incident_claim',
     'homelab_incident_update',
-    'homelab_incident_resolve'
+    'homelab_incident_resolve',
+    'homelab_ap_action',
+    'homelab_switch_action'
   ]) {
     assert.equal(isHomelabToolAllowed(writeTool), false, `expected ${writeTool} to stay outside read-only list`)
     assert.equal(HOMELAB_READONLY_TOOLS.includes(writeTool), false)
