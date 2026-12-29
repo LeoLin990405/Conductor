@@ -267,14 +267,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'zcode',
     aliases: ['glm-53', 'zcode', 'glm', 'zhipu', 'zai'],
     supportsHeadless: true,
-    orcaNativeHarness: false,
-    orcaNativeTransport: 'terminal-only',
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'native-chat',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'No Orca native Chat/ACP harness yet; runs via direct headless `zcode -p --mode yolo --output-format stream-json` with native subagents.'
+    notes: 'Supports Orca 1.4.326+ native Chat harness (`zcode`, config-owned model) + direct headless `zcode -p --mode yolo --output-format stream-json` with native subagents.'
   }),
   'minimax-m3': freezeProfile({
     id: 'minimax-m3',
@@ -283,14 +283,14 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     cliBin: 'mcode',
     aliases: ['minimax-m3', 'minimax', 'minimax-code', 'mcode'],
     supportsHeadless: true,
-    orcaNativeHarness: false,
-    orcaNativeTransport: 'terminal-only',
+    orcaNativeHarness: true,
+    orcaNativeTransport: 'native-chat',
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: [],
     promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
-    notes: 'No Orca native Chat/ACP harness yet; runs via direct headless `mcode exec --output-format stream-json` with native subagents.'
+    notes: 'Supports Orca 1.4.326+ native Chat harness (`minimax-code`, config-owned model) + direct headless `mcode exec --output-format stream-json` with native subagents.'
   }),
   'doubao-21': freezeProfile({
     id: 'doubao-21',
@@ -320,7 +320,7 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: ['/review', '/fix'],
-    promptEmulatedSlashCommands: ALL_SLASH_COMMANDS.filter((c) => c !== '/review' && c !== '/fix'),
+    promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
     notes: 'Supports Orca native ACP harness (`qwen --acp`) + direct headless `qwen -p --yolo --max-subagent-depth 1` and native `qwen review` / `/autofix-pr` skills.'
   }),
@@ -448,9 +448,7 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     supportsSubagents: true,
     maxParallelSubagents: 4,
     nativeSlashCommands: ['/plan', '/review', '/fix', '/test', '/explain'],
-    promptEmulatedSlashCommands: ALL_SLASH_COMMANDS.filter(
-      (c) => !['/plan', '/review', '/fix', '/test', '/explain'].includes(c)
-    ),
+    promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
     unsupportedSlashCommands: [],
     notes: 'Supports Orca native ACP harness (`agy acp`) + direct headless `agy --mode plan|auto -p=<prompt>` with native print-mode slash/skill expansion enabled by default.'
   }),

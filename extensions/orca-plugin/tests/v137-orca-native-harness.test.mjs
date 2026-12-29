@@ -61,23 +61,23 @@ test('v13.7: capability profiles accurately partition Orca native-harness agents
     'mimo-code',
     'grok',
     'kimi-k31',
-    'local-qwen'
+    'local-qwen',
+    'glm-53',
+    'minimax-m3'
   ]
   for (const id of nativeAgents) {
     const prof = VENDOR_CAPABILITY_PROFILES[id]
-    assert.equal(prof.orcaNativeHarness, true, `${id} should have orcaNativeHarness=true`)
+    assert.equal(prof.orcaNativeHarness, true, `${id} should have orcaNativeHarness=true in Orca 1.4.326+`)
     assert.ok(prof.orcaNativeTransport && prof.orcaNativeTransport !== 'terminal-only', `${id} transport`)
     assert.equal(prof.supportsSubagents, true, `${id} must support subagents`)
     const elig = resolveOrcaNativeHarnessEligibility({ agent: { id, orcaAgent: prof.orcaAgent } })
     assert.equal(elig.eligible, true, `${id} should be eligible in auto mode`)
   }
 
-  for (const fallbackId of ['glm-53', 'minimax-m3']) {
-    const prof = VENDOR_CAPABILITY_PROFILES[fallbackId]
-    assert.equal(prof.orcaNativeHarness, false, `${fallbackId} is terminal-only in Orca 1.4.322`)
-    assert.equal(prof.orcaNativeTransport, 'terminal-only')
-    assert.equal(prof.supportsSubagents, true, `${fallbackId} still enables subagents via direct CLI`)
-    const elig = resolveOrcaNativeHarnessEligibility({ agent: { id: fallbackId, orcaAgent: prof.orcaAgent } })
+  for (const nonHeadlessId of ['cursor', 'manus-research']) {
+    const prof = VENDOR_CAPABILITY_PROFILES[nonHeadlessId]
+    assert.equal(prof.orcaNativeHarness, false, `${nonHeadlessId} does not support Orca native harness`)
+    const elig = resolveOrcaNativeHarnessEligibility({ agent: { id: nonHeadlessId, orcaAgent: prof.orcaAgent } })
     assert.equal(elig.eligible, false)
     assert.match(elig.reason, /no_orca_native_harness/)
   }
@@ -376,8 +376,8 @@ test('v13.7: runHeadlessWorker routes native harness, transparently falls back t
       { env: baseEnv, cwd: tmpDir }
     )
     const glmJson = JSON.parse(glmDry.stdout)
-    assert.equal(glmJson.orcaNativeHarness, false)
-    assert.equal(glmJson.orcaNativeTransport, 'terminal-only')
+    assert.equal(glmJson.orcaNativeHarness, true)
+    assert.equal(glmJson.orcaNativeTransport, 'native-chat')
     assert.equal(glmJson.subagentBudget.maxSubagents, 3)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })

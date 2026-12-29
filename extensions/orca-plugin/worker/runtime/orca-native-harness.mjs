@@ -1,11 +1,10 @@
 /**
- * Orca 1.4.322+ Native Agent Harness Adapter (`worker/runtime/orca-native-harness.mjs`)
+ * Orca 1.4.326+ Native Agent Harness Adapter (`worker/runtime/orca-native-harness.mjs`)
  *
  * Bridges Conductor workers to Orca Desktop's native Structured Chat / ACP / JSONL-RPC
  * agent harnesses (`orca agent launch --surface chat` -> `agent send` -> `agent wait` -> `agent read`)
- * for all agents natively supported by Orca, while seamlessly falling back to Conductor's
- * direct headless CLI runner for:
- *   - Terminal-only agents in Orca (`zcode` / `glm-53`, `minimax-code` / `minimax-m3`)
+ * for all 13 native-harness agents (including `zcode` / `glm-53` and `minimax-code` / `minimax-m3`
+ * unlocked in Orca 1.4.326), while seamlessly falling back to Conductor's direct headless CLI runner for:
  *   - Unregistered ephemeral git worktrees (e.g. `.conductor-worktrees/*`)
  *   - Per-worker strict MCP config grants (`--mcp-config`)
  *   - Disabled agents in Orca Settings, chat surface refusal, or offline daemon
@@ -47,14 +46,15 @@ function sleepMs(ms, signal = null) {
   if (!ms || ms <= 0) return Promise.resolve()
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve()
-    const onAbort = () => {
-      clearTimeout(timer)
-      resolve()
-    }
     const timer = setTimeout(() => {
       if (signal) signal.removeEventListener('abort', onAbort)
       resolve()
     }, ms)
+    timer.unref?.()
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
     if (signal) signal.addEventListener('abort', onAbort, { once: true })
   })
 }
@@ -267,9 +267,15 @@ export function resolveOrcaNativeHarnessEligibility({
   }
 }
 
+// Orca 1.4.326 CLI contract: these native Chat agents launch with the model from their own config
+// and do not accept `--model` / `--effort` on `orca agent launch`.
+export const NATIVE_CONFIG_ONLY_MODEL_AGENTS = Object.freeze(new Set(['zcode', 'minimax-code']))
+
 /**
  * Normalize model + effort arguments for `orca agent launch --surface chat`.
- * Respects Orca 1.4.322 CLI contract: `--effort` requires `--model`.
+ * Respects Orca 1.4.326 CLI contract:
+ *   - `--effort` requires `--model`
+ *   - `zcode` / `minimax-code` use their own config model (omit `--model` / `--effort`)
  */
 export function buildOrcaLaunchArgs({
   orcaAgent,
@@ -278,16 +284,21 @@ export function buildOrcaLaunchArgs({
   effort = null,
   claudeConfigPath = undefined
 } = {}) {
+  const agentKey = String(orcaAgent || '').trim().toLowerCase()
   const args = ['agent', 'launch', '--agent', String(orcaAgent), '--surface', 'chat', '--worktree', String(worktreeSelector)]
+  if (NATIVE_CONFIG_ONLY_MODEL_AGENTS.has(agentKey)) {
+    args.push('--json')
+    return { args, resolvedModel: null, modelOwnedByAgentConfig: true }
+  }
   let resolvedModel = model ? String(model).trim() : ''
-  if (resolvedModel && orcaAgent === 'claude') {
+  if (resolvedModel && agentKey === 'claude') {
     resolvedModel = resolveClaudeModelArg(
       resolvedModel,
       claudeConfigPath !== undefined ? { configPath: claudeConfigPath } : undefined
     )
-  } else if (resolvedModel && orcaAgent === 'pi' && !resolvedModel.includes('/') && /^step-/i.test(resolvedModel)) {
+  } else if (resolvedModel && agentKey === 'pi' && !resolvedModel.includes('/') && /^step-/i.test(resolvedModel)) {
     resolvedModel = `stepfun/${resolvedModel}`
-  } else if (resolvedModel && orcaAgent === 'omp' && !resolvedModel.includes('/') && /^doubao-/i.test(resolvedModel)) {
+  } else if (resolvedModel && agentKey === 'omp' && !resolvedModel.includes('/') && /^doubao-/i.test(resolvedModel)) {
     resolvedModel = `doubao/${resolvedModel}`
   }
 

@@ -2,6 +2,13 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [19.5.0] — 2026-12-29
+
+### Added & Changed (Orca `1.4.326` Native Chat Harness Alignment & Read-Only `sa-mcp` Stdio Server)
+- **Native Chat Harness Alignment (`worker/runtime/vendor-capability-matrix.mjs`, `worker/runtime/orca-native-harness.mjs`)**: Upgrades `glm-53` (`zcode`) and `minimax-m3` (`minimax-code`) from `terminal-only` to `orcaNativeHarness: true` / `orcaNativeTransport: 'native-chat'` matching Orca `1.4.326` `NATIVE_CHAT_AGENTS`, while keeping default silent worker execution on `direct-cli` (no popup tabs). Adds `NATIVE_CONFIG_ONLY_MODEL_AGENTS` (`zcode`, `minimax-code`) so `buildOrcaLaunchArgs()` omits `--model` and `--effort` per Orca `1.4.326` CLI contract (config-owned model).
+- **Zero-Dependency Read-Only MCP Server (`bin/sa-mcp`)**: Exposes newline-delimited JSON-RPC 2.0 MCP tools (`conductor_capability_matrix`, `conductor_memory_handoff_status`, `homelab_readonly_query`, `homelab_incidents_list`) with strict `isHomelabToolAllowed()` enforcement, symlink-refused status reads (`256KB` cap), zero shell execution, zero secrets, and clean `EPIPE` exit handling. Leaves `orca-plugin.json` untouched so existing plugin approval stays `kept`.
+- **Tests (`tests/v137-orca-native-harness.test.mjs`, `tests/v195-orca-326-compat.test.mjs`)**: Covers `zcode`/`minimax-code` native eligibility, default `direct-cli` preservation, `--model`/`--effort` omission on config-owned-model agents, JSON-RPC 2.0 protocol & allowlist blocking, and symlink refusal.
+
 ## [19.4.0] — 2026-12-28
 
 ### Added (Verified Native Slash Matrix, `dispatch_worker` `slash_command` Forwarding & `getSlashToolHint`)

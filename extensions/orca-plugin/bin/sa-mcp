@@ -1,0 +1,255 @@
+#!/usr/bin/env node
+/**
+ * sa-mcp — Zero-dependency read-only stdio MCP server (JSON-RPC 2.0) for Conductor Super-Agent.
+ *
+ * Exposes safe, read-only introspection tools to Orca native chats (via Settings -> MCP servers
+ * or optional `contributes.mcpServers`) without ever executing shell commands, mutating state,
+ * or returning credentials.
+ *
+ * Tools:
+ *   - conductor_capability_matrix    (15-vendor harness, slash, and subagent matrix)
+ *   - conductor_memory_handoff_status (automated memfw handoff snapshot from ~/.conductor/memfw-handoff/status.json)
+ *   - homelab_readonly_query         (strictly allowlisted HomeLab OS read-only MCP tools)
+ *   - homelab_incidents_list         (active/resolved HomeLab OS incidents, read-only)
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import readline from 'node:readline'
+
+import {
+  HOMELAB_READONLY_TOOLS,
+  VENDOR_CAPABILITY_PROFILES,
+  callHomelabMcpTool,
+  isHomelabToolAllowed,
+  resolveProfile,
+  resolveVendorSlashDispatch
+} from '../worker/runtime/index.mjs'
+
+const SERVER_INFO = Object.freeze({
+  name: 'conductor-readonly-mcp',
+  version: '1.0.0'
+})
+
+const DEFAULT_PROTOCOL_VERSION = '2024-11-05'
+const MAX_HANDOFF_STATUS_BYTES = 256 * 1024
+
+export const READONLY_MCP_TOOLS = Object.freeze([
+  {
+    name: 'conductor_capability_matrix',
+    description:
+      'Inspect Conductor 15-vendor CLI capability profiles (Orca native harness eligibility, native slash commands, subagent budgets). Optional filter by vendor/agentId and slashCommand.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        vendor: { type: 'string', description: 'Optional agent/vendor/alias filter (e.g. claude, zcode, agy, codex).' },
+        slashCommand: { type: 'string', description: 'Optional slash command (e.g. /review, /plan) to inspect dispatch mode.' }
+      }
+    }
+  },
+  {
+    name: 'conductor_memory_handoff_status',
+    description:
+      'Read the latest automated Conductor -> memfw handoff status snapshot (~/.conductor/memfw-handoff/status.json). Read-only, symlink-refused.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {}
+    }
+  },
+  {
+    name: 'homelab_readonly_query',
+    description:
+      'Execute a strictly allowlisted read-only HomeLab OS MCP tool (writes/exec/power tools are always refused).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        tool: {
+          type: 'string',
+          description: `Allowlisted read-only HomeLab OS tool name (default: homelab_overview). Allowed: ${HOMELAB_READONLY_TOOLS.length} tools.`
+        },
+        args: {
+          type: 'object',
+          description: 'Optional arguments object passed to the HomeLab OS read-only tool.'
+        }
+      }
+    }
+  },
+  {
+    name: 'homelab_incidents_list',
+    description: 'List active or resolved HomeLab OS Incident Bus entries (read-only).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        status: {
+          type: 'string',
+          enum: ['active', 'resolved', 'all'],
+          description: 'Filter by incident status (default: active).'
+        }
+      }
+    }
+  }
+])
+
+function readHandoffStatusSafe(statusPath = path.join(os.homedir(), '.conductor', 'memfw-handoff', 'status.json')) {
+  try {
+    const st = fs.lstatSync(statusPath)
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { ok: false, error: 'handoff status refused (not a regular file)' }
+    }
+    if (st.size > MAX_HANDOFF_STATUS_BYTES) {
+      return { ok: false, error: 'handoff status exceeds size limit' }
+    }
+    const parsed = JSON.parse(fs.readFileSync(statusPath, 'utf8'))
+    return { ok: true, status: parsed }
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { ok: true, status: null, note: 'No automated handoff status snapshot written yet.' }
+    }
+    return { ok: false, error: String(err?.message || err).slice(0, 200) }
+  }
+}
+
+export async function handleMcpToolCall(name, rawArgs = {}, deps = {}) {
+  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}
+
+  if (name === 'conductor_capability_matrix') {
+    const vendorFilter = typeof args.vendor === 'string' ? args.vendor.trim() : ''
+    const slashCmd = typeof args.slashCommand === 'string' ? args.slashCommand.trim() : ''
+    if (vendorFilter) {
+      const profile = resolveProfile(vendorFilter)
+      if (!profile) return { ok: false, error: `Unknown vendor/agent profile: ${vendorFilter}` }
+      const out = { ok: true, profile }
+      if (slashCmd) {
+        out.slashDispatch = resolveVendorSlashDispatch({ agentId: profile.id, slashCommand: slashCmd, headless: true })
+      }
+      return out
+    }
+    const profiles = Object.values(VENDOR_CAPABILITY_PROFILES)
+    return {
+      ok: true,
+      count: profiles.length,
+      profiles: slashCmd
+        ? profiles.map((p) => ({
+            ...p,
+            slashDispatch: resolveVendorSlashDispatch({ agentId: p.id, slashCommand: slashCmd, headless: true }).mode
+          }))
+        : profiles
+    }
+  }
+
+  if (name === 'conductor_memory_handoff_status') {
+    return readHandoffStatusSafe(deps.handoffStatusPath)
+  }
+
+  if (name === 'homelab_readonly_query') {
+    const tool = typeof args.tool === 'string' && args.tool.trim() ? args.tool.trim() : 'homelab_overview'
+    if (!isHomelabToolAllowed(tool)) {
+      return {
+        ok: false,
+        blocked: true,
+        error: `Tool "${tool}" is not in the strict read-only HomeLab OS allowlist.`,
+        allowedCount: HOMELAB_READONLY_TOOLS.length
+      }
+    }
+    const toolArgs = args.args && typeof args.args === 'object' && !Array.isArray(args.args) ? args.args : {}
+    const callFn = typeof deps.callHomelabMcpToolImpl === 'function' ? deps.callHomelabMcpToolImpl : callHomelabMcpTool
+    return callFn(tool, toolArgs, deps.homelabOpts)
+  }
+
+  if (name === 'homelab_incidents_list') {
+    const status = args.status === 'resolved' || args.status === 'all' ? args.status : 'active'
+    const callFn = typeof deps.callHomelabMcpToolImpl === 'function' ? deps.callHomelabMcpToolImpl : callHomelabMcpTool
+    return callFn('homelab_incidents_list', { status }, deps.homelabOpts)
+  }
+
+  return { ok: false, error: `Unknown tool: ${String(name || '')}` }
+}
+
+export async function handleJsonRpcMessage(msg, deps = {}) {
+  if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+    return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'Invalid Request' } }
+  }
+  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined
+  const id = msg.id
+
+  if (msg.method === 'notifications/initialized' || msg.method.startsWith('notifications/')) {
+    return null
+  }
+  if (!hasId) return null
+
+  if (msg.method === 'initialize') {
+    const requestedProto = typeof msg.params?.protocolVersion === 'string' ? msg.params.protocolVersion.trim() : ''
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: requestedProto || DEFAULT_PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: SERVER_INFO
+      }
+    }
+  }
+  if (msg.method === 'ping') {
+    return { jsonrpc: '2.0', id, result: {} }
+  }
+  if (msg.method === 'tools/list') {
+    return { jsonrpc: '2.0', id, result: { tools: READONLY_MCP_TOOLS } }
+  }
+  if (msg.method === 'tools/call') {
+    const toolName = String(msg.params?.name || '').trim()
+    const toolArgs = msg.params?.arguments || {}
+    const payload = await handleMcpToolCall(toolName, toolArgs, deps)
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+        isError: payload?.ok === false
+      }
+    }
+  }
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32601, message: `Method not found: ${msg.method}` }
+  }
+}
+
+function isDirectRun() {
+  if (!process.argv[1]) return false
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (isDirectRun()) {
+  process.stdout.on('error', (err) => {
+    if (err?.code === 'EPIPE') process.exit(0)
+  })
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+  let chain = Promise.resolve()
+  rl.on('line', (line) => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    chain = chain.then(async () => {
+      let msg
+      try {
+        msg = JSON.parse(trimmed)
+      } catch {
+        process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`)
+        return
+      }
+      const response = await handleJsonRpcMessage(msg)
+      if (response) {
+        process.stdout.write(`${JSON.stringify(response)}\n`)
+      }
+    })
+  })
+}
