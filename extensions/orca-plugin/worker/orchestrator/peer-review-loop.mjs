@@ -41,7 +41,7 @@ export function parseReviewIssueCounts(text = '') {
     verdict = v === 'CHANGES_REQUESTED' || v === 'REJECT' ? 'REQUEST_CHANGES' : v
   } else if (/\bAPPROVE_WITH_NITS\b/i.test(raw)) {
     verdict = 'APPROVE_WITH_NITS'
-  } else if (/\b(?:REQUEST_CHANGES|CHANGES_REQUESTED)\b|打回|驳回|需修改|阻塞问题/i.test(raw)) {
+  } else if (/\b(?:REQUEST_CHANGES|CHANGES_REQUESTED)\b|打回|驳回|需修改|(?<![无零不])(?<!没有)(?<!未见)(?<!未发现)阻塞问题/i.test(raw)) {
     verdict = 'REQUEST_CHANGES'
   } else if (/\bAPPROVE(?:D)?\b|审查通过|复核通过|无阻塞/i.test(raw)) {
     verdict = 'APPROVE'

@@ -310,4 +310,10 @@ export function registerHomelabHandlers(ctx) {
       callTool: d.callTool
     })
   )))
+
+  trackDisposable(orca.panels.handle('supervisor.confirmSwarmPlan', async (input) => (
+    typeof ctx?.supervisorChat?.confirmSwarmPlan === 'function'
+      ? ctx.supervisorChat.confirmSwarmPlan(input || {})
+      : { ok: false, error: 'confirmSwarmPlan handler unavailable' }
+  )))
 }

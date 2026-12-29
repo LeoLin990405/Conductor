@@ -2,6 +2,29 @@
 
 All notable changes to the **Conductor** Orca-native Super-Agent plugin suite (`extensions/orca-*`).
 
+## [19.8.0] — 2026-12-29
+
+### Added & Changed (Local Decision-Model Review Verdict & Swarm Plan Gate)
+- **SystemOne Semantic Classifiers (`worker/decision/semantic-classifier.mjs`)**: Adds `classifyReviewVerdict` (`APPROVE` | `APPROVE_WITH_NITS` | `REQUEST_CHANGES`, handling Chinese/English negations like "无阻塞问题") and `classifySwarmPlanGate` (`hold_for_confirm` | `auto_execute`) targeting the active local SystemOne Decision Model (e.g., `SenseNova-Decision-4B`), with `5000ms` async timeout and clean deterministic fallback when offline.
+- **Planner Integration (`worker/orchestrator/plan-compiler.mjs`, `async-job-plane.mjs`, `swarm-plan-gate.mjs`)**: Delegates non-redline `smart` plan-gate holds and headerless review verdicts to the local decision model while keeping explicit `VERDICT:` headers, `'always'`/`'auto'` overrides, and high-risk `ownedPaths` redlines deterministically enforced.
+
+## [19.7.1] — 2026-12-29
+
+### Fixed (Live QA Bug Fixes)
+- **`SwarmPlanCard` Button Styling (`editor/src/components/chat/SwarmPlanCard.tsx`, `editor/src/styles/chat.css`)**: Replaced undefined `.fd-btn--primary` / `.fd-btn--ghost` classes with native `.fd-btn-primary .fd-btn-sm` / `.fd-btn-ghost .fd-btn-sm` tokens and added icon spacing + textarea focus styling.
+- **Negated Chinese Blocker Fallback (`worker/orchestrator/peer-review-loop.mjs`)**: Added negative lookbehinds so deterministic fallback parsing ignores negated phrases (`无`/`零`/`不`/`没有`/`未见`/`未发现` + `阻塞问题`).
+
+## [19.7.0] — 2026-12-29
+
+### Added (Hybrid Plan-First Swarm Gate & `SwarmPlanCard` Live Concurrency Grid)
+- **Swarm Plan Gate (`worker/orchestrator/swarm-plan-gate.mjs`, `plan-compiler.mjs`, `supervisor-chat.mjs`, `homelab-rpc.mjs`)**: Introduces `smart` (default) / `always` / `auto` confirmation policies before Wave 1 dispatch, read-only constraint pre-check, `planId` + `planSha256` freshness validation, and `supervisor.confirmSwarmPlan` RPC (`approve` / `revise` / `cancel`) while honoring all file-length and SDD invariants (`INV-SDD-1..6`).
+- **Live Concurrency Card (`editor/src/components/chat/SwarmPlanCard.tsx`, `ChatPane.tsx`, `supervisorApi.ts`)**: Renders a 2–3 column responsive plan confirmation card that transforms in-place into a live multi-wave concurrency grid synced with `wavePipeline` and clickable to focus any worker's CLI trace.
+
+## [19.6.0] — 2026-12-29
+
+### Fixed & Improved (Skill Auto-Mount Discovery & Precision Routing)
+- **`worker/knowledge/skill-auto-mount.mjs` & `tests/v196-skill-auto-mount-tuning.test.mjs`**: Allows symlinked skill directories in default user roots (`~/.agents/skills`, `~/.gemini/config/skills`) when resolved inside `$HOME` or `/Applications/*.app/` (while keeping symlinked `SKILL.md` and custom `extraRoots` strictly blocked), restoring discovery for `ego-browser`, `blurt`, and `bailian-docs-llm-wiki`. Excludes meta-router `skill-hub` from auto-recall, gates `arkcli-*` behind Volcano/Ark/Doubao intent, adds `fleet-thermal` / `homelab-storage-tier` / `homelab-compute-offload` / `ai-egress-failover` clusters, and demotes `ui-research` on concrete polish/style tasks.
+
 ## [19.5.0] — 2026-12-29
 
 ### Added & Changed (Orca `1.4.326` Native Chat Harness Alignment & Read-Only `sa-mcp` Stdio Server)

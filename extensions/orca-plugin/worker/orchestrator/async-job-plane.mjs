@@ -404,6 +404,8 @@ export function createAsyncJobPlane({
           getThreads,
           recordThreadEvent,
           persistAndNotify,
+          confirmPolicy: supPolicy?.swarmPlanConfirmPolicy || 'smart',
+          policy: supPolicy,
           now
         })
         if (planStep?.handled) return

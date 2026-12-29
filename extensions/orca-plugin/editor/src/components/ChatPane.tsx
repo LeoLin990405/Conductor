@@ -20,6 +20,7 @@ import {
 } from '../lib/types'
 import { AttentionCard } from './chat/AttentionCard'
 import { MessageBubble, renderUserContentWithSlash } from './chat/MessageBubble'
+import { SwarmPlanCard } from './chat/SwarmPlanCard'
 
 const QUICK_STARTS = [
   { title: '盘点仓库现状', desc: '只读梳理目录结构、近期提交与潜在风险，先给方案再动手' },
@@ -43,6 +44,7 @@ interface ChatPaneProps {
   onDismissAttention?: (msgId?: string | null) => void
   onConfirmDispatch: (items: any[], rememberRole: boolean) => void
   onRejectDispatch: (reason: string) => void
+  onConfirmSwarmPlan?: (params: { planId: string; planSha256: string; decision: 'approve' | 'revise' | 'cancel'; feedback?: string }) => void
   onSaveToMemfw: (msg: ChatMessage) => void
   onConfirmMemfwProposal: (msgId: string, proposalId: string, items: any[], opts?: { allowTaintedConfirm?: boolean }) => Promise<any>
   onDismissMemfwProposal: (msgId: string, proposalId: string) => Promise<void>
@@ -70,6 +72,7 @@ export function ChatPane({
   onDismissAttention,
   onConfirmDispatch,
   onRejectDispatch,
+  onConfirmSwarmPlan,
   onSaveToMemfw,
   onConfirmMemfwProposal,
   onDismissMemfwProposal,
@@ -410,6 +413,9 @@ export function ChatPane({
                 />
               ))}
 
+              {activeThread?.pendingSwarmPlan && onConfirmSwarmPlan && (
+                <SwarmPlanCard plan={activeThread.pendingSwarmPlan} pipeline={activeThread.wavePipeline || null} busy={confirmingDispatch} onConfirm={onConfirmSwarmPlan} onFocusJob={(jobId) => onFocusTask({ jobId, tab: 'raw' })} />
+              )}
               {optimisticTurn && (!optimisticTurn.threadId || optimisticTurn.threadId === activeThread?.id) && (
                 <>
                   <article className="fd-msg fd-msg--user is-optimistic">

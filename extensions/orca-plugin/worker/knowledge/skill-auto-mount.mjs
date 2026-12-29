@@ -52,12 +52,30 @@ const BACKEND_INFRA_RE =
 
 const EXPLICIT_SKILL_CMD_RE = /(?:^|\s)\/skill(?:-[a-z0-9-]+)?(?:\s|$)/i
 
+// Meta-router skill intended for external agents (Antigravity/CLI); Super-Agent already performs
+// auto-mount recall natively, so letting `skill-hub` compete steals Top-3 slots from real skills.
+const AUTO_RECALL_EXCLUDED_SKILLS = Object.freeze(new Set(['skill-hub']))
+
+// CLI-specific provider subcommand packs (26+ `arkcli-*` docs) only participate when explicitly relevant.
+const ARKCLI_SKILL_RE = /^arkcli-/i
+const ARKCLI_SIGNAL_RE = /\b(?:arkcli|volcengine|volc|doubao|seedream|seedance|ark[- ]?api|fortop|opentop)\b|火山|方舟|豆包/i
+
+// Research/meta UI helpers are demoted on concrete polish/fix/style tasks unless user asks to pick/research a library.
+const UI_RESEARCH_SKILL_RE = /^(?:emilkowalski\/)?(?:ui-research|ask-emil|ask-sonner|pick-ui-library)$/i
+const UI_RESEARCH_INTENT_RE = /(?:选型|对比|调研|推荐库|哪家库|哪个库|用什么库|sonner|\b(?:pick|choose|compare|research|library|libraries|alternative)\b)/i
+
 const ENGINEERING_SEMANTIC_CLUSTERS = Object.freeze([
+  {
+    id: 'ui_anti_slop_style',
+    isUi: true,
+    queryTerms: ['去人机味', '视觉风格', '风格', '配色', '色板', '主题', '设计令牌', 'design-tokens', 'stylekit', 'anti-ai-slop', 'palette', 'theme'],
+    skillTerms: ['stylekit', 'frontend-design', 'ui-ux-pro-max']
+  },
   {
     id: 'ui_design_polish',
     isUi: true,
-    queryTerms: ['前端', '界面', '视觉', '样式', '配色', '排版', '审美', '微交互', '按钮', '手感', '卡片', '弹窗', '工具栏', '输入框', '设计系统', '去人机味', 'stylekit', 'frontend', 'ui', 'ux', 'css', 'tailwind', 'typography', 'polish', 'hover', 'emil'],
-    skillTerms: ['emil-design-eng', 'apple-design', 'stylekit', 'frontend-design', 'ui-ux-pro-max', 'learn-taste', 'pick-ui-library', 'prototype', 'ui-research']
+    queryTerms: ['前端', '界面', '视觉', '样式', '排版', '审美', '微交互', '按钮', '手感', '卡片', '弹窗', '抽屉', '工具栏', '输入框', '设计系统', 'frontend', 'ui', 'ux', 'css', 'tailwind', 'typography', 'polish', 'hover', 'emil'],
+    skillTerms: ['emil-design-eng', 'apple-design', 'stylekit', 'frontend-design', 'ui-ux-pro-max', 'learn-taste', 'prototype']
   },
   {
     id: 'ui_animation_motion',
@@ -72,10 +90,37 @@ const ENGINEERING_SEMANTIC_CLUSTERS = Object.freeze([
     skillTerms: ['break-ui', 'fix-layout-shift', 'mobile-native', 'animate-expo']
   },
   {
+    id: 'homelab_thermal_battery',
+    isUi: false,
+    priorityBonus: 1.0,
+    queryTerms: ['温度', '发热', '过热', '温控', '电池', '充电', '风扇', '降频', '高温', 'thermal', 'applesmc', 'smc', 'battery', 'overheat', 'fan', 'throttl'],
+    skillTerms: ['fleet-thermal']
+  },
+  {
+    id: 'homelab_storage_tier',
+    isUi: false,
+    priorityBonus: 1.0,
+    queryTerms: ['存储分层', '分级存储', '冷热', '全闪', '水位', '溢出', 'pdf原件', '转移到nas', 'storage-tier', 'storage-registry', 'tier'],
+    skillTerms: ['homelab-storage-tier']
+  },
+  {
+    id: 'homelab_compute_offload',
+    isUi: false,
+    priorityBonus: 0.8,
+    queryTerms: ['分流', '卸载', '重测试', '全量测试', '编译分流', '负载偏高', 'offload', 'homelab-test-offload', 'k3s'],
+    skillTerms: ['homelab-compute-offload']
+  },
+  {
+    id: 'ai_egress_failover',
+    isUi: false,
+    queryTerms: ['出口', '代理', '断线', '连不上', 'econnreset', 'failover', 'egress', 'proxy'],
+    skillTerms: ['ai-egress-failover']
+  },
+  {
     id: 'remote_ops_homelab',
     isUi: false,
-    queryTerms: ['ssh', 'tailscale', 'homelab', '软路由', 'openwrt', 'istoreos', 'crossdesk', '远程', '远端', '飞牛', 'fnos', 'nas', 'gen8', 'ha500', 'n305', 'm4a', 'nucbox', '巡检', '出口', '代理', 'failover'],
-    skillTerms: ['homelab-ops', 'remote-shell-safety', 'fnos-cli', 'ai-egress-failover']
+    queryTerms: ['ssh', 'tailscale', 'homelab', '软路由', 'openwrt', 'istoreos', 'crossdesk', '远程', '远端', '飞牛', 'fnos', 'nas', 'gen8', 'ha500', 'n305', 'm4a', 'nucbox', '巡检'],
+    skillTerms: ['homelab-ops', 'remote-shell-safety', 'fnos-cli']
   },
   {
     id: 'automation_cron',
@@ -86,7 +131,7 @@ const ENGINEERING_SEMANTIC_CLUSTERS = Object.freeze([
   {
     id: 'browser_automation',
     isUi: false,
-    queryTerms: ['浏览器', '网页操作', '截图', '点击', '填表', '登录态', 'ego-lite', 'ego-browser', '抓取页面'],
+    queryTerms: ['浏览器', '打开页面', '网页操作', '截图', '点击', '登录', '填表', '登录态', 'ego-lite', 'ego-browser', '抓取页面'],
     skillTerms: ['ego-browser']
   },
   {
@@ -184,8 +229,11 @@ function inferRecommendedRoles(skillId, name, tags = [], explicitRoles = []) {
   if (FRONTEND_UI_PACK_RE.test(blob) || FRONTEND_UI_SKILL_RE.test(blob)) {
     return ['implement', 'review', 'design', 'qa', 'debug']
   }
-  if (/(?:homelab-ops|remote-shell-safety|fnos-cli|ai-egress-failover|automation-hardening)/.test(blob)) {
+  if (/(?:homelab-ops|homelab-compute-offload|homelab-storage-tier|fleet-thermal|remote-shell-safety|fnos-cli|ai-egress-failover|automation-hardening)/.test(blob)) {
     return ['ops', 'implement', 'debug', 'research', 'review']
+  }
+  if (/(?:ego-browser|wechat-download|blurt)/.test(blob)) {
+    return ['ops', 'research', 'implement', 'qa', 'debug']
   }
   if (/(?:conductor-ops|conductor-acceptance-tests|ci-evaluator-discipline|orca-)/.test(blob)) {
     return ['implement', 'review', 'qa', 'architect', 'plan', 'debug']
@@ -248,11 +296,22 @@ function safeReadSkillHead(filePath, maxBytes = 8192) {
 export function discoverUnifiedSkills({
   hubDir = DEFAULT_SKILL_HUB_DIR,
   extraRoots = undefined,
-  includeLocalDirs = true
+  includeLocalDirs = true,
+  allowHomeSymlinkedDirs = undefined
 } = {}) {
   const out = []
   const seenNames = new Set()
   const seenIds = new Set()
+  const permitHomeSymDirs =
+    allowHomeSymlinkedDirs !== undefined ? Boolean(allowHomeSymlinkedDirs) : !Array.isArray(extraRoots)
+  let realHome = ''
+  if (permitHomeSymDirs) {
+    try {
+      realHome = fs.realpathSync(os.homedir())
+    } catch {
+      realHome = ''
+    }
+  }
 
   // 1. Skill Hub registry (e.g. emilkowalski/skills, AnxForever/stylekit, local authored skills)
   if (hubDir) {
@@ -327,15 +386,27 @@ export function discoverUnifiedSkills({
         if (!entry.name || entry.name.startsWith('.')) continue
         const skillDir = path.join(realRoot, entry.name)
         const skillFile = path.join(skillDir, 'SKILL.md')
-        // Allow trusted same-root or valid user-managed symlink targets inside ~/.agents/skills?
-        // Strictly reject symlinks pointing outside the local root when scanning untrusted custom dirs,
-        // while still supporting direct regular files and directories.
+        // Strictly reject symlinked `SKILL.md` files everywhere and escaping symlinks on custom `extraRoots`.
+        // For default user-owned roots (`~/.agents/skills`, `~/.gemini/config/skills`), allow symlinked
+        // skill directories (e.g. `ego-browser` -> `/Applications/ego lite.app/...`, `blurt`, `bailian-docs-llm-wiki`)
+        // ONLY when their resolved target directory stays inside `$HOME` or an installed `/Applications/*.app/`
+        // bundle and `SKILL.md` is a regular non-symlink file.
         let realSkillFile
         try {
-          const lst = fs.lstatSync(skillFile)
-          if (lst.isSymbolicLink()) continue
+          const dirLst = fs.lstatSync(skillDir)
+          const fileLst = fs.lstatSync(skillFile)
+          if (fileLst.isSymbolicLink()) continue
           realSkillFile = fs.realpathSync(skillFile)
-          if (!isStrictDescendant(realSkillFile, realRoot)) continue
+          const insideRoot = isStrictDescendant(realSkillFile, realRoot)
+          if (!insideRoot) {
+            if (!permitHomeSymDirs || !dirLst.isSymbolicLink()) continue
+            const realSkillDir = fs.realpathSync(skillDir)
+            const inUserHome = Boolean(realHome) && isStrictDescendant(realSkillDir, realHome)
+            const inAppBundle = /^\/Applications\/[^/]+\.app\//.test(realSkillDir)
+            if ((!inUserHome && !inAppBundle) || !isStrictDescendant(realSkillFile, realSkillDir)) {
+              continue
+            }
+          }
           const st = fs.statSync(realSkillFile)
           if (!st.isFile() || st.size > MAX_READ_SKILL_BYTES) continue
         } catch {
@@ -419,6 +490,8 @@ export function recallUnifiedSkills({
 
   const q = extractTerms(queryText)
   const explicitCmd = EXPLICIT_SKILL_CMD_RE.test(queryText)
+  const arkSignal = ARKCLI_SIGNAL_RE.test(queryText)
+  const uiResearchIntent = UI_RESEARCH_INTENT_RE.test(queryText)
   let uiSignal
   if (domain === 'frontend_ui' || domain === 'mixed') {
     uiSignal = true
@@ -478,6 +551,8 @@ export function recallUnifiedSkills({
 
     // UI-pack isolation: never pull emilkowalski/stylekit into backend/ops/casual turns unless UI signal or explicit mention.
     const explicitIdMention = hasExplicitMention(skill)
+    if (AUTO_RECALL_EXCLUDED_SKILLS.has(skill.skillId.toLowerCase()) && !explicitIdMention) continue
+    if (ARKCLI_SKILL_RE.test(skill.skillId) && !arkSignal && !explicitIdMention) continue
     if (domain === 'chatter' && !explicitIdMention) continue
     if (skillIsUi && !uiSignal && !explicitIdMention) continue
 
@@ -504,9 +579,12 @@ export function recallUnifiedSkills({
       if (cluster.isUi && !uiSignal && !explicitIdMention) continue
       const matchCluster = cluster.skillTerms.some((st) => metaBlob.includes(st.toLowerCase()))
       if (matchCluster) {
-        score += 3.0 + Math.min(2.4, (hits.length - 1) * 0.8)
+        score += 3.0 + (Number(cluster.priorityBonus) || 0) + Math.min(2.4, (hits.length - 1) * 0.8)
         for (const h of hits.slice(0, 3)) matchedTerms.add(h)
       }
+    }
+    if (skillIsUi && !uiResearchIntent && !explicitIdMention && UI_RESEARCH_SKILL_RE.test(skill.skillId)) {
+      score -= 2.5
     }
     let wordHits = 0
     for (const w of q.words) {

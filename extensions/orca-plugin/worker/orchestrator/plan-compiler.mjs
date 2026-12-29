@@ -21,9 +21,14 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { classifyReviewVerdict, classifySwarmPlanGate } from '../decision/index.mjs'
 import { scanSkillContent } from '../knowledge/index.mjs'
 import { syncGoalLedgerFromPipeline } from './goal-autopilot.mjs'
 import { parseReviewIssueCounts } from './peer-review-loop.mjs'
+import {
+  buildSwarmPlanCardPayload,
+  shouldHoldPlanForConfirmation
+} from './swarm-plan-gate.mjs'
 import {
   MAX_PIPELINE_WAVES,
   attachWavePipelineToThread,
@@ -618,10 +623,15 @@ export async function handlePlannerJobCompletion({
   getThreads,
   recordThreadEvent,
   persistAndNotify,
+  confirmPolicy = 'smart',
+  skipConfirmGate = false,
+  policy = null,
+  decisionFetchImpl = undefined,
   now = Date.now()
 } = {}) {
   const session = liveThread?.activePlanSession
-  if (!session || session.status !== 'active' || !job?.id || session.activeJobId !== job.id) {
+  const allowConfirmBypass = skipConfirmGate && session?.status === 'awaiting_plan_confirm'
+  if (!session || (session.status !== 'active' && !allowConfirmBypass) || !job?.id || (!allowConfirmBypass && session.activeJobId !== job.id)) {
     return { handled: false, action: 'not_planner_job' }
   }
 
@@ -686,6 +696,103 @@ export async function handlePlannerJobCompletion({
   }
 
   const compileAndLaunchWave1 = async (normalizedPlan, planSha256) => {
+    const preCheckWorkers = normalizedPlan?.waves?.[0]?.workers || []
+    if (
+      typeof hasMutatingWorkerSpecFn === 'function' &&
+      typeof hasActiveReadOnlyUserConstraintFn === 'function' &&
+      hasMutatingWorkerSpecFn(preCheckWorkers) &&
+      hasActiveReadOnlyUserConstraintFn(liveThread)
+    ) {
+      session.status = 'awaiting_readonly_release'
+      session.planSha256 = planSha256
+      recordThreadEvent?.(liveThread.id, {
+        turnId: job.turnId || null,
+        worktreePath: worktreeInfo?.path || null,
+        worktreeName: worktreeInfo?.displayName || '',
+        type: 'plan.compile_degraded_readonly',
+        payload: { planId: session.planId, planSha256, waveCount: normalizedPlan.waves.length }
+      })
+      return { handled: false, action: 'degraded_readonly_constraint' }
+    }
+
+    if (!skipConfirmGate && !job?.planConfirmedByUser) {
+      const effectivePolicy = session.confirmPolicy || confirmPolicy || 'smart'
+      let gate = shouldHoldPlanForConfirmation(normalizedPlan, { policy: effectivePolicy })
+      let gateSource = 'deterministic'
+      // Hard security/production redlines (`highRiskPaths`) always stay deterministic fail-safe holds.
+      // For non-redline plans in `smart` mode, delegate the friction-vs-safety call to local SystemOne when active.
+      if (effectivePolicy === 'smart' && (!gate.highRiskPaths || gate.highRiskPaths.length === 0)) {
+        const sem = await classifySwarmPlanGate({
+          policy: policy || {},
+          plan: normalizedPlan,
+          fallbackHold: gate.hold,
+          ...(decisionFetchImpl ? { fetchImpl: decisionFetchImpl } : {})
+        })
+        if (sem.source === 'systemone') {
+          gateSource = 'systemone'
+          gate = {
+            hold: sem.decision === 'hold_for_confirm',
+            reason: sem.decision === 'hold_for_confirm' ? 'systemone:hold_for_confirm' : 'systemone:auto_execute',
+            highRiskPaths: []
+          }
+        }
+      }
+      if (gate.hold) {
+        session.status = 'awaiting_plan_confirm'
+        session.phase = 'awaiting_confirm'
+        session.planSha256 = planSha256
+        session.normalizedPlan = normalizedPlan
+        session.updatedAt = now
+        const card = buildSwarmPlanCardPayload({
+          session,
+          normalizedPlan,
+          planSha256,
+          holdReason: gate.reason,
+          now
+        })
+        card.gateSource = gateSource
+        liveThread.pendingSwarmPlan = card
+        const confirmMsg = {
+          id: `m_p_${now.toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+          role: 'assistant',
+          status: 'done',
+          engine: 'freehand',
+          isAsyncWakeup: true,
+          wakeupJobId: job?.id || null,
+          wakeupJobTitle: `蜂群计划待确认 · ${card.title}`,
+          wakeupJobStatus: 'done',
+          wakeupWorkerLabel: '计划总控卡',
+          worktreePath: worktreeInfo?.path || null,
+          worktreeName: worktreeInfo?.displayName || '',
+          swarmPlanId: card.planId,
+          content: `执行计划已通过校验${session.planReview ? '与跨厂审阅' : ''}（${card.waves.length} 波次 · ${card.totalWorkers} 张切片卡）。请确认后开始并发执行：`,
+          delegations: [],
+          meter: null,
+          diffStat: '',
+          error: null,
+          createdAt: now,
+          finishedAt: now
+        }
+        if (Array.isArray(liveThread.messages)) liveThread.messages.push(confirmMsg)
+        liveThread.updatedAt = now
+        recordThreadEvent?.(liveThread.id, {
+          turnId: job?.turnId || null,
+          worktreePath: worktreeInfo?.path || null,
+          worktreeName: worktreeInfo?.displayName || '',
+          type: 'plan.awaiting_confirm',
+          payload: {
+            planId: card.planId,
+            planSha256,
+            reason: gate.reason,
+            waveCount: card.waves.length,
+            totalWorkers: card.totalWorkers
+          }
+        })
+        persistAndNotify?.()
+        return { handled: true, action: 'plan_awaiting_confirm', planId: card.planId, planSha256 }
+      }
+    }
+
     const compiled = compileExecutionPlanToWaves(normalizedPlan, {
       planSha256,
       planJsonPath: session.planJsonPath,
@@ -724,6 +831,11 @@ export async function handlePlannerJobCompletion({
     })
     if (pipe) {
       pipe.planMeta = compiled.planMeta
+    }
+    if (liveThread.pendingSwarmPlan && liveThread.pendingSwarmPlan.planId === session.planId) {
+      liveThread.pendingSwarmPlan.status = 'executing'
+      liveThread.pendingSwarmPlan.pipelineId = pipe?.pipelineId || null
+      liveThread.pendingSwarmPlan.updatedAt = now
     }
     session.status = 'compiled'
     session.planSha256 = planSha256
@@ -946,12 +1058,32 @@ export async function handlePlannerJobCompletion({
     return await compileAndLaunchWave1(validated.normalizedPlan, validated.planSha256)
   }
 
+  // ── Phase 2.5: User confirmed execution of a held Swarm Plan ───────────────
+  if (allowConfirmBypass && session.phase === 'awaiting_confirm' && session.normalizedPlan) {
+    return await compileAndLaunchWave1(session.normalizedPlan, session.planSha256)
+  }
+
   // ── Phase 2: Cross-Vendor Plan Review completed ────────────────────────────
   if (session.phase === 'reviewing') {
     const parsedRev = parseReviewIssueCounts(outputText)
+    let verdict = parsedRev.verdict
+    let verdictSource = 'deterministic'
+    const hasExplicitHeader = /\bVERDICT\s*[:：]\s*(APPROVE_WITH_NITS|APPROVE|REQUEST_CHANGES|CHANGES_REQUESTED|REJECT)\b/i.test(String(outputText || ''))
+    if (res?.ok && !hasExplicitHeader && String(outputText || '').trim()) {
+      const semRev = await classifyReviewVerdict({
+        policy: policy || {},
+        reviewText: outputText,
+        fallbackVerdict: verdict,
+        ...(decisionFetchImpl ? { fetchImpl: decisionFetchImpl } : {})
+      })
+      if (semRev.source === 'systemone') {
+        verdict = semRev.verdict
+        verdictSource = 'systemone'
+      }
+    }
     const approved =
       res?.ok &&
-      (parsedRev.verdict === 'APPROVE' || parsedRev.verdict === 'APPROVE_WITH_NITS') &&
+      (verdict === 'APPROVE' || verdict === 'APPROVE_WITH_NITS') &&
       parsedRev.p0Count === 0 &&
       parsedRev.p1Count === 0
 
@@ -964,7 +1096,8 @@ export async function handlePlannerJobCompletion({
         payload: {
           planId: session.planId,
           planSha256: session.planSha256,
-          verdict: parsedRev.verdict,
+          verdict,
+          verdictSource,
           reviewerAgent: job.agentId || null
         }
       })
@@ -979,7 +1112,8 @@ export async function handlePlannerJobCompletion({
       payload: {
         planId: session.planId,
         reviewRound: (session.reviewRound || 0) + 1,
-        verdict: parsedRev.verdict,
+        verdict,
+        verdictSource,
         p0Count: parsedRev.p0Count,
         p1Count: parsedRev.p1Count
       }

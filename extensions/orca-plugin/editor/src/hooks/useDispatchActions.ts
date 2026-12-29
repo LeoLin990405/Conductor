@@ -311,6 +311,32 @@ export function useDispatchActions({
     }
   }
 
+  const handleConfirmSwarmPlan = async (params: {
+    planId: string
+    planSha256: string
+    decision: 'approve' | 'revise' | 'cancel'
+    feedback?: string
+  }) => {
+    setConfirmingDispatch(true)
+    try {
+      const res = await supervisorApi.confirmSwarmPlan({ threadId: activeThreadId, ...params })
+      if (res?.snapshot) applyIncomingSnapshot(res.snapshot)
+      if (!res?.ok) {
+        toast(res?.error || '蜂群计划操作未生效')
+      } else if (params.decision === 'approve') {
+        toast('已批准计划，正在并发启动 Wave 1 蜂群')
+      } else if (params.decision === 'revise') {
+        toast('已交回 Planner 按你的意见修订计划')
+      } else {
+        toast('已取消该蜂群计划')
+      }
+    } catch (err: any) {
+      toast(`蜂群计划操作失败：${err?.message || err}`)
+    } finally {
+      setConfirmingDispatch(false)
+    }
+  }
+
   const handleSaveToMemfw = async (msg: ChatMessage) => {
     setMemfwBusyMsgId(msg.id)
     try {
@@ -529,6 +555,7 @@ export function useDispatchActions({
     handleDismissAttention,
     handleConfirmDispatch,
     handleRejectDispatch,
+    handleConfirmSwarmPlan,
     handleSaveToMemfw,
     handleConfirmMemfwProposal,
     handleDismissMemfwProposal,

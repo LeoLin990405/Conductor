@@ -280,6 +280,7 @@ test('v13.3 end-to-end autonomous planner lifecycle: validation retry -> cross-v
     const reviewJobId2 = thread.activePlanSession.activeJobId
     const r5 = await handlePlannerJobCompletion({
       ...commonArgs,
+      confirmPolicy: 'auto',
       job: { id: reviewJobId2, agentId: 'codex', vendor: 'openai', turnId: 'm_a_4' },
       res: { ok: true, exitCode: 0 },
       outputText: '计划完整、边界清晰，P0=0、P1=0。\nVERDICT: APPROVE'

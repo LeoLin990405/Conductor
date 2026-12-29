@@ -347,6 +347,61 @@ export interface ThreadSummary {
   recentAgents?: Array<{ id: string; label: string; vendor?: string }>
 }
 
+export interface SwarmPlanSlice {
+  id: string
+  label: string
+  role: string
+  mode: 'plan' | 'build'
+  effort: string
+  agent: string
+  ownedPaths: string[]
+  worktreeIso?: boolean
+}
+
+export interface SwarmPlanWave {
+  index: number
+  id: string
+  label: string
+  wakeupPolicy: 'each' | 'barrier'
+  advanceMode: 'auto' | 'brain'
+  workers: SwarmPlanSlice[]
+}
+
+export interface SwarmPlanCardData {
+  planId: string
+  planSha256: string
+  title: string
+  goal: string
+  status: 'awaiting_confirm' | 'executing' | 'revised' | 'cancelled'
+  holdReason: string
+  holdReasonLabel?: string
+  plannerVendor?: string | null
+  planReview?: boolean
+  pipelineId?: string | null
+  waves: SwarmPlanWave[]
+  totalWorkers: number
+  feedback?: string | null
+  createdAt?: number
+  updatedAt?: number
+}
+
+export interface WavePipelineSnapshot {
+  pipelineId: string
+  title?: string
+  status: string
+  currentWaveIndex?: number
+  waves?: Array<{
+    index: number
+    label: string
+    status: string
+    wakeupPolicy?: string
+    expectedJobCount?: number
+    spawnedJobIds?: string[]
+    completedJobIds?: string[]
+    failedJobIds?: string[]
+  }>
+}
+
 export interface ActiveThread {
   id: string
   title: string
@@ -361,6 +416,8 @@ export interface ActiveThread {
   autoContinueOnWakeup?: boolean
   omittedMessageCount?: number
   pendingAttention?: { msgId: string; attention: AttentionPayload; createdAt?: number } | null
+  pendingSwarmPlan?: SwarmPlanCardData | null
+  wavePipeline?: WavePipelineSnapshot | null
   messages: ChatMessage[]
 }
 

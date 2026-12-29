@@ -1670,6 +1670,67 @@ html.dark {
 .fd-probe-col-meta { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .fd-probe-reason { font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
 
+/* Hybrid Plan-First Swarm Card & Live Concurrency Grid (v19.7.0) */
+.fd-swarm-card {
+  border-radius: var(--radius-md); border: 1px solid var(--line-2); background: var(--bg-surface);
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow-card);
+}
+.fd-swarm-card.is-awaiting_confirm { border-color: var(--accent-border); }
+.fd-swarm-card.is-cancelled { opacity: 0.72; }
+.fd-swarm-head { display: flex; flex-direction: column; gap: 4px; }
+.fd-swarm-title-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
+.fd-swarm-title { font-size: 13px; font-weight: 650; color: var(--ink-1); letter-spacing: -0.01em; }
+.fd-swarm-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.fd-swarm-review-badge { display: inline-flex; align-items: center; gap: 3px; color: var(--ok); font-weight: 500; }
+.fd-swarm-reason { color: var(--ink-2); }
+.fd-swarm-goal { margin: 0; font-size: 12px; color: var(--ink-2); line-height: 1.5; }
+.fd-swarm-waves { display: flex; flex-direction: column; gap: 8px; }
+.fd-swarm-wave {
+  padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--line-1); background: var(--bg-canvas);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.fd-swarm-wave.is-running { border-color: var(--accent-border); }
+.fd-swarm-wave.is-done { border-color: var(--ok-border, var(--line-1)); }
+.fd-swarm-wave-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+.fd-swarm-wave-label { font-weight: 600; color: var(--ink-1); }
+.fd-swarm-wave-meta { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.fd-swarm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 7px; }
+.fd-swarm-slice {
+  text-align: left; padding: 8px 9px; border-radius: var(--radius-xs);
+  border: 1px solid var(--line-1); background: var(--bg-surface);
+  display: flex; flex-direction: column; gap: 5px; min-width: 0;
+  transition: transform var(--dur-press) var(--ease-out), border-color 140ms ease;
+}
+.fd-swarm-slice:not(:disabled) { cursor: pointer; }
+.fd-swarm-slice:not(:disabled):hover { border-color: var(--accent-border); }
+.fd-swarm-slice:not(:disabled):active { transform: scale(0.985); }
+.fd-swarm-slice.is-running { border-color: var(--accent-border); background: var(--accent-soft); }
+.fd-swarm-slice.is-failed { border-color: var(--danger-border); }
+.fd-swarm-slice-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fd-swarm-slice-state { display: inline-flex; align-items: center; flex-shrink: 0; }
+.fd-swarm-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ink-3); opacity: 0.5; }
+.fd-swarm-ico-ok { color: var(--ok); }
+.fd-swarm-ico-err { color: var(--danger); }
+.fd-swarm-slice-label { font-size: 12px; font-weight: 600; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-swarm-slice-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.fd-swarm-tag {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; border-radius: 999px;
+  font-size: 10.5px; color: var(--ink-2); background: var(--bg-recessed); border: 1px solid var(--line-1);
+}
+.fd-swarm-tag.is-build { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.fd-swarm-paths { font-size: 10.5px; font-family: var(--font-mono); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-swarm-actions { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
+.fd-swarm-btn-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.fd-swarm-action-btn { display: inline-flex; align-items: center; gap: 5px; }
+.fd-swarm-revise-box { display: flex; flex-direction: column; gap: 6px; }
+.fd-swarm-revise-box textarea {
+  width: 100%; border-radius: var(--radius-xs); border: 1px solid var(--line-2);
+  background: var(--bg-canvas); color: var(--ink-1); font-family: inherit; font-size: 12px;
+  line-height: 1.45; padding: 7px 9px; resize: vertical;
+}
+.fd-swarm-revise-box textarea:focus { outline: none; border-color: var(--accent-border); }
+.fd-swarm-revise-btns { display: flex; justify-content: flex-end; gap: 6px; }
+
 /* @import ./styles/composer.css */
 /* ---------- Composer Dock (Milled Precision Instrument Card) ---------- */
 .fd-composer-wrap {

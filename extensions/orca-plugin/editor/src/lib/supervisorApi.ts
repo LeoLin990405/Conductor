@@ -70,6 +70,7 @@ export const RPC_METHODS = {
   CONSULT_ADVISOR: 'supervisor.consultAdvisor',
   CONFIRM_DISPATCH: 'supervisor.confirmDispatch',
   REJECT_DISPATCH: 'supervisor.rejectDispatch',
+  CONFIRM_SWARM_PLAN: 'supervisor.confirmSwarmPlan',
   SAVE_ROLE_BINDINGS: 'supervisor.saveRoleBindings',
   // supervisor.* — prompt refiner & blackboard
   REFINE_PROMPT: 'supervisor.refinePrompt',
@@ -706,5 +707,13 @@ export const supervisorApi = {
   ) => callWorker<any>(RPC_METHODS.MODELS_WARMSTART, { background: true, ...params }, 15000),
 
   getDecisionCalibration: (params: { minArmSamples?: number; eceDriftThreshold?: number } = {}) =>
-    callWorker<any>(RPC_METHODS.DECISION_CALIBRATION, params, 12000)
+    callWorker<any>(RPC_METHODS.DECISION_CALIBRATION, params, 12000),
+
+  confirmSwarmPlan: (params: {
+    threadId?: string | null
+    planId: string
+    planSha256: string
+    decision: 'approve' | 'revise' | 'cancel'
+    feedback?: string
+  }) => callWorker<MutationResponse>(RPC_METHODS.CONFIRM_SWARM_PLAN, params, 25000)
 }

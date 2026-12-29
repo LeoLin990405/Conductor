@@ -317,6 +317,7 @@ export default function App() {
                   onDismissAttention={actions.handleDismissAttention}
                   onConfirmDispatch={actions.handleConfirmDispatch}
                   onRejectDispatch={actions.handleRejectDispatch}
+                  onConfirmSwarmPlan={actions.handleConfirmSwarmPlan}
                   onSaveToMemfw={actions.handleSaveToMemfw}
                   onConfirmMemfwProposal={actions.handleConfirmMemfwProposal}
                   onDismissMemfwProposal={actions.handleDismissMemfwProposal}

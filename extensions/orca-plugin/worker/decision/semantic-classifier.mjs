@@ -493,6 +493,112 @@ export async function classifyEscalationNeed({
 }
 
 /**
+ * Classify a cross-vendor code/plan review report semantically (`APPROVE` | `APPROVE_WITH_NITS` | `REQUEST_CHANGES`),
+ * avoiding brittle negation bugs on Chinese/English phrases (e.g. "无阻塞问题").
+ * Falls back cleanly to `fallbackVerdict` when SystemOne is offline, slow, or inconclusive.
+ */
+export async function classifyReviewVerdict({
+  policy = {},
+  reviewText = '',
+  fallbackVerdict = 'UNKNOWN',
+  timeoutMs = 5000,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  const txt = String(reviewText || '').trim()
+  if (!txt) {
+    return { verdict: fallbackVerdict, source: 'fallback_empty', probs: {}, confidence: null, latencyMs: 0 }
+  }
+  const res = await runSemanticChoice({
+    policy,
+    state: { reviewText: txt.slice(0, 2400) },
+    questionId: 'review_verdict',
+    prompt:
+      'Classify the reviewer overall verdict on this code/plan review. Carefully respect negations like "无阻塞问题" / "no blockers" / "no P0/P1 issues" (which mean APPROVE, not REQUEST_CHANGES).',
+    options: [
+      { id: 'APPROVE', description: 'Reviewer approves with no blocking P0/P1 issues (phrases like "无阻塞问题", "审查通过", "LGTM", "APPROVE", "P0=0 P1=0").' },
+      { id: 'APPROVE_WITH_NITS', description: 'Reviewer approves with only minor non-blocking nits/suggestions (P2 or cosmetic remarks).' },
+      { id: 'REQUEST_CHANGES', description: 'Reviewer blocks approval due to real unresolved bugs, P0/P1 issues, missing safety checks, or explicit rejection ("打回", "需修改", "存在阻塞问题", "REQUEST_CHANGES").' }
+    ],
+    minProb: 0.62,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackVerdict
+  })
+  return {
+    verdict: res.value || fallbackVerdict,
+    source: res.source,
+    probs: res.probs,
+    confidence: res.confidence,
+    latencyMs: res.latencyMs
+  }
+}
+
+/**
+ * Ask the local SystemOne Decision Model whether an execution plan in `smart` mode should pause
+ * for human confirmation (`hold_for_confirm`) or launch Wave 1 immediately (`auto_execute`).
+ * Deterministic high-risk path guardrails remain enforced by the caller.
+ */
+export async function classifySwarmPlanGate({
+  policy = {},
+  plan = null,
+  fallbackHold = false,
+  timeoutMs = 5000,
+  fetchImpl = globalThis.fetch,
+  env = process.env
+} = {}) {
+  if (!plan || typeof plan !== 'object') {
+    return {
+      decision: fallbackHold ? 'hold_for_confirm' : 'auto_execute',
+      source: 'fallback_empty',
+      probs: {},
+      confidence: null,
+      latencyMs: 0
+    }
+  }
+  const waves = Array.isArray(plan.waves) ? plan.waves : []
+  const compactWaves = waves.slice(0, 6).map((w, idx) => ({
+    wave: idx + 1,
+    label: String(w?.label || '').slice(0, 60),
+    workers: (Array.isArray(w?.workers) ? w.workers : []).slice(0, 8).map((wk) => ({
+      role: wk?.role,
+      mode: wk?.mode,
+      ownedPaths: (Array.isArray(wk?.ownedPaths) ? wk.ownedPaths : []).slice(0, 4)
+    }))
+  }))
+  const res = await runSemanticChoice({
+    policy,
+    state: {
+      title: String(plan.title || '').slice(0, 120),
+      goal: String(plan.goal || '').slice(0, 320),
+      waveCount: waves.length,
+      totalWorkers: waves.reduce((s, w) => s + (Array.isArray(w?.workers) ? w.workers.length : 0), 0),
+      waves: compactWaves
+    },
+    questionId: 'swarm_plan_gate',
+    prompt:
+      'Should this validated multi-agent execution plan pause for human confirmation before running Wave 1 (`hold_for_confirm`), or execute immediately (`auto_execute`)?',
+    options: [
+      { id: 'hold_for_confirm', description: 'Large parallel swarm (>=3 concurrent workers), multi-wave pipeline, broad architectural refactor, cross-module mutating changes, or risky edits worth one human glance before launching.' },
+      { id: 'auto_execute', description: 'Small, reversible, low-risk scoped change (1-2 slices touching narrow business/test/doc files, or read-only inspection) that should run immediately without confirmation friction.' }
+    ],
+    minProb: 0.62,
+    timeoutMs,
+    fetchImpl,
+    env,
+    fallbackValue: fallbackHold ? 'hold_for_confirm' : 'auto_execute'
+  })
+  return {
+    decision: res.value || (fallbackHold ? 'hold_for_confirm' : 'auto_execute'),
+    source: res.source,
+    probs: res.probs,
+    confidence: res.confidence,
+    latencyMs: res.latencyMs
+  }
+}
+
+/**
  * Pure helper pairing `classifyGroundingHonesty` output with deterministic trajectory findings.
  * Kept here (rather than `det-rules.mjs`) so `det-rules.mjs` stays within its v12.2 LOC cap.
  */

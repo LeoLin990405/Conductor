@@ -48,6 +48,8 @@ import {
   validateFleetHostId
 } from '../runtime/index.mjs'
 import { createAsyncJobPlane } from './async-job-plane.mjs'
+import { buildPlannerWorkerBrief, handlePlannerJobCompletion } from './plan-compiler.mjs'
+import { createSwarmPlanConfirmer } from './swarm-plan-gate.mjs'
 import {
   USER_AGENT_MENTION_PATTERNS,
   analyzeParallelBatchPlan,
@@ -1040,6 +1042,12 @@ export function createSupervisorChatManager({
     return { ok: true, threadId: th?.id || threadId, snapshot: lifecycle.getSnapshot(th?.id || threadId) }
   }
 
+  const confirmSwarmPlan = createSwarmPlanConfirmer({
+    getThreads: () => threads, setThreads: (next) => { threads = next }, getSnapshot: (tid) => lifecycle.getSnapshot(tid),
+    pickBrain: (id) => SUPERVISOR_BRAINS.find((b) => b.id === id) || SUPERVISOR_BRAINS[0], getDispatchAutoWave: () => turnExecutor.dispatchAutoWave,
+    dirname: path.dirname, activeAborts, buildPlannerWorkerBrief, handlePlannerJobCompletion, recordThreadEvent, persistAndNotify, sendMessage
+  })
+
   async function distillExperience() {
     const res = await distillRoutingPlaybookWithLocalQwen({
       ledgerPath: experiencePath,
@@ -1347,6 +1355,7 @@ export function createSupervisorChatManager({
     dismissAttention: lifecycle.dismissAttention,
     confirmDispatch,
     rejectDispatch,
+    confirmSwarmPlan,
     distillExperience,
     promoteRule,
     rejectRule,
