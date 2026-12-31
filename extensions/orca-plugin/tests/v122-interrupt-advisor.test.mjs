@@ -590,7 +590,8 @@ test('v12.2 supervisor-chat + rpc-registry + supervisorApi.ts: wires RPCs, logs 
     const workerFiles = [
       path.join(PLUGIN_ROOT, 'worker', 'main.mjs'),
       path.join(PLUGIN_ROOT, 'worker', 'orchestrator', 'rpc-registry.mjs'),
-      path.join(PLUGIN_ROOT, 'worker', 'orchestrator', 'homelab-rpc.mjs')
+      path.join(PLUGIN_ROOT, 'worker', 'orchestrator', 'homelab-rpc.mjs'),
+      path.join(PLUGIN_ROOT, 'worker', 'orchestrator', 'thread-tidy-rpc.mjs')
     ].filter((p) => fs.existsSync(p))
     const combinedWorkerSrc = workerFiles.map((p) => fs.readFileSync(p, 'utf8')).join('\n')
     const registeredMethods = new Set(

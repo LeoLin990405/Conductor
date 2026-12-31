@@ -933,18 +933,27 @@ test('R2 P1-4 & P2-2: distill preserves human-promoted trusted rules, keeps trus
     }
 
     let qwenBody = null
+    let pipelineBody = null
     const res = await distillRoutingPlaybookWithLocalQwen({
       ledgerPath,
       playbookPath,
+      qwen35bUrl: 'http://127.0.0.1:8091/v1/chat/completions',
       fetchImpl: async (url, init) => {
+        const parsed = JSON.parse(init.body)
         if (String(url).includes(':8091')) {
-          qwenBody = JSON.parse(init.body)
+          qwenBody = parsed
+        } else if (!pipelineBody) {
+          pipelineBody = parsed
         }
         return { ok: false }
       }
     })
     assert.equal(res.ok, true)
     assert.deepEqual(qwenBody?.chat_template_kwargs, { enable_thinking: false })
+    assert.ok(
+      pipelineBody && (pipelineBody.think === false || pipelineBody.chat_template_kwargs?.enable_thinking === false),
+      'fallback local model pipeline must also disable thinking'
+    )
 
     const rules = res.playbook.rules || []
     const humanRule = rules.find((r) => r.id === 'rule_human_1')

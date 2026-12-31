@@ -320,7 +320,7 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     supportsSubagents: true,
     maxParallelSubagents: 3,
     nativeSlashCommands: ['/review', '/fix'],
-    promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
+    promptEmulatedSlashCommands: ALL_SLASH_COMMANDS.filter((c) => c !== '/review' && c !== '/fix'),
     unsupportedSlashCommands: [],
     notes: 'Supports Orca native ACP harness (`qwen --acp`) + direct headless `qwen -p --yolo --max-subagent-depth 1` and native `qwen review` / `/autofix-pr` skills.'
   }),
@@ -448,7 +448,9 @@ export const VENDOR_CAPABILITY_PROFILES = Object.freeze({
     supportsSubagents: true,
     maxParallelSubagents: 4,
     nativeSlashCommands: ['/plan', '/review', '/fix', '/test', '/explain'],
-    promptEmulatedSlashCommands: ALL_SLASH_COMMANDS,
+    promptEmulatedSlashCommands: ALL_SLASH_COMMANDS.filter(
+      (c) => !['/plan', '/review', '/fix', '/test', '/explain'].includes(c)
+    ),
     unsupportedSlashCommands: [],
     notes: 'Supports Orca native ACP harness (`agy acp`) + direct headless `agy --mode plan|auto -p=<prompt>` with native print-mode slash/skill expansion enabled by default.'
   }),

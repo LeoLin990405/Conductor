@@ -444,7 +444,9 @@ export async function runPipelineTextJson({
         attempts.push(`local:${model}:${r.error}`)
         continue
       }
-      const text = isOpenAi ? r.data?.choices?.[0]?.message?.content : r.data?.message?.content
+      const text = isOpenAi
+        ? (r.data?.choices?.[0]?.message?.content || r.data?.message?.content)
+        : (r.data?.message?.content || r.data?.choices?.[0]?.message?.content)
       const parsed = parsePipelineJsonLoose(text)
       if (parsed) {
         return {
